@@ -11,7 +11,8 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   if (!(options.body instanceof FormData) && options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch("/api/" + path.replace(/^\\/+/, ""), {
+  const normalizedPath = path.split("/").filter(Boolean).join("/");
+  const response = await fetch("/api/" + normalizedPath, {
     ...options,
     headers,
     credentials: "same-origin",
