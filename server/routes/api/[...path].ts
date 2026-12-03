@@ -95,7 +95,7 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
    if(c){const token=decodeURIComponent(c.slice(11));await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha256Hex(token)).run();}
-   return json({ok:true},200,{"Set-Cookie":"KW_SESSION=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"});
+   const secure=url.protocol==="https:"?"; Secure":"";return json({ok:true},200,{"Set-Cookie":"KW_SESSION=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"+secure});
   }
   if(method==="GET"&&path==="auth/me"){
    const u=await getSessionUser(db,req);if(!u)throw new ApiError(401,"You are not signed in.");
