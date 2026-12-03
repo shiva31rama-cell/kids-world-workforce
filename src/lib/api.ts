@@ -1,0 +1,28 @@
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!(options.body instanceof FormData) && options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await fetch("/api/" + path.replace(/^\\/+/, ""), {
+    ...options,
+    headers,
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  const type = response.headers.get("Content-Type") || "";
+  const payload = type.includes("application/json") ? await response.json() : null;
+  if (!response.ok) throw new ApiError(response.status, payload?.error || "The request could not be completed.");
+  return payload as T;
+}
+
+export function jsonBody(value: unknown) {
+  return JSON.stringify(value);
+}

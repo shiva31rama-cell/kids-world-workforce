@@ -1,5 +1,5 @@
 {
-  "name": "vite_react_shadcn_ts",
+  "name": "kids-world-workforce",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,10 @@
     "build:dev": "vite build --mode development",
     "lint": "eslint .",
     "preview": "vite preview",
-    "start": "node .output/server/index.mjs"
+    "start": "node .output/server/index.mjs",
+    "deploy": "pnpm build && pnpm dlx wrangler deploy",
+    "db:migrate:local": "pnpm dlx wrangler d1 migrations apply kids-world-workforce --local",
+    "db:migrate:remote": "pnpm dlx wrangler d1 migrations apply kids-world-workforce --remote"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",
