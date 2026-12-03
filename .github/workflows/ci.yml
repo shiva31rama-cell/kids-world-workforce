@@ -33,7 +33,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build
+      - name: TypeScript project check
+        run: pnpm typecheck
+
+      - name: Production build
         run: pnpm build
 
       - name: Lint
