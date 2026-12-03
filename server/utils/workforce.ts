@@ -1,0 +1,62 @@
+export type AuthUser = { id:string; employee_id:string|null; email:string; full_name:string; role:"admin"|"employee"; must_change_password:number };
+export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string };
+export class ApiError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
+
+export function getEnv(event:any):AppEnv {
+ const env=event?.req?.runtime?.cloudflare?.env ?? event?.context?.cloudflare?.env;
+ if(!env) throw new ApiError(503,"Cloudflare runtime bindings are unavailable. Check the Nitro Cloudflare configuration.");
+ return env as AppEnv;
+}
+export function getDb(env:AppEnv){if(!env.DB) throw new ApiError(503,"D1 is not configured. Create the database, set its binding and apply migrations."); return env.DB;}
+export function json(data:unknown,status=200,extra:Record<string,string>={}) {
+ const headers=new Headers({"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"});
+ Object.entries(extra).forEach(([k,v])=>headers.set(k,v));
+ return new Response(JSON.stringify(data),{status,headers});
+}
+export function errorResponse(error:unknown){if(error instanceof ApiError)return json({error:error.message},error.status);console.error("Kids World API error",error);return json({error:"An unexpected server error occurred."},500);}
+export function assertSameOrigin(req:Request){const origin=req.headers.get("Origin");if(!origin||origin!==new URL(req.url).origin)throw new ApiError(403,"Request origin could not be verified.");}
+export async function readJson<T=any>(req:Request):Promise<T>{
+ const length=Number(req.headers.get("Content-Length")||0);if(length>100000)throw new ApiError(413,"Request body is too large.");
+ if(!(req.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))throw new ApiError(415,"Send JSON request data.");
+ try{return await req.json() as T;}catch{throw new ApiError(400,"Request body contains invalid JSON.");}
+}
+export function text(v:unknown,max=200){return typeof v==="string"?v.trim().slice(0,max):"";}
+export function validEmail(v:string){return v.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);}
+export function validDate(v:unknown):v is string {if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;const d=new Date(v+"T00:00:00Z");return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===v;}
+export function todayInZone(zone="Asia/Kolkata",date=new Date()){
+ const parts=new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date);const values:Record<string,string>={};parts.forEach(p=>values[p.type]=p.value);return values.year+"-"+values.month+"-"+values.day;
+}
+export function dateList(start:string,end:string){const a:string[]=[];const d=new Date(start+"T12:00:00Z");const last=new Date(end+"T12:00:00Z");while(d<=last){a.push(d.toISOString().slice(0,10));d.setUTCDate(d.getUTCDate()+1);}return a;}
+export function weekdayName(day:string){return new Intl.DateTimeFormat("en-US",{weekday:"long",timeZone:"UTC"}).format(new Date(day+"T12:00:00Z"));}
+export function randomId(){return crypto.randomUUID();}
+export async function sha256Hex(v:string){const h=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return Array.from(new Uint8Array(h)).map(x=>x.toString(16).padStart(2,"0")).join("");}
+function b64(bytes:Uint8Array){let s="";bytes.forEach(x=>s+=String.fromCharCode(x));return btoa(s);}
+function unb64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
+export async function hashPassword(password:string){
+ if(password.length<12||password.length>128)throw new ApiError(400,"Password must contain between 12 and 128 characters.");
+ const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const iterations=310000;
+ const hash=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,256);
+ return "pbkdf2-sha256$"+iterations+"$"+b64(salt)+"$"+b64(new Uint8Array(hash));
+}
+export async function verifyPassword(password:string,encoded:string){
+ const p=encoded.split("$");if(p.length!==4||p[0]!=="pbkdf2-sha256")return false;const iterations=Number(p[1]);if(!Number.isInteger(iterations)||iterations<100000||iterations>1000000)return false;
+ try{const salt=unb64(p[2]);const expected=unb64(p[3]);const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const actual=new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,expected.length*8));if(actual.length!==expected.length)return false;let diff=0;for(let i=0;i<actual.length;i++)diff|=actual[i]^expected[i];return diff===0;}catch{return false;}
+}
+export function cookie(req:Request,name:string){const part=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(name+"="));return part?decodeURIComponent(part.slice(name.length+1)):null;}
+export async function createSession(db:any,userId:string,req:Request){
+ const token=b64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");const tokenHash=await sha256Hex(token);const exp=new Date(Date.now()+7*86400000).toISOString();
+ await db.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)").bind(randomId(),userId,tokenHash,exp,new Date().toISOString()).run();
+ const secure=new URL(req.url).protocol==="https:"?"; Secure":"";return "KW_SESSION="+encodeURIComponent(token)+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"+secure;
+}
+export async function getSessionUser(db:any,req:Request):Promise<AuthUser|null>{
+ const token=cookie(req,"KW_SESSION");if(!token)return null;const h=await sha256Hex(token);
+ const row=await db.prepare("SELECT u.id,u.employee_id,u.email,u.full_name,u.role,u.must_change_password FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1 LIMIT 1").bind(h,new Date().toISOString()).first();return row||null;
+}
+export async function requireUser(db:any,req:Request):Promise<AuthUser>{const user=await getSessionUser(db,req);if(!user)throw new ApiError(401,"Please sign in to continue.");return user;}
+export function requireAdmin(user:AuthUser){if(user.role!=="admin")throw new ApiError(403,"Administrator permission is required.");}
+export async function audit(db:any,user:AuthUser|null,action:string,type:string,id:string|null,details:unknown={}){await db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),user?.id||null,user?.full_name||"System",action,type,id,JSON.stringify(details),new Date().toISOString()).run();}
+export function haversineMeters(a:number,b:number,c:number,d:number){const r=(x:number)=>x*Math.PI/180;const dl=r(c-a),dn=r(d-b);const z=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 6371000*2*Math.atan2(Math.sqrt(z),Math.sqrt(1-z));}
+export function localMinutes(date:Date,zone="Asia/Kolkata"){const p=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date);const v:Record<string,string>={};p.forEach(x=>v[x.type]=x.value);return Number(v.hour)*60+Number(v.minute);}
+export function statusForTime(date:Date,start:string,grace:number,zone:string){const p=start.split(":").map(Number);return localMinutes(date,zone)>(p[0]||9)*60+(p[1]||0)+grace?"late":"present";}
+export function parseWeekly(v:string|null|undefined){try{const p=JSON.parse(v||'["Sunday"]');const allowed=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];return Array.isArray(p)?p.filter(x=>allowed.includes(x)):["Sunday"];}catch{return ["Sunday"];}}
+export function validDateRange(a:string,b:string){if(!validDate(a)||!validDate(b)||b<a)return false;const days=(Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/86400000;return Number.isInteger(days)&&days<31;}

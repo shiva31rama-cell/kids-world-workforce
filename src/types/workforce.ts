@@ -1,0 +1,5 @@
+export type User = {
+  id: string; employeeId: string | null; employeeCode?: string | null; designation?: string | null;
+  email: string; fullName: string; role: "admin" | "employee"; mustChangePassword: boolean;
+};
+export type Row = Record<string, any>;

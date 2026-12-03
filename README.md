@@ -1,88 +1,83 @@
 # Kids World Workforce
 
-A responsive workforce-management **frontend prototype** for an employee/store operations workflow. The current application demonstrates administrator and employee views for attendance, leave requests, employee records, reports, and activity history.
+A production-oriented employee attendance and workforce management web application. The implementation is on the separate branch `feature/production-attendance-implementation`; the existing demo on `main` is preserved.
 
-> **Important status note:** The default branch is a browser-side demo, not a connected production workforce system. It seeds demonstration records and persists changes in the browser's `localStorage`. The `server/routes/api/` directory is currently only a placeholder. There is no implemented API/database authentication layer in this branch.
+## Stack
 
-## What the current demo contains
+- React 19, TypeScript, Vite, Tailwind CSS and shadcn/Radix UI
+- Nitro 3 server routes on Cloudflare Workers
+- Cloudflare D1 for workforce records
+- Cloudflare R2 for private image evidence
+- Server-managed HTTP-only sessions and PBKDF2-SHA-256 password hashing
+- Browser camera and geolocation APIs
+- Server-side Haversine geofence validation
+- SheetJS XLSX reports
 
-- Administrator and employee dashboard modes
-- Demonstration employee records and attendance history
-- Attendance status, check-in/check-out UI, and monthly summaries
-- Absence/leave request workflow in local demo state
-- Holiday and weekly-off configuration in the UI
-- Activity log and dashboard summaries
-- Spreadsheet export using SheetJS
-- Camera/location-related interface flows for demonstration
-- Responsive React interface with charts and reusable UI components
+## Important limitations
 
-All seeded employee data, attendance values, dates, locations, and sample records are demonstration content. They are not real workforce records.
+This implementation captures a selfie as attendance evidence and validates reported device coordinates against the configured shop geofence. It does **not** implement automated face identity matching or liveness detection. GPS is not tamper-proof on compromised devices. This is not production-verified until the Cloudflare bindings, migrations, build, security and device tests have passed.
 
-## Technology
+The current attendance model supports one check-in and one check-out per employee per Asia/Kolkata business date. Overnight/split shifts, breaks, overtime, half-days, multiple branches, offline attendance and background geofence monitoring are not included.
 
-| Area | Technology |
-| --- | --- |
-| Frontend | React 19, TypeScript, Vite |
-| UI | Tailwind CSS, Radix UI / shadcn-style components |
-| Charts | Recharts |
-| Spreadsheet export | SheetJS (`xlsx`) |
-| Routing | React Router |
-| Current persistence | Browser `localStorage` |
+## Requirements
 
-## Project structure
+- Node.js 22.22 or newer
+- pnpm 10
+- Cloudflare account with Workers, D1 and R2 access
+- HTTPS origin for camera and geolocation permissions
 
-```text
-kids-world-workforce/
-├── public/                 # Static assets
-├── server/
-│   └── routes/api/         # Placeholder; API not implemented yet
-├── src/
-│   ├── components/ui/      # Reusable interface components
-│   ├── hooks/              # Shared React hooks
-│   ├── lib/                # UI utilities
-│   ├── pages/               # Main workforce demo screen
-│   ├── App.tsx
-│   └── main.tsx
-├── package.json
-├── pnpm-lock.yaml
-├── vite.config.ts
-├── vercel.json
-└── README.md
-```
+## Local development
 
-## Run locally
+1. Install: `pnpm install`
+2. Copy `.dev.vars.example` to `.dev.vars`.
+3. Set a random `BOOTSTRAP_SECRET` in `.dev.vars` (never commit the real file).
+4. Apply local schema: `pnpm db:migrate:local`
+5. Run: `pnpm dev`
 
-This repository includes a pnpm lockfile, so use pnpm to keep dependency resolution consistent.
+## Cloudflare setup
+
+Create a D1 database:
 
 ```bash
-git clone https://github.com/shiva31rama-cell/kids-world-workforce.git
-cd kids-world-workforce
-pnpm install
-pnpm dev
+pnpm dlx wrangler d1 create kids-world-workforce
 ```
 
-Create a production build and run lint checks:
+Create the private R2 bucket:
 
 ```bash
+pnpm dlx wrangler r2 bucket create kids-world-workforce-media
+```
+
+Replace `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc` with the real D1 ID. Keep the bindings named `DB` and `MEDIA`.
+
+Apply the production migration only after verifying the target account/database:
+
+```bash
+pnpm db:migrate:remote
+pnpm dlx wrangler secret put BOOTSTRAP_SECRET
+```
+
+Open the deployed HTTPS site and use **First-time owner setup**. After successfully creating the first owner, delete the one-time secret:
+
+```bash
+pnpm dlx wrangler secret delete BOOTSTRAP_SECRET
+```
+
+The bootstrap endpoint will not create another administrator after the first one exists.
+
+## Build and deploy
+
+```bash
+pnpm install --frozen-lockfile
 pnpm build
 pnpm lint
+pnpm dlx wrangler deploy
 ```
 
-## Data and security boundaries
+Do not deploy until the D1 ID, R2 bucket, migrations, secrets, Worker configuration and build output are verified.
 
-- The application stores its current demo state in the browser under the `kw-workforce-demo` local-storage key.
-- Clearing browser storage or changing browsers can reset or separate the demo data.
-- Client-side role switching is not server-side authentication or authorisation.
-- Camera permission or a location reading alone is not identity verification or proof of workplace presence.
-- Do not enter real employee details, contact information, attendance, or sensitive records into this prototype.
+## Customer prerequisites
 
-## Work required before production use
+Read [docs/CLIENT-PREREQUISITES.md](docs/CLIENT-PREREQUISITES.md) before onboarding. The owner must confirm shop coordinates, geofence radius/accuracy, shift rules, holidays, employee roster, privacy notice, image retention and fallback processes.
 
-1. Design the backend data model and API for employees, shifts, attendance, leave requests, holidays, and audit events.
-2. Implement real authentication, role-based authorisation, and server-side validation.
-3. Replace local-storage persistence with a database and controlled API access.
-4. Implement secure attendance verification with clear consent, retention, and fallback rules.
-5. Add automated tests, audit logging, backups, monitoring, and deployment configuration.
-6. Validate exports, access controls, mobile usability, and data-protection requirements.
-
-This README describes the code present on the default branch; it does not claim that planned backend capabilities are implemented.
+See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for implemented source features and remaining production checks. Never commit real employee data, passwords, photos, tokens or secrets.
