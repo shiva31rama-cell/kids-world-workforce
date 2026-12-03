@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,audit,createSession,dateList,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
 async function attendanceRows(db:any,user:any,date:string){
@@ -14,12 +14,6 @@ async function verifyEvidence(env:any,key:string,employeeId:string,purpose:strin
  if(!key||key.length>500||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image evidence reference.");
  const obj=await env.MEDIA.head(key);if(!obj)throw new ApiError(400,"Uploaded image evidence was not found.");
  const m=obj.customMetadata||{};if(m.employeeId!==employeeId||m.purpose!==purpose)throw new ApiError(403,"Image evidence does not belong to this employee and action.");
-}
-function mimeSignature(bytes:Uint8Array,mime:string){
- if(mime==="image/jpeg")return bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
- if(mime==="image/png")return bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
- if(mime==="image/webp")return String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";
- return false;
 }
 async function location(db:any,b:any){
  const s=await settings(db);if(!s||s.latitude===null||s.longitude===null)throw new ApiError(409,"The owner must configure the shop coordinates before attendance can be marked.");
