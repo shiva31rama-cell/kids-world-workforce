@@ -26,5 +26,3 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
     <div className="mt-6 flex flex-wrap items-center justify-between gap-3"><p className="text-xs text-slate-400">Timezone is fixed to Asia/Kolkata in this release.</p><button className={button} disabled={busy}>{busy?"Saving…":"Save store settings"}</button></div>
   </form>;
 }
-
-export default Index;
