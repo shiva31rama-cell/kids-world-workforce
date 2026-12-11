@@ -172,6 +172,8 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    const employeeId=parts[1],account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
    if(!account)throw new ApiError(404,"An active employee login account is required before granting operator access.");
+   const currentOperator=await db.prepare("SELECT user_id FROM attendance_operator_access WHERE revoked_at IS NULL LIMIT 1").first();
+   if(currentOperator&&currentOperator.user_id!==account.id)throw new ApiError(409,"Only one non-admin attendance operator can be active at a time. Revoke the current operator first.");
    const now=new Date().toISOString();
    await db.prepare("INSERT INTO attendance_operator_access(user_id,granted_by,granted_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL").bind(account.id,user.id,now).run();
    await audit(db,user,"Attendance operator access granted","employee",employeeId);

@@ -83,7 +83,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
           try{
             const codes=await detector.detect(video.current);
             const value=codes?.[0]?.rawValue;
-            if(value){await submit(value);return;}
+            if(value){await submit(value);if(handled.current)return;}
           }catch{/* Continue scanning while the camera is active. */}
           finally{busyFrame.current=false;}
         }
