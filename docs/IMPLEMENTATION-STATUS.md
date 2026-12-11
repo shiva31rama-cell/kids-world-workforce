@@ -83,3 +83,8 @@ The branch `feature/centralized-biometric-attendance` is the isolated redesign t
 - Full API, privacy, backup/restore, mobile and production acceptance testing.
 
 No automated facial recognition or biometric liveness feature is considered implemented until its model, licence, runtime and real-device tests are completed.
+
+
+### Data purge boundary
+
+The first admin purge removes attendance rows and event rows from D1 and retains a separate audit log. It does not yet remove R2 attendance-evidence objects referenced by the legacy selfie-based attendance workflow. Do not use this purge on production legacy evidence until linked R2-object cleanup and backup/restore tests have been implemented. The centralized design is intended not to create per-event selfie files.
