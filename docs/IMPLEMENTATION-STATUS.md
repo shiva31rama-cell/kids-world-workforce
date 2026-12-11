@@ -55,3 +55,31 @@ This document distinguishes code that exists in this branch from features that s
 ## Verification status
 
 The GitHub source changes are not considered tested merely because files were committed. A successful CI/build result and a successful deployed API smoke test must be recorded separately. Do not move the branch into production until those checks pass.
+
+
+## Centralized attendance redesign — active branch
+
+The branch `feature/centralized-biometric-attendance` is the isolated redesign track. It does not replace or merge into `main`.
+
+### First completed slice in this branch
+
+- Admin-only attendance data management.
+- Day-wise, month-wise and custom date-range preview.
+- Admin-only deletion of completed attendance periods (maximum 366 days per operation).
+- Current business date and future dates are protected from deletion.
+- Deletion requires a reason and the exact confirmation phrase.
+- A separate deletion log and application audit event are retained.
+- Employee profiles, documents, leave requests, holidays and employee identity data are not affected by attendance cleanup.
+
+### Still pending before centralized attendance can be claimed
+
+- Final model and pretrained-weight licence review for commercial use.
+- Measured face-identification quality on the actual operator phone and real lighting conditions.
+- Liveness / presentation-attack controls and documented fallback.
+- Owner/operator permission model and employee records without per-employee login.
+- Employee photo/document enrollment and encrypted biometric-template lifecycle.
+- QR credential generation, revocation and verification.
+- Centralized attendance scanner and operator-location validation.
+- Full API, privacy, backup/restore, mobile and production acceptance testing.
+
+No automated facial recognition or biometric liveness feature is considered implemented until its model, licence, runtime and real-device tests are completed.
