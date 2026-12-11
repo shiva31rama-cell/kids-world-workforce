@@ -5,6 +5,11 @@ import { Notice, button, card, field, outline } from "@/components/workforce/pri
 import { monthKey, todayKey, labelDate, labelTime } from "@/components/workforce/primitives";
 
 type PeriodMode = "day" | "month" | "range";
+function completedDayKey() {
+  const date=new Date(todayKey()+"T12:00:00Z");
+  date.setUTCDate(date.getUTCDate()-1);
+  return date.toISOString().slice(0,10);
+}
 type Preview = {
   startDate:string; endDate:string; calendarDays:number; attendanceDays:number;
   attendanceEvents:number; employeesAffected:number; currentDate:string;
@@ -19,17 +24,19 @@ function selectedRange(mode:PeriodMode,day:string,month:string,start:string,end:
   if (mode==="month") {
     const [year,monthNumber]=month.split("-").map(Number);
     const last=new Date(Date.UTC(year,monthNumber,0)).getUTCDate();
-    return {startDate:month+"-01",endDate:month+"-"+String(last).padStart(2,"0")};
+    const lastOfMonth=month+"-"+String(last).padStart(2,"0");
+    const endDate=month===monthKey()?completedDayKey():lastOfMonth;
+    return {startDate:month+"-01",endDate};
   }
   return {startDate:start,endDate:end};
 }
 
 export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>void}) {
   const [mode,setMode]=useState<PeriodMode>("month");
-  const [day,setDay]=useState(todayKey());
+  const [day,setDay]=useState(completedDayKey());
   const [month,setMonth]=useState(monthKey());
-  const [start,setStart]=useState(todayKey());
-  const [end,setEnd]=useState(todayKey());
+  const [start,setStart]=useState(completedDayKey());
+  const [end,setEnd]=useState(completedDayKey());
   const [preview,setPreview]=useState<Preview|null>(null);
   const [reason,setReason]=useState("");
   const [confirmation,setConfirmation]=useState("");
@@ -94,11 +101,11 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
         )}
       </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto]">
-        {mode==="day"&&<label className="text-xs font-semibold text-slate-600">Attendance date<input className={field+" mt-1"} type="date" value={day} max={todayKey()} onChange={e=>{setDay(e.target.value);setPreview(null);}}/></label>}
+        {mode==="day"&&<label className="text-xs font-semibold text-slate-600">Attendance date<input className={field+" mt-1"} type="date" value={day} max={completedDayKey()} onChange={e=>{setDay(e.target.value);setPreview(null);}}/></label>}
         {mode==="month"&&<label className="text-xs font-semibold text-slate-600">Attendance month<input className={field+" mt-1"} type="month" value={month} max={monthKey()} onChange={e=>{setMonth(e.target.value);setPreview(null);}}/></label>}
         {mode==="range"&&<>
-          <label className="text-xs font-semibold text-slate-600">Start date<input className={field+" mt-1"} type="date" value={start} max={todayKey()} onChange={e=>{setStart(e.target.value);setPreview(null);}}/></label>
-          <label className="text-xs font-semibold text-slate-600">End date<input className={field+" mt-1"} type="date" value={end} max={todayKey()} onChange={e=>{setEnd(e.target.value);setPreview(null);}}/></label>
+          <label className="text-xs font-semibold text-slate-600">Start date<input className={field+" mt-1"} type="date" value={start} max={completedDayKey()} onChange={e=>{setStart(e.target.value);setPreview(null);}}/></label>
+          <label className="text-xs font-semibold text-slate-600">End date<input className={field+" mt-1"} type="date" value={end} max={completedDayKey()} onChange={e=>{setEnd(e.target.value);setPreview(null);}}/></label>
         </>}
         <button className={button+" self-end"} type="button" onClick={previewSelected} disabled={loading}>
           {loading?"Checking…":"Preview records"}
