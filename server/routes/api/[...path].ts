@@ -3,6 +3,19 @@ import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,ge
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
 
+async function hasOperatorAccess(db:any,user:any){
+ if(user.role==="admin")return true;
+ const access=await db.prepare("SELECT revoked_at FROM attendance_operator_access WHERE user_id=?").bind(user.id).first();
+ return Boolean(access&&!access.revoked_at);
+}
+async function requireAttendanceOperator(db:any,user:any){
+ if(!await hasOperatorAccess(db,user))throw new ApiError(403,"Attendance operator permission is required.");
+}
+async function makeEmployeeCode(db:any){
+ const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,4) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB 'KW-[0-9]*'").first();
+ return "KW-"+String(Number(row?.last_code||0)+1).padStart(4,"0");
+}
+
 function validateAdminAttendanceRange(start:string,end:string,timezone:string){
  if(!validDate(start)||!validDate(end)||end<start)throw new ApiError(400,"Select a valid attendance date or date range.");
  const today=todayInZone(timezone||"Asia/Kolkata");
@@ -93,7 +106,8 @@ export default defineHandler(async(event:any)=>{
    }
    await db.prepare("DELETE FROM login_attempts WHERE ip_hash=?").bind(ipHash).run();
    const setCookie=await createSession(db,u.id,req);
-   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}},200,{"Set-Cookie":setCookie});
+   const canOperateAttendance=await hasOperatorAccess(db,u);
+   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance}},200,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
@@ -103,7 +117,8 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="auth/me"){
    const u=await getSessionUser(db,req);if(!u)throw new ApiError(401,"You are not signed in.");
    const e=u.employee_id?await db.prepare("SELECT employee_code,designation,profile_image_key FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,designation:e?.designation||null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}});
+   const canOperateAttendance=await hasOperatorAccess(db,u);
+   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,designation:e?.designation||null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance}});
   }
   if(method==="POST"&&path==="auth/change-password"){assertSameOrigin(req);
    const u=await requireUser(db,req),b=await readJson<any>(req),row=await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first();
@@ -126,19 +141,50 @@ export default defineHandler(async(event:any)=>{
    return json({date:day,shopName:s?.shop_name||"Kids World",configured:s?.latitude!==null&&s?.longitude!==null,metrics:{totalEmployees:rows.length,present:mapped.filter((r:any)=>["Present","Late","Checked out","Late · Checked out"].includes(r.status)).length,checkedOut:mapped.filter((r:any)=>r.check_out_at).length,onLeave:mapped.filter((r:any)=>r.status==="On leave").length,notCheckedIn:mapped.filter((r:any)=>r.status==="Not checked in").length,pendingRequests:Number((await db.prepare("SELECT COUNT(*) count FROM absence_requests WHERE status='pending'").first())?.count||0),holiday},attendance:mapped,activity:activity.results||[]});
   }
   if(method==="GET"&&path==="employees"){
-   requireAdmin(user);const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.created_at,u.is_active account_active FROM employees e LEFT JOIN users u ON u.employee_id=e.id ORDER BY e.created_at DESC").all();
+   requireAdmin(user);
+   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.created_at,u.is_active account_active,CASE WHEN oa.user_id IS NOT NULL AND oa.revoked_at IS NULL THEN 1 ELSE 0 END can_operate,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN attendance_operator_access oa ON oa.user_id=u.id ORDER BY e.created_at DESC").all();
    return json({employees:r.results||[]});
   }
   if(method==="POST"&&path==="employees"){
-   requireAdmin(user);const b=await readJson<any>(req),code=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10);
-   if(!/^[A-Z0-9-]{3,24}$/.test(code)||name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Enter valid employee ID, name, email and joining date.");
+   requireAdmin(user);
+   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10);
+   if(name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Enter a valid employee name, email and joining date.");
+   if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
+   const code=requestedCode||await makeEmployeeCode(db);
    const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
    await db.batch([
     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'active',?,?)").bind(id,code,name,email,phone,designation,joined,now,now),
     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,1,1,?,?)").bind(uid,id,email,name,pass,now,now),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee created','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
    ]);
-   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,status:"active"},initialPasswordMustBeChanged:true},201);
+   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,status:"active",userId:uid},initialPasswordMustBeChanged:true},201);
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
+   requireAdmin(user);
+   const employeeId=parts[1],employee=await db.prepare("SELECT id,employee_code,status FROM employees WHERE id=?").bind(employeeId).first();
+   if(!employee||employee.status!=="active")throw new ApiError(404,"Active employee was not found.");
+   const token=randomId()+randomId(),tokenHash=await sha256Hex(token),now=new Date().toISOString();
+   await db.prepare("INSERT INTO employee_qr_credentials(employee_id,token_hash,issued_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(employee_id) DO UPDATE SET token_hash=excluded.token_hash,issued_at=excluded.issued_at,revoked_at=NULL").bind(employeeId,tokenHash,now).run();
+   await audit(db,user,"Employee QR credential generated","employee_qr",employeeId,{employeeCode:employee.employee_code});
+   return json({ok:true,employeeId,employeeCode:employee.employee_code,token,qrValue:"KW1:"+token,issuedAt:now});
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&method==="PUT"){
+   requireAdmin(user);
+   const employeeId=parts[1],account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
+   if(!account)throw new ApiError(404,"An active employee login account is required before granting operator access.");
+   const now=new Date().toISOString();
+   await db.prepare("INSERT INTO attendance_operator_access(user_id,granted_by,granted_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL").bind(account.id,user.id,now).run();
+   await audit(db,user,"Attendance operator access granted","employee",employeeId);
+   return json({ok:true,canOperateAttendance:true});
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&method==="DELETE"){
+   requireAdmin(user);
+   const employeeId=parts[1],account=await db.prepare("SELECT id FROM users WHERE employee_id=?").bind(employeeId).first();
+   if(!account)throw new ApiError(404,"Employee login account was not found.");
+   const now=new Date().toISOString();
+   await db.prepare("UPDATE attendance_operator_access SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,account.id).run();
+   await audit(db,user,"Attendance operator access revoked","employee",employeeId);
+   return json({ok:true,canOperateAttendance:false});
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=?").bind(id).first();if(!e)throw new ApiError(404,"Employee was not found.");
@@ -156,21 +202,63 @@ export default defineHandler(async(event:any)=>{
    return json({date:day,attendance:rows.map((r:any)=>({...r,status:r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):"Not checked in"}))});
   }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
-   const b=await readJson<any>(req);return json(await markAttendance(db,env,user,b,path.endsWith("check-in")?"check_in":"check_out"),201);
+   throw new ApiError(403,"Employees cannot submit their own attendance. Ask the authorized attendance operator to scan your employee QR code.");
+  }
+  if(method==="POST"&&path==="operator/scan"){
+   await requireAttendanceOperator(db,user);
+   const b=await readJson<any>(req),qrValue=text(b.qrValue,200),kind=b.eventType==="check_out"?"check_out":b.eventType==="check_in"?"check_in":"";
+   if(!kind)throw new ApiError(400,"Select check-in or check-out.");
+   const token=qrValue.startsWith("KW1:")?qrValue.slice(4):"";
+   if(token.length<32||token.length>120)throw new ApiError(400,"The QR code is invalid or has expired.");
+   const tokenHash=await sha256Hex(token);
+   const employee=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.designation FROM employee_qr_credentials q JOIN employees e ON e.id=q.employee_id WHERE q.token_hash=? AND q.revoked_at IS NULL AND e.status='active' LIMIT 1").bind(tokenHash).first();
+   if(!employee)throw new ApiError(404,"This QR code is invalid, expired or belongs to an inactive employee.");
+   const loc=await location(db,b),now=new Date(),timestamp=now.toISOString(),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId();
+   if(kind==="check_in"){
+    const state=statusForTime(now,loc.s.shift_start,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
+    try{
+     await db.batch([
+      db.prepare("INSERT INTO attendance_days(id,employee_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(randomId(),employee.id,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp),
+      db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_in',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"qr",radiusMeters:loc.s.radius_meters})),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Operator scanned employee check-in','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,method:"qr"}),timestamp)
+     ]);
+    }catch{throw new ApiError(409,"This employee already has a check-in for today, or the record could not be created.");}
+    return json({ok:true,event:kind,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}},201);
+   }
+   const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
+   if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
+   if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
+   const updated=await db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id).run();
+   if(updated.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Refresh and try again.");
+   await db.batch([
+    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_out',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"qr",radiusMeters:loc.s.radius_meters})),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Operator scanned employee check-out','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,method:"qr"}),timestamp)
+   ]);
+   return json({ok:true,event:kind,date:day,timestamp,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}},201);
   }
   if(method==="POST"&&path==="files"){
-   if(!env.MEDIA)throw new ApiError(503,"R2 image storage is not configured.");const form=await req.formData(),file=form.get("file") as File|null,purpose=text(form.get("purpose"),30),target=text(form.get("employeeId"),80);
-   if(!file||typeof file.arrayBuffer!=="function")throw new ApiError(400,"Select an image.");if(file.size<1||file.size>4*1024*1024)throw new ApiError(413,"Images must be smaller than 4 MB.");
-   if(!["image/jpeg","image/png","image/webp"].includes(file.type))throw new ApiError(415,"Use JPEG, PNG or WebP images.");
-   let employeeId=user.employee_id;if(purpose==="profile"){requireAdmin(user);employeeId=target;}else if(!["attendance","request-evidence"].includes(purpose)||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this image type.");
+   if(!env.MEDIA)throw new ApiError(503,"R2 image storage is not configured.");
+   const form=await req.formData(),file=form.get("file") as File|null,purpose=text(form.get("purpose"),30),target=text(form.get("employeeId"),80);
+   if(!file||typeof file.arrayBuffer!=="function"||file.size<1)throw new ApiError(400,"Select a valid file.");
+   let employeeId=user.employee_id;
+   if(purpose==="profile"||purpose==="employee-document"){requireAdmin(user);employeeId=target;}
+   else if(!["attendance","request-evidence"].includes(purpose)||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
    if(!employeeId||!await db.prepare("SELECT id FROM employees WHERE id=? AND status='active'").bind(employeeId).first())throw new ApiError(404,"Active employee was not found.");
-   const bytes=new Uint8Array(await file.arrayBuffer()),valid=purpose==="profile"||purpose==="attendance"||purpose==="request-evidence";
-   const signature=(file.type==="image/jpeg"&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)||(file.type==="image/png"&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71)||(file.type==="image/webp"&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP");
-   if(!valid||!signature)throw new ApiError(415,"The uploaded image format could not be verified.");
-   const ext=file.type==="image/jpeg"?"jpg":file.type==="image/png"?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="attendance"?"attendance/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext;
-   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,uploadedBy:user.id,uploadedAt:new Date().toISOString()}});
-   if(purpose==="profile")await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,new Date().toISOString(),employeeId).run();
-   await audit(db,user,"Private image uploaded","file",key,{purpose,employeeId,bytes:file.size});return json({ok:true,key,purpose},201);
+   const isDocument=purpose==="employee-document",maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
+   const bytes=new Uint8Array(await file.arrayBuffer());
+   const jpeg=file.type==="image/jpeg"&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
+   const png=file.type==="image/png"&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
+   const webp=file.type==="image/webp"&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";
+   const pdf=file.type==="application/pdf"&&String.fromCharCode(...bytes.slice(0,4))==="%PDF";
+   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="attendance"||purpose==="request-evidence")&&(jpeg||png||webp);
+   if(!valid)throw new ApiError(415,isDocument?"Use a valid PDF, JPEG, PNG or WebP document.":"Use a valid JPEG, PNG or WebP image.");
+   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":purpose==="attendance"?"attendance/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
+   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
+   if(purpose==="profile")await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,now,employeeId).run();
+   if(isDocument)await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now).run();
+   await audit(db,user,isDocument?"Employee document uploaded":"Private image uploaded",isDocument?"employee_document":"file",key,{purpose,employeeId,bytes:file.size});
+   return json({ok:true,key,purpose,sizeBytes:file.size},201);
   }
   if(method==="GET"&&path==="files"){
    if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
@@ -193,6 +281,12 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);const id=parts[1],b=await readJson<any>(req),status=b.status==="approved"?"approved":b.status==="rejected"?"rejected":"";if(!status)throw new ApiError(400,"Select approved or rejected.");
    const now=new Date().toISOString(),r=await db.prepare("UPDATE absence_requests SET status=?,review_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=? AND status='pending'").bind(status,text(b.reviewNote,500),user.id,now,now,id).run();
    if(r.meta?.changes!==1)throw new ApiError(409,"This request is no longer pending.");await audit(db,user,"Absence request "+status,"absence_request",id);return json({ok:true,status});
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="documents"&&method==="GET"){
+   const employeeId=parts[1];
+   if(user.role!=="admin"&&user.employee_id!==employeeId)throw new ApiError(403,"You cannot view another employee's documents.");
+   const rows=await db.prepare("SELECT id,original_name,mime_type,size_bytes,created_at,storage_key FROM employee_documents WHERE employee_id=? ORDER BY created_at DESC").bind(employeeId).all();
+   return json({documents:(rows.results||[]).map((d:any)=>({...d,url:"/api/files?key="+encodeURIComponent(d.storage_key)}))});
   }
   if(method==="GET"&&path==="holidays"){requireAdmin(user);const r=await db.prepare("SELECT id,holiday_date,name,created_at FROM holidays ORDER BY holiday_date DESC LIMIT 400").all();return json({holidays:r.results||[]});}
   if(method==="POST"&&path==="holidays"){
