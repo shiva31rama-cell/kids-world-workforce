@@ -5,9 +5,11 @@ on:
     branches:
       - main
       - feature/production-attendance-implementation
+      - feature/centralized-biometric-attendance
   pull_request:
     branches:
       - main
+      - feature/centralized-biometric-attendance
 
 permissions:
   contents: read

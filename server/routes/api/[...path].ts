@@ -1,7 +1,16 @@
 import { defineHandler } from "nitro";
-import { ApiError,audit,createSession,dateList,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
+
+function validateAdminAttendanceRange(start:string,end:string,timezone:string){
+ if(!validDate(start)||!validDate(end)||end<start)throw new ApiError(400,"Select a valid attendance date or date range.");
+ const today=todayInZone(timezone||"Asia/Kolkata");
+ if(end>=today)throw new ApiError(400,"The current and future business dates cannot be purged. Select completed attendance dates only.");
+ const days=(Date.parse(end+"T00:00:00Z")-Date.parse(start+"T00:00:00Z"))/86400000+1;
+ if(!Number.isInteger(days)||days<1||days>366)throw new ApiError(400,"Select a date range of no more than 366 completed days.");
+ return days;
+}
 async function attendanceRows(db:any,user:any,date:string){
  const q=user.role==="admin"
  ? "SELECT e.id employee_id,e.employee_code,e.full_name,e.designation,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? WHERE e.status='active' ORDER BY e.full_name"
@@ -14,12 +23,6 @@ async function verifyEvidence(env:any,key:string,employeeId:string,purpose:strin
  if(!key||key.length>500||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image evidence reference.");
  const obj=await env.MEDIA.head(key);if(!obj)throw new ApiError(400,"Uploaded image evidence was not found.");
  const m=obj.customMetadata||{};if(m.employeeId!==employeeId||m.purpose!==purpose)throw new ApiError(403,"Image evidence does not belong to this employee and action.");
-}
-function mimeSignature(bytes:Uint8Array,mime:string){
- if(mime==="image/jpeg")return bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
- if(mime==="image/png")return bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
- if(mime==="image/webp")return String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";
- return false;
 }
 async function location(db:any,b:any){
  const s=await settings(db);if(!s||s.latitude===null||s.longitude===null)throw new ApiError(409,"The owner must configure the shop coordinates before attendance can be marked.");
@@ -222,6 +225,40 @@ export default defineHandler(async(event:any)=>{
    });
    return json({month,elapsedThrough:to>=start?to:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,reports:rows});
   }
+
+  if(method==="GET"&&path==="admin/attendance-data/preview"){
+   requireAdmin(user);
+   const start=text(url.searchParams.get("startDate"),10),end=text(url.searchParams.get("endDate"),10),s=await settings(db);
+   const dayCount=validateAdminAttendanceRange(start,end,s?.timezone||"Asia/Kolkata");
+   const [days,events,people]=await Promise.all([
+    db.prepare("SELECT COUNT(*) count FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end).first(),
+    db.prepare("SELECT COUNT(*) count FROM attendance_events WHERE work_date BETWEEN ? AND ?").bind(start,end).first(),
+    db.prepare("SELECT COUNT(DISTINCT employee_id) count FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end).first()
+   ]);
+   return json({startDate:start,endDate:end,calendarDays:dayCount,attendanceDays:Number(days?.count||0),attendanceEvents:Number(events?.count||0),employeesAffected:Number(people?.count||0),currentDate:todayInZone(s?.timezone||"Asia/Kolkata")});
+  }
+  if(method==="GET"&&path==="admin/attendance-data/history"){
+   requireAdmin(user);
+   const r=await db.prepare("SELECT id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at FROM attendance_data_deletion_logs ORDER BY deleted_at DESC LIMIT 50").all();
+   return json({deletions:r.results||[]});
+  }
+  if(method==="DELETE"&&path==="admin/attendance-data"){
+   requireAdmin(user);
+   const b=await readJson<any>(req),start=text(b.startDate,10),end=text(b.endDate,10),reason=text(b.reason,500),confirmation=text(b.confirmation,40),s=await settings(db);
+   validateAdminAttendanceRange(start,end,s?.timezone||"Asia/Kolkata");
+   if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the audit record.");
+   if(confirmation!=="DELETE ATTENDANCE")throw new ApiError(400,"Type DELETE ATTENDANCE exactly to confirm.");
+   const id=randomId(),now=new Date().toISOString();
+   await db.batch([
+    db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE work_date BETWEEN ? AND ?),?,?)").bind(id,user.id,user.full_name,start,end,start,end,start,end,reason,now),
+    db.prepare("DELETE FROM attendance_events WHERE work_date BETWEEN ? AND ?").bind(start,end),
+    db.prepare("DELETE FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Attendance data permanently deleted','attendance_data_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({startDate:start,endDate:end,reason}),now)
+   ]);
+   const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted FROM attendance_data_deletion_logs WHERE id=?").bind(id).first();
+   return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
+  }
+
   if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events ORDER BY created_at DESC LIMIT 250").all();return json({activity:r.results||[]});}
   return json({error:"API route was not found."},404);
  }catch(error){return errorResponse(error);}
