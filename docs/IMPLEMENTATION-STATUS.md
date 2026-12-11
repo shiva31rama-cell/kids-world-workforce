@@ -88,3 +88,26 @@ No automated facial recognition or biometric liveness feature is considered impl
 ### Data purge boundary
 
 The first admin purge removes attendance rows and event rows from D1 and retains a separate audit log. It does not yet remove R2 attendance-evidence objects referenced by the legacy selfie-based attendance workflow. Do not use this purge on production legacy evidence until linked R2-object cleanup and backup/restore tests have been implemented. The centralized design is intended not to create per-event selfie files.
+
+
+## Employee self-service and centralized QR scanning — implementation slice
+
+Implemented in this branch:
+- Employee IDs can be generated automatically in the KW-0001 sequence.
+- Employees retain individual accounts so they can view their own attendance, requests and monthly history.
+- Attendance operator access is a separate admin-granted permission attached to an employee account.
+- Admin can grant and revoke operator access.
+- Admin can generate/rotate a unique employee QR credential; only its SHA-256 hash is stored in D1 and the previous badge is invalidated on rotation.
+- Private profile photos are limited to 500 KB and stored in R2.
+- Optional employee documents support PDF/JPEG/PNG/WebP up to 5 MB and are stored privately in R2 with metadata in D1.
+- The operator scanner uses the browser BarcodeDetector API where supported, with a manual QR-value fallback.
+- QR attendance validates the operator's device location server-side and records the operator identity and server timestamp.
+- QR attendance does not store a new event photograph.
+- Employee logins no longer expose self check-in/check-out actions.
+
+Important limitations:
+- This is QR identification, not biometric face recognition. A QR badge can be copied; the operator must visually confirm the employee.
+- Native BarcodeDetector support varies by browser. Browsers without it must use the manual QR-value fallback or a later bundled scanner integration.
+- The QR SVG generator is loaded from a pinned jsDelivr package URL; it does not send QR data to that CDN, but the browser needs internet access to load the generator.
+- Facial identification and liveness/presentation-attack detection are not implemented or claimed.
+- R2 profile/document upload and D1 metadata require the Cloudflare MEDIA and DB bindings and migration 0003 to be applied.
