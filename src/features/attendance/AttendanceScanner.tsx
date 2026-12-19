@@ -476,7 +476,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       )}
 
       <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
-        <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> This flow uses face matching plus a browser-side blink and anti-spoof/liveness signal. These checks reduce simple photo misuse but are not certified liveness detection. Test against printed images, screen replay and real employees before using attendance records for payroll or disciplinary decisions.</p>
+        <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> The live camera frame is processed on this device and is not uploaded or saved as a photo/video; a numeric face descriptor is sent to the server for matching. Blink and anti-spoof/liveness signals are browser-side checks, not certified liveness detection or proof against a modified browser. The server writes a timestamped attendance event with GPS and an Admin audit row, then the scanner reads that record back. Test printed images, screen replay, recorded video and real devices before relying on attendance for payroll or disciplinary decisions.</p>
       </div>
     </section>
   );
