@@ -17,6 +17,8 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
   const frame=useRef<number|null>(null);
   const qrBusy=useRef(false);
   const [method,setMethod]=useState<ScanMethod>("face");
+  const [cameraFacing,setCameraFacing]=useState<"user"|"environment">("user");
+  const [locationStatus,setLocationStatus]=useState("");
   const [mode,setMode]=useState<ScanEvent>("check_in");
   const [open,setOpen]=useState(false);
   const [capturedFrame,setCapturedFrame]=useState<Blob|null>(null);
@@ -76,17 +78,25 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     }
   },[open,method]);
 
-  const start=async()=>{
+  const start=async(facing:"user"|"environment"=cameraFacing)=>{
     setError("");setCandidate(null);setResult(null);setCapturedFrame(null);
     try{
       if(!navigator.mediaDevices?.getUserMedia)throw new Error("Camera access is not available in this browser.");
       const media=await navigator.mediaDevices.getUserMedia({
-        video:{facingMode:{ideal:method==="face"?"user":"environment"},width:{ideal:1280},height:{ideal:720}},
+        video:{facingMode:{exact:facing},width:{ideal:1920},height:{ideal:1080}},
         audio:false
       });
       stream.current=media;
+      setCameraFacing(facing);
       setOpen(true);
     }catch(e){setError(e instanceof Error?e.message:"Camera permission was denied.");}
+  };
+
+  const switchCamera=async()=>{
+    const next:"user"|"environment"=cameraFacing==="user"?"environment":"user";
+    stop();
+    setCapturedFrame(null);
+    await start(next);
   };
 
   const captureFaceFrame=()=>{
@@ -114,12 +124,15 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     setBusy(true);setError("");setCandidate(null);setResult(null);
     try{
       const descriptor=await extractFaceDescriptor(capturedFrame);
-      const fix=await captureLocation();
+      setLocationStatus("Loading workplace GPS rules…");
+      const rules=await api<any>("settings");
+      const fix=await captureLocation(Number(rules.maxAccuracyMeters)||35,(accuracy)=>setLocationStatus(`Finding a precise GPS fix… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters)||35} m or better.`));
+      setLocationStatus("");
       const response=await api<any>("operator/face-match",{method:"POST",body:jsonBody({...fix,descriptor,eventType:mode})});
       if(!response.matched)throw new Error(response.reason||"No confident employee match was found. Try again or use the QR fallback.");
       setCandidate(response as Candidate);
       stop();
-    }catch(e){setError(e instanceof Error?e.message:"Face matching could not be completed.");}
+    }catch(e){setLocationStatus("");setError(e instanceof Error?e.message:"Face matching could not be completed.");}
     finally{setBusy(false);}
   };
 
@@ -127,10 +140,13 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     if(!candidate||busy)return;
     setBusy(true);setError("");
     try{
-      const fix=await captureLocation();
+      setLocationStatus("Loading workplace GPS rules…");
+      const rules=await api<any>("settings");
+      const fix=await captureLocation(Number(rules.maxAccuracyMeters)||35,(accuracy)=>setLocationStatus(`Finding a precise GPS fix… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters)||35} m or better.`));
+      setLocationStatus("");
       const saved=await api<ScanResult>("operator/face-confirm",{method:"POST",body:jsonBody({...fix,confirmationToken:candidate.confirmationToken})});
       setResult(saved);setCandidate(null);onDone();
-    }catch(e){setError(e instanceof Error?e.message:"Attendance could not be confirmed.");}
+    }catch(e){setLocationStatus("");setError(e instanceof Error?e.message:"Attendance could not be confirmed.");}
     finally{setBusy(false);}
   };
 
@@ -139,15 +155,18 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     setBusy(true);setError("");setCandidate(null);setResult(null);
     try{
       if(!value.startsWith("KW1:"))throw new Error("This is not a Kids World employee QR code.");
-      const fix=await captureLocation();
+      setLocationStatus("Loading workplace GPS rules…");
+      const rules=await api<any>("settings");
+      const fix=await captureLocation(Number(rules.maxAccuracyMeters)||35,(accuracy)=>setLocationStatus(`Finding a precise GPS fix… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters)||35} m or better.`));
+      setLocationStatus("");
       const saved=await api<ScanResult>("operator/scan",{method:"POST",body:jsonBody({...fix,qrValue:value,eventType:mode})});
       setResult(saved);setManual("");stop();onDone();
-    }catch(e){setError(e instanceof Error?e.message:"QR attendance could not be recorded.");}
+    }catch(e){setLocationStatus("");setError(e instanceof Error?e.message:"QR attendance could not be recorded.");}
     finally{setBusy(false);}
   };
 
   const changeMethod=(next:ScanMethod)=>{
-    stop();setMethod(next);setCandidate(null);setResult(null);setError("");setManual("");
+    stop();setMethod(next);setCameraFacing(next==="qr"?"environment":"user");setCandidate(null);setResult(null);setError("");setLocationStatus("");setManual("");
   };
 
   return <div className="space-y-5">
@@ -177,7 +196,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
       <div className="mt-5 grid gap-4 lg:grid-cols-[1.25fr_.75fr]">
         <div className="overflow-hidden rounded-2xl bg-slate-950">
           {open
-            ? <video ref={video} autoPlay muted playsInline className="mx-auto h-[min(68vh,680px)] min-h-[300px] w-full object-contain"/>
+            ? <video ref={video} autoPlay muted playsInline className="mx-auto h-[min(76vh,820px)] min-h-[360px] w-full object-contain"/>
             : capturedPreviewUrl&&method==="face"
               ? <img src={capturedPreviewUrl} alt="Captured employee face frame preview" className="mx-auto h-[min(68vh,680px)] min-h-[300px] w-full object-contain"/>
               : <div className="grid min-h-[300px] place-items-center p-6 text-center text-slate-300">
@@ -185,6 +204,12 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
                 </div>}
         </div>
         <div className="flex flex-col justify-center gap-3">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
+            <div><p className="text-sm font-semibold text-slate-800">Camera</p><p className="text-xs text-slate-500">{cameraFacing==="user"?"Front camera":"Back camera"}</p></div>
+            <button type="button" className={outline} onClick={switchCamera} disabled={busy}>
+              <Camera size={15}/> Switch to {cameraFacing==="user"?"back":"front"} camera
+            </button>
+          </div>
           <div className="rounded-xl bg-slate-50 p-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin size={16}/> Single workplace geofence</div>
             <p className="mt-1 text-xs leading-5 text-slate-500">The Admin device location, reported accuracy and distance are checked by the server when matching and confirming attendance.</p>
@@ -225,6 +250,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
         <p className="mt-1 text-xs text-slate-600">{result.attendanceId&&<>Attendance ID: {result.attendanceId}</>} {result.eventId&&<>· Event ID: {result.eventId}</>}</p>
         <p className="mt-1 text-xs text-slate-600">{result.distanceMeters} m from configured workplace.</p>
       </div>}
+      {locationStatus&&<div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">{locationStatus}</div>}
       {error&&<div className="mt-4"><Notice tone="error" message={error}/></div>}
     </section>
 
