@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { api, jsonBody } from "@/lib/api";
-import { extractFaceDescriptor } from "@/lib/face-recognition";
+import { extractFaceDescriptorFromSamples } from "@/lib/face-recognition";
 import { Gate, ChangePassword } from "@/features/auth/AuthScreens";
 import { EmployeeRequestForm } from "@/features/attendance/AttendanceActions";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
@@ -21,7 +21,7 @@ export default function Index() {
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
   const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",initialPassword:""});
-  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
+  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
   useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
   useEffect(()=>{let active=true;(async()=>{try{const status=await api<any>("setup/status");if(!active)return;setSetup(status);try{const result=await api<any>("auth/me");if(active)setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");}catch{ /* No existing session: show sign-in. */ } }catch(e){if(active)setBackendError(e instanceof Error?e.message:"Backend could not be reached.");}finally{if(active)setBooting(false);}})();return()=>{active=false;};},[]);
   useEffect(()=>{if(!user||user.mustChangePassword)return;let active=true;setLoading(true);setPayload(null);setPageError("");
@@ -48,12 +48,27 @@ export default function Index() {
   const bootstrap=async(value:any)=>{const result=await api<any>("setup/bootstrap",{method:"POST",body:jsonBody(value)});setUser(result.user);setPage("Overview");};
   const logout=async()=>{try{await api("auth/logout",{method:"POST",body:"{}"});}catch{}setUser(null);setPayload(null);setPage("Overview");};
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
-  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
+  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
-    if(!editing&&!profileFile)throw new Error("Select the employee's reference photo.");
-    if(!editing&&!faceConsentConfirmed)throw new Error("Confirm the employee's face-matching consent before registration.");
-    if(profileFile&&!faceConsentConfirmed)throw new Error("Confirm face-matching consent when adding or changing the reference photo.");
-    const faceDescriptor=profileFile?await extractFaceDescriptor(profileFile):null;
+    if(!editing&&!profileFile)throw new Error("Select the employee's profile photo.");
+    const wantsFaceEnrollment=Boolean(profileFile||faceSampleFiles.length);
+    if(!editing&&faceSampleFiles.length<2)throw new Error("For face enrollment, add two more clear face samples: one slightly turned left and one slightly turned right.");
+    if(wantsFaceEnrollment&&!faceConsentConfirmed)throw new Error("Confirm the employee's face-matching consent before enrollment.");
+    if(faceSampleFiles.length>4)throw new Error("Select no more than four additional face samples.");
+    if(faceSampleFiles.some(file=>file.size>5*1024*1024))throw new Error("Each additional face sample must be 5 MB or smaller.");
+    let faceDescriptor:number[]|null=null;
+    if(wantsFaceEnrollment){
+      let primarySample:Blob;
+      if(profileFile)primarySample=profileFile;
+      else if(editing?.profile_image_key){
+        const response=await fetch("/api/files?key="+encodeURIComponent(editing.profile_image_key),{credentials:"same-origin"});
+        if(!response.ok)throw new Error("Could not load the existing profile photo for face enrollment.");
+        primarySample=await response.blob();
+      }else throw new Error("Upload or select an employee profile photo before enrolling face matching.");
+      const allSamples=[primarySample,...faceSampleFiles];
+      if(allSamples.length<3)throw new Error("Three face samples are required: the profile photo plus at least two additional views.");
+      faceDescriptor=await extractFaceDescriptorFromSamples(allSamples);
+    }
     let employeeId=editing?.id;
     if(editing){await api("employees/"+editing.id,{method:"PATCH",body:jsonBody({...employeeForm})});}
     else{const created=await api<any>("employees",{method:"POST",body:jsonBody(employeeForm)});employeeId=created.employee.id;}
@@ -61,33 +76,26 @@ export default function Index() {
       if(profileFile&&employeeId){
         const form=new FormData();form.append("purpose","profile");form.append("employeeId",employeeId);form.append("file",profileFile);
         await api("files",{method:"POST",body:form});
-        // A changed reference photo invalidates the previous descriptor unless it is re-enrolled now.
-        if(faceDescriptor){
-          await api("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptor,consentConfirmed:true})});
-        }
+      }
+      // Only the pooled descriptor is sent. The additional source images stay on this device.
+      if(faceDescriptor&&employeeId){
+        await api("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptor,consentConfirmed:true})});
       }
       if(documentFile&&employeeId){const form=new FormData();form.append("purpose","employee-document");form.append("employeeId",employeeId);form.append("file",documentFile);await api("files",{method:"POST",body:form});}
     }catch(uploadError){
-      setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);
+      setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
       showNotice("Employee details were saved, but a photo, face enrollment or document step failed: "+(uploadError instanceof Error?uploadError.message:"unknown upload error"));
       refresh();return;
     }
-    setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);
+    setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
     showNotice(faceDescriptor?"Employee saved and face reference enrolled.":editing?"Employee details and files saved.":"Employee registered.");
     refresh();
   }catch(err){setFormError(err instanceof Error?err.message:"Employee could not be saved.");}finally{setSaving(false);}};
-  const enrollFace=async(employee:Row)=>{
+  const enrollFace=(employee:Row)=>{
     if(!employee.profile_image_key){setPageError("Upload a clear employee profile photo before face enrollment.");return;}
-    const consent=window.confirm("Has this employee been clearly informed and freely agreed to face-based attendance matching? Continue only after recording that consent. The reference descriptor will be encrypted; the source photo remains private.");
-    if(!consent)return;
-    try{
-      const response=await fetch("/api/files?key="+encodeURIComponent(employee.profile_image_key),{credentials:"same-origin"});
-      if(!response.ok)throw new Error("Could not load the saved reference photo (HTTP "+response.status+").");
-      const descriptor=await extractFaceDescriptor(await response.blob());
-      await api("employees/"+employee.id+"/face-template",{method:"POST",body:jsonBody({descriptor,consentConfirmed:true})});
-      showNotice("Face reference enrolled successfully. Test with a fresh live camera frame; Admin confirmation is still required.");
-      refresh();
-    }catch(e){setPageError(e instanceof Error?e.message:"Face enrollment failed.");}
+    setFormError("Select at least two additional face samples below, confirm the employee consent, then choose Save changes to complete multi-sample enrollment.");
+    document.getElementById("employee-face-samples")?.scrollIntoView({behavior:"smooth",block:"center"});
+    document.getElementById("employee-face-samples")?.focus();
   };
   const restoreEmployee=async(id:string)=>{
     try{await api("employees/"+id+"/restore",{method:"POST",body:"{}"});showNotice("Employee restored. Re-enrol their face reference before using attendance.");refresh();}
@@ -418,8 +426,15 @@ export default function Index() {
               </div>
             </div>
           ):(
-            <p className="mt-2 text-xs text-slate-500">One clear, front-facing employee photo.</p>
+            <p className="mt-2 text-xs text-slate-500">One clear, front-facing employee profile photo. For face enrollment, also provide two additional views below.</p>
           )}
+        </div>
+        <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-white p-4">
+          <label className="block text-sm font-semibold" htmlFor="employee-face-samples">Additional face samples <span className="text-rose-600">{!editing?"(required for enrollment)":"(select when enrolling or re-enrolling)"}</span>
+            <input id="employee-face-samples" className={field+" mt-2"} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>setFaceSampleFiles(Array.from(e.target.files||[]).slice(0,4))}/>
+          </label>
+          <p className="mt-2 text-xs leading-5 text-slate-500">Select 2–4 different clear photos of the same employee: one slightly turned left and one slightly turned right, with the full face visible and similar lighting. The profile photo counts as sample 1. All additional photos are processed on this device and are not uploaded; only the combined encrypted face descriptor is stored.</p>
+          <p className="mt-2 text-xs font-semibold text-slate-700">{faceSampleFiles.length} additional sample{faceSampleFiles.length===1?"":"s"} selected · {profileFile||editing?.profile_image_key?1+faceSampleFiles.length:faceSampleFiles.length} total possible samples</p>
         </div>
         <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
           <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
