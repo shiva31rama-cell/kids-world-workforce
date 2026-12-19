@@ -1,4 +1,4 @@
-export const FACE_MODEL_VERSION = "human-3.3.6-faceres";
+export const FACE_MODEL_VERSION = "human-3.3.6-faceres-720-v1";
 export const FACE_DESCRIPTOR_LENGTH = 1024;
 
 function encodeBase64(bytes: Uint8Array): string {
