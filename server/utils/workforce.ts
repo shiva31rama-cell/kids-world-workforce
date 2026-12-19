@@ -1,5 +1,5 @@
 export type AuthUser = { id:string; employee_id:string|null; email:string; full_name:string; role:"admin"|"employee"; must_change_password:number };
-export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string };
+export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string; FACE_TEMPLATE_ENCRYPTION_KEY?:string };
 export class ApiError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 
 export function getEnv(event:any):AppEnv {
@@ -34,12 +34,12 @@ function b64(bytes:Uint8Array){let s="";bytes.forEach(x=>s+=String.fromCharCode(
 function unb64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 export async function hashPassword(password:string){
  if(password.length<12||password.length>128)throw new ApiError(400,"Password must contain between 12 and 128 characters.");
- const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const iterations=310000;
+ const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const iterations=100000;
  const hash=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,256);
  return "pbkdf2-sha256$"+iterations+"$"+b64(salt)+"$"+b64(new Uint8Array(hash));
 }
 export async function verifyPassword(password:string,encoded:string){
- const p=encoded.split("$");if(p.length!==4||p[0]!=="pbkdf2-sha256")return false;const iterations=Number(p[1]);if(!Number.isInteger(iterations)||iterations<100000||iterations>1000000)return false;
+ const p=encoded.split("$");if(p.length!==4||p[0]!=="pbkdf2-sha256")return false;const iterations=Number(p[1]);if(!Number.isInteger(iterations)||iterations!==100000)return false;
  try{const salt=unb64(p[2]);const expected=unb64(p[3]);const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const actual=new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations},key,expected.length*8));if(actual.length!==expected.length)return false;let diff=0;for(let i=0;i<actual.length;i++)diff|=actual[i]^expected[i];return diff===0;}catch{return false;}
 }
 export function cookie(req:Request,name:string){const part=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(name+"="));return part?decodeURIComponent(part.slice(name.length+1)):null;}
