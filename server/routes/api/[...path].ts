@@ -278,6 +278,16 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
    throw new ApiError(403,"Employees cannot submit their own attendance. Use the central face attendance scanner.");
   }
+  if(method==="GET"&&parts.length===3&&parts[0]==="attendance"&&parts[1]==="receipt"){
+   requireAdmin(user);
+   const eventId=text(parts[2],100);
+   if(!eventId)throw new ApiError(400,"An attendance event reference is required.");
+   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ad.id attendance_id FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date WHERE ae.id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId).first();
+   if(!row)throw new ApiError(404,"The face attendance event could not be found in the database.");
+   const auditRow=await db.prepare("SELECT id,actor_name,action,created_at FROM audit_events WHERE entity_type='attendance' AND entity_id=? AND actor_user_id=? ORDER BY created_at DESC LIMIT 1").bind(eventId,row.actor_user_id).first();
+   if(!auditRow)throw new ApiError(503,"The attendance event exists, but its audit receipt could not be verified.");
+   return json({verified:true,attendanceId:row.attendance_id,eventId:row.event_id,eventType:row.event_type,workDate:row.work_date,occurredAt:row.occurred_at,employeeCode:row.employee_code,employeeName:row.full_name,gpsAccuracyMeters:Number(row.accuracy_meters),distanceMeters:Math.round(Number(row.distance_meters)),operatorName:auditRow.actor_name,auditAction:auditRow.action,auditAt:auditRow.created_at});
+  }
   if(method==="POST"&&path==="operator/face-match"){
    requireAdmin(user);
    const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
@@ -287,13 +297,12 @@ export default defineHandler(async(event:any)=>{
    await location(db,body); // Validate the Admin device against the single configured workplace geofence.
    const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation,e.profile_image_key FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.deleted_at IS NULL AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
    if(!templates.results?.length)throw new ApiError(409,"No active face templates are enrolled. A saved profile photo alone is not enough: open Employees, choose Enroll face for that employee, and confirm their informed consent.");
-   const ranked:any[]=[];
-   for(const template of templates.results as any[]){
+   const ranked:any[]=await Promise.all((templates.results as any[]).map(async(template)=>{
     try{
      const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
-     ranked.push({employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,profileImageUrl:template.profile_image_key?"/api/files?key="+encodeURIComponent(template.profile_image_key):null,similarity:faceDescriptorSimilarity(descriptor,stored)});
+     return {employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,profileImageUrl:template.profile_image_key?"/api/files?key="+encodeURIComponent(template.profile_image_key):null,similarity:faceDescriptorSimilarity(descriptor,stored)};
     }catch(error){console.error("Face template could not be decrypted",template.employee_id,error);throw new ApiError(503,"A stored face template could not be read. Check the face encryption secret; no attendance was recorded.");}
-   }
+   }));
    ranked.sort((a,b)=>b.similarity-a.similarity);
    const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
    if(best.similarity<0.62||margin<0.06){
@@ -330,7 +339,7 @@ export default defineHandler(async(event:any)=>{
       db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Admin confirmed face-matched check-in','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp)
      ]);
     }catch(error){const message=String(error);if(message.includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has a check-in today.");throw error;}
-    return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+    return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
    }
    const existing=existingBefore;
    if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
@@ -341,7 +350,7 @@ export default defineHandler(async(event:any)=>{
     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?, 'Admin confirmed face-matched check-out','attendance',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_out_at=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp,existing.id,timestamp)
    ]);
    if(updated[0]?.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Scan again.");
-   return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+   return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
   }
   if(method==="POST"&&path==="operator/scan"){
    requireAdmin(user);
