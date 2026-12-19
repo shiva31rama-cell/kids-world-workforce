@@ -169,6 +169,7 @@ export default defineHandler(async(event:any)=>{
    catch(error){throw new ApiError(400,error instanceof Error?error.message:"Face descriptor could not be secured.");}
    const now=new Date().toISOString();
    await db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now).run();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
    await audit(db,user,"Employee face template enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true});
    return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,updatedAt:now},201);
   }
@@ -204,7 +205,11 @@ export default defineHandler(async(event:any)=>{
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',updated_at=? WHERE id=? AND status='active'").bind(now,id).run();
-   if(r.meta?.changes!==1)throw new ApiError(404,"Active employee was not found.");await db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id).run();await audit(db,user,"Employee deactivated","employee",id);return json({ok:true});
+   if(r.meta?.changes!==1)throw new ApiError(404,"Active employee was not found.");
+   await db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id).run();
+   await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id).run();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id).run();
+   await audit(db,user,"Employee deactivated","employee",id,{faceTemplateRemoved:true});return json({ok:true});
   }
   if(method==="GET"&&path==="attendance"){
    const day=url.searchParams.get("date")||todayInZone();if(!validDate(day))throw new ApiError(400,"Select a valid date.");const rows=await attendanceRows(db,user,day);
