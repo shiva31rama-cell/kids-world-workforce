@@ -259,7 +259,11 @@ export default defineHandler(async(event:any)=>{
    const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
    const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
    if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(checkInAt))throw new ApiError(400,"Check-out must be later than check-in.");
-   const s=await settings(db),now=new Date().toISOString(),state=statusForTime(new Date(checkInAt),s?.shift_start||"09:00",Number(s?.late_grace_minutes||0),s?.timezone||"Asia/Kolkata");
+   const s=await settings(db),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
+   if(existing.work_date>today)throw new ApiError(400,"Future attendance records cannot be corrected.");
+   if(existing.work_date===today&&(Date.parse(checkInAt)>nowDate.getTime()||(checkOutAt&&Date.parse(checkOutAt)>nowDate.getTime())))throw new ApiError(400,"A corrected time cannot be in the future.");
+   if(checkInAt===existing.check_in_at&&checkOutAt===existing.check_out_at)throw new ApiError(400,"No attendance time has changed.");
+   const state=statusForTime(new Date(checkInAt),s?.shift_start||"09:00",Number(s?.late_grace_minutes||0),timezone);
    const before={checkInAt:existing.check_in_at,checkOutAt:existing.check_out_at,state:existing.state};
    const after={checkInAt,checkOutAt,state};
    const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
