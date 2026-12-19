@@ -19,7 +19,7 @@ export default function Index() {
   const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState<any>(null),[booting,setBooting]=useState(true),[backendError,setBackendError]=useState("");
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
-  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
+  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",initialPassword:""});
   const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
   useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
@@ -97,7 +97,21 @@ export default function Index() {
     try{await api("holidays/"+id+"/restore",{method:"POST",body:"{}"});showNotice("Holiday restored.");refresh();}
     catch(e){setPageError(e instanceof Error?e.message:"Could not restore holiday.");}
   };
-  const deactivate=async(id:string)=>{if(!window.confirm("Move this employee to Trash? Their login will be disabled and attendance history retained."))return;try{await api("employees/"+id,{method:"DELETE"});setEmployeeModal(false);setSelectedEmployee(null);showNotice("Employee moved to Trash.");refresh();}catch(e){setPageError(e instanceof Error?e.message:"Unable to move employee to Trash.");}};
+  const deactivate=async(id:string)=>{if(!window.confirm("Move this employee to Trash? Their login will be disabled and attendance history retained."))return;try{await api("employees/"+id,{method:"DELETE"});setEmployeeModal(false);setSelectedEmployee(null);showNotice("Employee moved to Trash.");refresh();}catch(e){setPageError(e instanceof Error?e.message:"Unable to move employee to Trash.");}}; 
+  const openCorrection=(row:Row)=>{
+    const localClock=(value:string|null)=>value?new Date(value).toLocaleTimeString("en-GB",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}):"";
+    setCorrectionTarget(row);setCorrectionCheckIn(localClock(row.check_in_at));setCorrectionCheckOut(localClock(row.check_out_at));setCorrectionReason("");
+  };
+  const submitCorrection=async(e:React.FormEvent)=>{
+    e.preventDefault();if(!correctionTarget)return;
+    if(correctionReason.trim().length<12){setPageError("Enter a correction reason of at least 12 characters.");return;}
+    setCorrecting(true);setPageError("");
+    try{
+      await api("attendance/"+correctionTarget.attendance_id+"/correct",{method:"POST",body:jsonBody({checkInTime:correctionCheckIn,checkOutTime:correctionCheckOut||null,reason:correctionReason.trim()})});
+      setCorrectionTarget(null);setCorrectionReason("");showNotice("Attendance time corrected and audit record saved.");refresh();
+    }catch(e){setPageError(e instanceof Error?e.message:"Attendance could not be corrected.");}
+    finally{setCorrecting(false);}
+  };
   if(booting)return <div className="grid min-h-screen place-items-center bg-slate-50 text-sm font-semibold text-slate-500">Connecting to Kids World secure workspace…</div>;
   if(!user)return <Gate setup={setup} backendError={backendError} onLogin={login} onBootstrap={bootstrap}/>;
   if(user.mustChangePassword)return <ChangePassword onSave={changePassword} onLogout={logout}/>;
@@ -224,7 +238,7 @@ export default function Index() {
               ["Holiday",(payload?.attendance||[]).filter((r:Row)=>r.status==="Holiday").length]
             ].map(([label,value])=><div key={String(label)} className="rounded-xl border border-slate-100 bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-2xl font-extrabold text-slate-900">{value}</p></div>)}
           </div>}
-          <div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Employee</th><th>Check in</th><th>Check out</th><th>GPS distance</th><th>Status</th></tr></thead><tbody>{(payload?.attendance||[]).map((r:Row)=><tr key={r.employee_id}><td><div className="flex items-center gap-3">{r.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(r.profile_image_key)} alt="" loading="lazy" className="h-9 w-9 rounded-lg object-cover"/>:<span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-xs font-bold text-blue-700">{String(r.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}<span><span className="block font-semibold">{r.full_name}</span><span className="text-xs text-slate-400">{r.employee_code}</span></span></div></td><td>{labelTime(r.check_in_at)}</td><td>{labelTime(r.check_out_at)}</td><td>{r.check_in_distance_meters==null?"—":Math.round(r.check_in_distance_meters)+" m"}</td><td><StatusPill value={r.status}/></td></tr>)}</tbody></table>{!payload?.attendance?.length&&<p className="py-8 text-center text-sm text-slate-400">No employees to show for this date.</p>}</div></div>
+          <div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Employee</th><th>Check in</th><th>Check out</th><th>GPS distance</th><th>Status</th>{admin&&<th>Action</th>}</tr></thead><tbody>{(payload?.attendance||[]).map((r:Row)=><tr key={r.employee_id}><td><div className="flex items-center gap-3">{r.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(r.profile_image_key)} alt="" loading="lazy" className="h-9 w-9 rounded-lg object-cover"/>:<span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-xs font-bold text-blue-700">{String(r.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}<span><span className="block font-semibold">{r.full_name}</span><span className="text-xs text-slate-400">{r.employee_code}</span></span></div></td><td>{labelTime(r.check_in_at)}</td><td>{labelTime(r.check_out_at)}</td><td>{r.check_in_distance_meters==null?"—":Math.round(r.check_in_distance_meters)+" m"}</td><td><StatusPill value={r.status}/></td>{admin&&<td>{r.attendance_id?<button type="button" className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={()=>openCorrection(r)}>Correct</button>:<span className="text-xs text-slate-400">—</span>}</td>}</tr>)}</tbody></table>{!payload?.attendance?.length&&<p className="py-8 text-center text-sm text-slate-400">No employees to show for this date.</p>}</div></div>
         </section>}
         {(page==="Requests"||page==="My Requests")&&<section className="space-y-5">
           {!admin&&<EmployeeRequestForm onDone={refresh}/>}
@@ -299,6 +313,16 @@ export default function Index() {
         <footer className="mt-8 border-t border-slate-200 pt-5 text-xs leading-5 text-slate-400">Kids World Workforce · Face attendance · Encrypted reference templates · Asia/Kolkata timezone.</footer>
       </div>
     </main>
+    {correctionTarget&&<div className="fixed inset-0 z-[80] grid place-items-center overflow-y-auto bg-slate-950/55 p-4" onMouseDown={e=>{if(e.target===e.currentTarget&&!correcting)setCorrectionTarget(null);}}><form onSubmit={submitCorrection} className="my-6 w-full max-w-lg rounded-3xl bg-white p-5 shadow-2xl sm:p-6">
+      <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Attendance correction</p><h2 className="mt-1 text-xl font-extrabold text-slate-900">{correctionTarget.full_name}</h2><p className="mt-1 text-sm text-slate-500">{correctionTarget.employee_code} · {labelDate(correctionTarget.work_date||date)}</p></div><button type="button" aria-label="Close correction" className="rounded-lg p-2 hover:bg-slate-100" onClick={()=>setCorrectionTarget(null)} disabled={correcting}><X size={19}/></button></div>
+      <p className="mt-3 text-xs text-slate-500">Correct a wrong punch. The original times, new times and reason are kept in the audit history.</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <label className="text-xs font-semibold text-slate-600">Check-in time<input className={field+" mt-1"} type="time" value={correctionCheckIn} onChange={e=>setCorrectionCheckIn(e.target.value)} required/></label>
+        <label className="text-xs font-semibold text-slate-600">Check-out time<input className={field+" mt-1"} type="time" value={correctionCheckOut} onChange={e=>setCorrectionCheckOut(e.target.value)}/><span className="mt-1 block text-[11px] font-normal text-slate-400">Leave empty to clear check-out.</span></label>
+      </div>
+      <label className="mt-4 block text-xs font-semibold text-slate-600">Reason<textarea className={field+" mt-1 min-h-24"} value={correctionReason} onChange={e=>setCorrectionReason(e.target.value)} minLength={12} maxLength={500} placeholder="Explain why this attendance time needs correction." required/></label>
+      <div className="mt-5 flex justify-end gap-2"><button type="button" className={outline} onClick={()=>setCorrectionTarget(null)} disabled={correcting}>Cancel</button><button type="submit" className={button} disabled={correcting||correctionReason.trim().length<12}>{correcting?"Saving…":"Save correction"}</button></div>
+    </form></div>}
     {selectedReportEmployee&&<div className="fixed inset-0 z-[70] grid place-items-center overflow-y-auto bg-slate-950/55 p-4" onMouseDown={e=>{if(e.target===e.currentTarget)setSelectedReportEmployee(null);}}><div className="my-6 w-full max-w-3xl rounded-3xl bg-white p-5 shadow-2xl sm:p-6">
       <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee report</p><h2 className="mt-1 text-xl font-extrabold text-slate-900">{selectedReportEmployee.employeeName}</h2><p className="mt-1 text-sm text-slate-500">{selectedReportEmployee.employeeCode} · {selectedReportEmployee.designation}</p></div><button type="button" aria-label="Close report" className="rounded-lg p-2 hover:bg-slate-100" onClick={()=>setSelectedReportEmployee(null)}><X size={19}/></button></div>
       <div className="mt-4 flex items-center gap-3 rounded-2xl bg-slate-50 p-3">
