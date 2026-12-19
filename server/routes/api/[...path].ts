@@ -38,7 +38,8 @@ async function location(db:any,b:any){
  const s=await settings(db);if(!s||s.latitude===null||s.longitude===null)throw new ApiError(409,"The owner must configure the shop coordinates before attendance can be marked.");
  const lat=Number(b.latitude),lng=Number(b.longitude),accuracy=Number(b.accuracy);
  if(!Number.isFinite(lat)||lat < -90||lat > 90||!Number.isFinite(lng)||lng < -180||lng > 180||!Number.isFinite(accuracy)||accuracy<0||accuracy>1000)throw new ApiError(400,"Valid GPS coordinates and accuracy are required.");
- if(accuracy>Number(s.max_accuracy_meters))throw new ApiError(422,"GPS accuracy is insufficient. Retry in an open area.");
+ const maxAccuracy=Number(s.max_accuracy_meters);
+ if(accuracy>maxAccuracy)throw new ApiError(422,`GPS accuracy is ±${Math.round(accuracy)} m; this workplace requires ±${maxAccuracy} m or better. Move outdoors, wait for a better GPS fix, and retry.`);
  const distance=haversineMeters(lat,lng,Number(s.latitude),Number(s.longitude)),radius=Number(s.radius_meters);
  if(distance-accuracy>radius)throw new ApiError(403,"You are outside the configured shop geofence.");
  if(distance+accuracy>radius)throw new ApiError(422,"GPS uncertainty overlaps the geofence boundary. Improve accuracy and retry.");
@@ -416,7 +417,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="PATCH"&&path==="settings"){
    requireAdmin(user);const b=await readJson<any>(req),s=await settings(db),name=text(b.shopName??s.shop_name,120),lat=b.latitude===null?null:b.latitude===undefined?s.latitude:Number(b.latitude),lng=b.longitude===null?null:b.longitude===undefined?s.longitude:Number(b.longitude),radius=Number(b.radiusMeters??s.radius_meters),accuracy=Number(b.maxAccuracyMeters??s.max_accuracy_meters),shift=text(b.shiftStart??s.shift_start,5),grace=Number(b.lateGraceMinutes??s.late_grace_minutes),weekly=b.weeklyHolidays===undefined?parseWeekly(s.weekly_holidays_json):parseWeekly(JSON.stringify(b.weeklyHolidays));
-   if(name.length<2||(lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))||!Number.isInteger(radius)||radius<25||radius>1000||!Number.isInteger(accuracy)||accuracy<5||accuracy>200||!/^\d{2}:\d{2}$/.test(shift)||!Number.isInteger(grace)||grace<0||grace>180)throw new ApiError(400,"One or more store settings are invalid.");
+   if(name.length<2||(lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))||!Number.isInteger(radius)||radius<25||radius>1000||!Number.isInteger(accuracy)||accuracy<5||accuracy>200||accuracy>=radius||!/^\d{2}:\d{2}$/.test(shift)||!Number.isInteger(grace)||grace<0||grace>180)throw new ApiError(400,"One or more store settings are invalid. GPS accuracy must be smaller than the geofence radius.");
    await db.prepare("UPDATE store_settings SET shop_name=?,latitude=?,longitude=?,radius_meters=?,max_accuracy_meters=?,shift_start=?,late_grace_minutes=?,weekly_holidays_json=?,updated_at=? WHERE id=1").bind(name,lat,lng,radius,accuracy,shift,grace,JSON.stringify(weekly),new Date().toISOString()).run();await audit(db,user,"Store settings updated","store_settings","1");return json({ok:true});
   }
   if(method==="GET"&&path==="reports/monthly"){
