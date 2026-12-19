@@ -1,41 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { Camera, MapPin } from "lucide-react";
+import { useState } from "react";
 import { api, jsonBody } from "@/lib/api";
-import { captureFrame, openFrontCamera, stopCamera } from "@/lib/camera";
-import { captureLocation } from "@/lib/location";
-import { Notice, field, button, outline, card, StatusPill } from "@/components/workforce/primitives";
-import type { Row } from "@/types/workforce";
-
-export function CameraPunch({current,onDone}:{current:any;onDone:()=>void}) {
-  const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),[cameraOpen,setCameraOpen]=useState(false),[photo,setPhoto]=useState<Blob|null>(null),[photoUrl,setPhotoUrl]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
-  useEffect(()=>{if(cameraOpen&&stream.current&&video.current)video.current.srcObject=stream.current;},[cameraOpen]);
-  useEffect(()=>()=>{stopCamera(stream.current);if(photoUrl)URL.revokeObjectURL(photoUrl);},[photoUrl]);
-  const start=async()=>{setError("");try{const s=await openFrontCamera();stream.current=s;setCameraOpen(true);setPhoto(null);if(photoUrl){URL.revokeObjectURL(photoUrl);setPhotoUrl("");}}catch(e){setError(e instanceof Error?e.message:"Camera access failed.");}};
-  const take=async()=>{try{if(!video.current)throw new Error("Camera preview is unavailable.");const blob=await captureFrame(video.current);setPhoto(blob);setPhotoUrl(URL.createObjectURL(blob));stopCamera(stream.current);stream.current=null;setCameraOpen(false);}catch(e){setError(e instanceof Error?e.message:"Photo capture failed.");}};
-  const mark=async(kind:"check-in"|"check-out")=>{setError("");setMessage("");if(!photo){setError("Capture a fresh attendance selfie first.");return;}setBusy(true);try{
-    const fix=await captureLocation();const form=new FormData();form.append("purpose","attendance");form.append("file",photo,"attendance-selfie.jpg");const uploaded=await api<any>("files",{method:"POST",body:form});
-    const result=await api<any>("attendance/"+kind,{method:"POST",body:jsonBody({...fix,evidenceKey:uploaded.key})});
-    setMessage((kind==="check-in"?"Check-in":"Check-out")+" recorded at "+new Date(result.timestamp).toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Kolkata"})+". Location verified within shop boundary.");
-    setPhoto(null);if(photoUrl){URL.revokeObjectURL(photoUrl);setPhotoUrl("");}onDone();
-  }catch(e){setError(e instanceof Error?e.message:"Attendance could not be recorded.");}finally{setBusy(false);}};
-  const checkedIn=Boolean(current?.check_in_at),checkedOut=Boolean(current?.check_out_at);
-  return <div className={card}>
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Attendance action</p><h3 className="mt-1 text-lg font-bold text-slate-900">{checkedOut?"Shift completed":checkedIn?"You are checked in":"Start your shift"}</h3><p className="mt-1 text-sm text-slate-500">A current selfie and accurate device location are required for each punch.</p></div><StatusPill value={checkedOut?"Checked out":checkedIn?(current.state==="late"?"Late":"Present"):"Not checked in"}/></div>
-    <div className="mt-5 grid gap-4 lg:grid-cols-[1.05fr_.95fr]">
-      <div className="overflow-hidden rounded-2xl bg-slate-950">
-        {cameraOpen?<video ref={video} autoPlay muted playsInline className="aspect-[4/3] w-full object-cover"/>:photoUrl?<img src={photoUrl} alt="Captured attendance selfie" className="aspect-[4/3] w-full object-contain"/>:<div className="grid aspect-[4/3] place-items-center p-6 text-center text-slate-300"><div><Camera size={38} className="mx-auto mb-3 text-slate-500"/><p className="font-semibold">Camera not active</p><p className="mt-1 text-xs text-slate-500">Open the front camera and capture a current selfie.</p></div></div>}
-      </div>
-      <div className="flex flex-col justify-center gap-3">
-        <div className="rounded-xl bg-slate-50 p-4"><div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin size={17} className="text-blue-700"/> GPS geofence verification</div><p className="mt-1 text-xs leading-5 text-slate-500">Your device location, reported accuracy and distance from the configured shop are checked by the server.</p></div>
-        {!cameraOpen&&!photo&&<button className={outline+" w-full"} onClick={start}><Camera size={17}/> Open front camera</button>}
-        {cameraOpen&&<button className={button+" w-full"} onClick={take}><Camera size={17}/> Capture selfie</button>}
-        {photo&&<><button className={outline+" w-full"} onClick={start}>Retake photo</button><button className={button+" w-full"} onClick={()=>mark(checkedIn?"check-out":"check-in")} disabled={busy||checkedOut}>{busy?"Verifying location and saving…":checkedIn?"Check out securely":"Check in securely"}</button></>}
-        <p className="text-xs leading-5 text-slate-400">This release stores a selfie as attendance evidence. Automated facial identity matching and liveness detection are not enabled; the application does not claim that the selfie proves identity.</p>
-      </div>
-    </div>
-    {error&&<div className="mt-4"><Notice tone="error" message={error}/></div>}{message&&<div className="mt-4"><Notice tone="success" message={message}/></div>}
-  </div>;
-}
+import { Notice, field, button, card } from "@/components/workforce/primitives";
 
 export function EmployeeRequestForm({onDone}:{onDone:()=>void}) {
   const [file,setFile]=useState<File|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
