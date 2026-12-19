@@ -11,7 +11,7 @@ Employee management and face-based attendance for one workplace.
 - Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, profile photo and face-matching consent.
 - Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
 - Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
-- Front/rear camera switching, a pre-warmed and browser-cached face engine, consistent 720px descriptor preprocessing, blink/anti-spoof/liveness signals, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
+- Front/rear camera switching, a pre-warmed and browser-cached face engine, 720px descriptor preprocessing, quality-gated 3–5-view face enrollment, blink/anti-spoof/liveness signals, per-stage scan diagnostics, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
 - Face capture and GPS collection run concurrently. A recent validated location is reused only for a quick Admin confirmation; otherwise a fresh GPS fix is required. The server enforces its own GPS age, accuracy and geofence limits.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
 - Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
@@ -24,7 +24,7 @@ Employee management and face-based attendance for one workplace.
 - Cloudflare D1 for workforce and attendance records
 - Cloudflare R2 for private profile photographs and supporting documents
 - HTTP-only sessions, PBKDF2-SHA-256 password hashing
-- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals; only face models are warmed up and model weights are cached by the browser when supported
+- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals; reference images pass face-size, framing, brightness and blur heuristics; 3–5 sample descriptors are normalized and averaged into one stored template; only face models are warmed up and model weights are cached by the browser when supported
 - AES-GCM encryption for stored face descriptors
 - Server-side Haversine distance and GPS-accuracy validation
 - SheetJS for Excel exports
@@ -35,7 +35,7 @@ The Human library is MIT-licensed, but verify the licence of any model weights o
 
 The library author describes its anti-spoof/liveness models as quick checks with room for improvement, not a certified liveness guarantee. Face similarity and GPS are signals, not proof of identity or physical presence. A printed photo, screen replay, recorded video, twins/lookalikes, lighting variation and device differences must be tested. Do not promise that the app is spoof-proof or use the current browser-only signals as the sole basis for payroll or disciplinary decisions.
 
-The server decrypts stored reference descriptors only for comparison and does not send the stored descriptor to the browser. Live frames are resized and processed in browser memory; the helper sends the descriptor, not the raw video frame. Verify the actual network traffic before onboarding real employees. The current descriptor pipeline uses a 720px maximum inference side and is versioned as `human-3.3.6-faceres-720-v1`; existing employee templates created by the previous pipeline must be re-enrolled before attendance matching will work.
+The server decrypts stored reference descriptors only for comparison and does not send the stored descriptor to the browser. Live frames and additional enrollment sample images are processed in browser memory; the helper sends only the live descriptor or pooled enrollment descriptor, not the raw video frame or additional sample photos. The main employee profile photo is still uploaded to private R2 storage. Verify the actual network traffic before onboarding real employees. The descriptor space remains `human-3.3.6-faceres-720-v1`; pooling 3–5 descriptors keeps the 1024-value descriptor contract, so no D1 schema migration is needed. The current quality gates are conservative heuristics and must be calibrated on representative phones and lighting before use in consequential decisions.
 
 ## Attendance rules
 
@@ -96,7 +96,9 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 - Automated unit, integration and browser tests; current CI checks TypeScript, build and lint, not end-to-end attendance correctness.
 - Re-enrol every existing employee face template after deploying the `human-3.3.6-faceres-720-v1` preprocessing version.
 - Physical phone testing of live face matching, first-load and cached-load timing, printed-photo and screen/video replay attempts, camera switching and GPS.
+- Calibrate face-size, brightness and blur heuristics on a representative, consented device/image test set.
 - Independent biometric accuracy and presentation-attack evaluation.
+- Evaluate InsightFace, Silent-Face-Anti-Spoofing and DeepFace only after exact model-weight provenance, model licences, inference preprocessing and target-device runtime are verified. See [BIOMETRIC-MODEL-DECISION.md](docs/BIOMETRIC-MODEL-DECISION.md).
 - Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
 - Attendance correction workflow and safe recovery if a scan fails or is recorded incorrectly.
 - Permanent data-erasure design that accounts for D1 foreign keys, R2 objects, exports and Cloudflare Time Travel.
