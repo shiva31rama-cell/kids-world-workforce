@@ -22,7 +22,8 @@ export default function Index() {
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
   const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),initialPassword:""});
-  const [profileFile,setProfileFile]=useState<File|null>(null),[documentFile,setDocumentFile]=useState<File|null>(null),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false),[qrEmployee,setQrEmployee]=useState<{fullName:string;employeeCode:string;qrValue:string}|null>(null);
+  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false),[qrEmployee,setQrEmployee]=useState<{fullName:string;employeeCode:string;qrValue:string}|null>(null);
+  useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
   useEffect(()=>{let active=true;(async()=>{try{const status=await api<any>("setup/status");if(!active)return;setSetup(status);try{const result=await api<any>("auth/me");if(active)setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");}catch{ /* No existing session: show sign-in. */ } }catch(e){if(active)setBackendError(e instanceof Error?e.message:"Backend could not be reached.");}finally{if(active)setBooting(false);}})();return()=>{active=false;};},[]);
   useEffect(()=>{if(!user||user.mustChangePassword)return;let active=true;setLoading(true);setPayload(null);setPageError("");
     const run=async()=>{try{
@@ -163,10 +164,25 @@ export default function Index() {
         <label className="text-sm font-semibold">Designation<input className={field+" mt-1"} value={employeeForm.designation} onChange={e=>setEmployeeForm({...employeeForm,designation:e.target.value})} required/></label>
         <label className="text-sm font-semibold">Joining date<input className={field+" mt-1"} type="date" value={employeeForm.joinedOn} onChange={e=>setEmployeeForm({...employeeForm,joinedOn:e.target.value})} required/></label>
         {!editing&&<label className="text-sm font-semibold sm:col-span-2">Initial password<input className={field+" mt-1"} type="password" minLength={12} value={employeeForm.initialPassword} onChange={e=>setEmployeeForm({...employeeForm,initialPassword:e.target.value})} required/><span className="mt-1 block text-xs font-normal text-slate-400">At least 12 characters. Employee must change it on first login.</span></label>}
-        <label className="text-sm font-semibold sm:col-span-2">Profile photo (JPEG, PNG or WebP · maximum 500 KB)
-          <input className={field+" mt-1"} type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>setProfileFile(e.target.files?.[0]||null)}/>
-          <span className="mt-1 block text-xs font-normal text-slate-400">Stored once in private R2 storage. A new attendance image is not uploaded for each scan.</span>
-        </label>
+        <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <label className="block text-sm font-semibold">Employee reference photo (JPEG, PNG or WebP · maximum 500 KB)
+            <input className={field+" mt-2 bg-white"} type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>setProfileFile(e.target.files?.[0]||null)}/>
+          </label>
+          {profilePreviewUrl?(
+            <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-950 p-2">
+                <img src={profilePreviewUrl} alt="Selected employee reference photo preview" className="mx-auto max-h-72 w-full object-contain"/>
+              </div>
+              <div className="text-sm">
+                <p className="font-semibold text-emerald-700">Photo captured / selected</p>
+                <p className="mt-1 max-w-xs break-all text-xs text-slate-500">{profileFile?.name}</p>
+                <button type="button" className={outline+" mt-3"} onClick={()=>setProfileFile(null)}>Remove / retake photo</button>
+              </div>
+            </div>
+          ):(
+            <p className="mt-2 text-xs leading-5 text-slate-500">On a phone, choose the camera when prompted. The photo preview will appear here before you save it. The original reference photo is stored privately in R2; new attendance frames are not uploaded.</p>
+          )}
+        </div>
         <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
           <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
           <span><span className="font-semibold text-slate-800">Face matching consent confirmed</span><span className="mt-1 block text-xs leading-5 font-normal text-slate-600">I confirm the employee has been informed and has agreed to use their reference photo for face-based attendance matching. The reference descriptor will be encrypted; live attendance frames are not stored.</span></span>
