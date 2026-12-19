@@ -146,7 +146,7 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
    const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10);
-   if(name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Enter a valid employee name, email and joining date.");
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined))throw new ApiError(400,"Enter a valid employee name, email and joining date.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
@@ -213,7 +213,7 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=?").bind(id).first();if(!e)throw new ApiError(404,"Employee was not found.");
    const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10);
-   if(name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Employee details are invalid.");
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined))throw new ApiError(400,"Employee details are invalid.");
    const [otherEmployee,otherUser]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) AND id<>? LIMIT 1").bind(email,id).first(),
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) AND (employee_id IS NULL OR employee_id<>?) LIMIT 1").bind(email,id).first()
