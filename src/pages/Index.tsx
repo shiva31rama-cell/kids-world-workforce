@@ -106,7 +106,6 @@ export default function Index() {
   const navigation=admin?[
     ["Overview",LayoutDashboard],["Employees",Users],["Team Directory",Users],["Scanner",ScanLine],["Attendance",Clock3],["Requests",CalendarDays],["Holidays",CalendarDays],["Reports",FileBarChart],["Settings",Settings],["Trash",Trash2],["Attendance cleanup",Database],["Activity",Activity]
   ] as const:[
-    ...(user.canOperateAttendance?[["Scanner",ScanLine] as const]:[]),
     ["My Attendance",Clock3],["My Requests",CalendarDays],["Monthly Report",FileBarChart],["My Profile",UserRound]
   ] as const;
   const heading=page==="Overview"?"Business overview":page==="Employees"?"Employee management":page==="Team Directory"?"Team directory":page==="Attendance"?"Attendance records":page==="Scanner"?"Central attendance scanner":page==="My Attendance"?"My attendance":page==="Requests"?"Leave and absence requests":page==="My Requests"?"My requests":page==="Holidays"?"Holiday calendar":page==="Reports"?"Monthly attendance report":page==="Monthly Report"?"My attendance history":page==="Settings"?"Business settings":page==="Trash"?"Trash and restore":page==="Attendance cleanup"?"Attendance cleanup":"Activity log";
