@@ -247,7 +247,7 @@ export default defineHandler(async(event:any)=>{
    const rows=await attendanceRows(db,user,day),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=?").bind(day).first();
    const leaveRows=await db.prepare("SELECT employee_id FROM absence_requests WHERE status='approved' AND request_type='leave' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((leaveRows.results||[]).map((x:any)=>x.employee_id));
    const isHoliday=Boolean(special||weekly.includes(weekdayName(day)));
-   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":isHoliday?"Holiday":"Not checked in"}))});
+   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":isHoliday?"Holiday":"Not checked in"}))});
   }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
    throw new ApiError(403,"Employees cannot submit their own attendance. Ask the authorized attendance operator to scan your employee QR code.");
