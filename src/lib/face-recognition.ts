@@ -224,6 +224,20 @@ export async function captureLiveFaceDescriptor(
   let blinkPassed = false;
   let passingLivenessFrames = 0;
   const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const blinkCheckConfig = {
+    face: {
+      description: { enabled: false },
+      antispoof: { enabled: false },
+      liveness: { enabled: false },
+    },
+  };
+  const fullCheckConfig = {
+    face: {
+      description: { enabled: true },
+      antispoof: { enabled: true },
+      liveness: { enabled: true },
+    },
+  };
   const resetChallenge = () => {
     blinkStartedAt = null;
     blinkPassed = false;
@@ -237,22 +251,7 @@ export async function captureLiveFaceDescriptor(
 
     const frame = drawOptimizedFrame(video, canvas, context);
     const inferenceStartedAt = performance.now();
-    // While waiting for the blink, run only face/eye analysis. The descriptor and
-    // anti-spoof/liveness models run after the blink so every waiting frame is cheaper.
-    const blinkCheckConfig = {
-      face: {
-        description: { enabled: false },
-        antispoof: { enabled: false },
-        liveness: { enabled: false },
-      },
-    };
-    const fullCheckConfig = {
-      face: {
-        description: { enabled: true },
-        antispoof: { enabled: true },
-        liveness: { enabled: true },
-      },
-    };
+    // Avoid expensive descriptor/liveness inference until the blink challenge is complete.
     const result = await engine.detect(frame, blinkPassed ? fullCheckConfig : blinkCheckConfig);
     const inferenceMs = Math.round(performance.now() - inferenceStartedAt);
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
@@ -281,16 +280,17 @@ export async function captureLiveFaceDescriptor(
     }
 
     const gestures = Object.values(result.gesture || {}).map((item) => item.gesture || "");
+    const blinkActive = gestures.includes("blink left eye") || gestures.includes("blink right eye");
     const facingCenter = gestures.includes("facing center");
     const lookingCenter = gestures.includes("looking center");
-    if (!facingCenter || !lookingCenter) {
+    // The iris model can stop reporting "looking center" while the eyelids are
+    // closed. Permit that expected transition so the blink challenge can finish.
+    if (!facingCenter || (!lookingCenter && !blinkActive)) {
       resetChallenge();
       onProgress("Look directly at the camera and keep your face straight.");
       await sleep(60);
       continue;
     }
-
-    const blinkActive = gestures.includes("blink left eye") || gestures.includes("blink right eye");
     const now = performance.now();
     if (blinkActive) {
       if (blinkStartedAt === null) {
