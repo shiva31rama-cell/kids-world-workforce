@@ -222,5 +222,5 @@ export async function captureLiveFaceDescriptor(
     await sleep(100);
   }
 
-  throw new Error("Live face verification timed out. Keep one face centred, look at the camera and blink slowly. QR fallback remains available.");
+  throw new Error("Live face verification timed out. Keep one face centred, look at the camera and blink slowly, then try again.");
 }
