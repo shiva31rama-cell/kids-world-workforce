@@ -140,13 +140,13 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
-   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").all();
+   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION).all();
    return json({employees:r.results||[]});
   }
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
    const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0);
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000)throw new ApiError(400,"Enter a valid employee name, email and joining date.");
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000)throw new ApiError(400,"Enter valid employee details and a daily wage between ₹0 and ₹10,000,000.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
    const code=requestedCode||await makeEmployeeCode(db),dailyWagePaise=Math.round(dailyWage*100);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
