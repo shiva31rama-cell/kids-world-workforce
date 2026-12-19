@@ -175,7 +175,7 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    const employeeId=parts[1],body=await readJson<any>(req);
    const employee=await db.prepare("SELECT id,status,profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
-   if(!employee||employee.status!=="active")throw new ApiError(404,"Active employee was not found.");
+   if(!employee||employee.status!=="active"||employee.deleted_at)throw new ApiError(404,"Active employee was not found.");
    if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
    if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
    if(!env.FACE_TEMPLATE_ENCRYPTION_KEY)throw new ApiError(503,"Set FACE_TEMPLATE_ENCRYPTION_KEY in Cloudflare before enrolling face templates.");
@@ -200,7 +200,7 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
    const employeeId=parts[1],employee=await db.prepare("SELECT id,employee_code,status FROM employees WHERE id=?").bind(employeeId).first();
-   if(!employee||employee.status!=="active")throw new ApiError(404,"Active employee was not found.");
+   if(!employee||employee.status!=="active"||employee.deleted_at)throw new ApiError(404,"Active employee was not found.");
    const token=randomId()+randomId(),tokenHash=await sha256Hex(token),now=new Date().toISOString();
    await db.prepare("INSERT INTO employee_qr_credentials(employee_id,token_hash,issued_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(employee_id) DO UPDATE SET token_hash=excluded.token_hash,issued_at=excluded.issued_at,revoked_at=NULL").bind(employeeId,tokenHash,now).run();
    await audit(db,user,"Employee QR credential generated","employee_qr",employeeId,{employeeCode:employee.employee_code});
