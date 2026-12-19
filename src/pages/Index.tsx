@@ -349,7 +349,7 @@ export default function Index() {
     </div>
     <div className="mt-5 flex justify-end gap-2"><button type="button" className={outline} onClick={()=>setSelectedEmployee(null)}>Close</button><button type="button" className={button} onClick={()=>{setSelectedEmployee(null);startEdit(selectedEmployee);}}>Edit employee</button></div>
   </div></div>}
-  {employeeModal&&<div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/45 p-4"><div className="my-8 w-full max-w-2xl rounded-3xl bg-white p-6 shadow-2xl sm:p-8"><div className="flex items-start justify-between"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee</p><h2 className="mt-1 text-xl font-extrabold">{editing?"Edit employee":"Add employee"}</h2><p className="mt-1 text-xs text-slate-500">Employee ID is generated automatically.</p></div><button onClick={()=>setEmployeeModal(false)} className="rounded-xl p-2 hover:bg-slate-100"><X size={20}/></button></div>
+  {employeeModal&&<div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/45 p-4"><div className="my-8 w-full max-w-2xl rounded-3xl bg-white p-6 shadow-2xl sm:p-8"><div className="flex items-start justify-between"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee</p><h2 className="mt-1 text-xl font-extrabold">{editing?"Edit employee":"Add employee"}</h2><p className="mt-1 text-xs text-slate-500">Employee ID is automatic · used for records, not login.</p></div><button onClick={()=>setEmployeeModal(false)} className="rounded-xl p-2 hover:bg-slate-100"><X size={20}/></button></div>
       {formError&&<div className="mt-4"><Notice tone="error" message={formError}/></div>}
       <form className="mt-5 grid gap-4 sm:grid-cols-2" onSubmit={saveEmployee}>
         <label className="text-sm font-semibold">Full name <span className="text-rose-600">*</span><input className={field+" mt-1"} value={employeeForm.fullName} onChange={e=>setEmployeeForm({...employeeForm,fullName:e.target.value})} required/></label>
@@ -380,7 +380,7 @@ export default function Index() {
         </div>
         <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
           <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
-          <span><span className="font-semibold text-slate-800">I confirm the employee has agreed to face-based attendance *</span><span className="mt-1 block text-xs font-normal text-slate-600">Confirm before face enrollment.</span></span>
+          <span><span className="font-semibold text-slate-800">I confirm the employee has agreed to face-based attendance *</span><span className="mt-1 block text-xs font-normal text-slate-600">Consent is time-stamped with the Admin account.</span></span>
         </label>
         <label className="text-sm font-semibold sm:col-span-2">Supporting document (optional)
           <input className={field+" mt-1"} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={e=>setDocumentFile(e.target.files?.[0]||null)}/>
