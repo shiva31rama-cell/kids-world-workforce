@@ -1,83 +1,107 @@
 # Kids World Workforce
 
-A production-oriented employee attendance and workforce management web application. The implementation is on the separate branch `feature/production-attendance-implementation`; the existing demo on `main` is preserved.
+Employee management and face-based attendance for one workplace.
 
-## Stack
+**Active development branch:** `feature/centralized-biometric-attendance`  
+**Production status:** not approved for live employee attendance until the acceptance tests below pass.
 
-- React 19, TypeScript, Vite, Tailwind CSS and shadcn/Radix UI
-- Nitro 3 server routes on Cloudflare Workers
-- Cloudflare D1 for workforce records
-- Cloudflare R2 for private image evidence
-- Server-managed HTTP-only sessions and PBKDF2-SHA-256 password hashing
-- Browser camera and geolocation APIs
-- Server-side Haversine geofence validation
-- SheetJS XLSX reports
+## Product scope
 
-## Important limitations
+- One Admin workspace and employee accounts. The only stored account roles are `admin` and `employee`; employee role is assigned by the server during registration.
+- Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, profile photo and face-matching consent.
+- Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
+- Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
+- Front/rear camera switching, browser face descriptor extraction, blink/liveness checks, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
+- Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
+- QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
 
-This implementation captures a selfie as attendance evidence and validates reported device coordinates against the configured shop geofence. It does **not** implement automated face identity matching or liveness detection. GPS is not tamper-proof on compromised devices. This is not production-verified until the Cloudflare bindings, migrations, build, security and device tests have passed.
+## Technology
 
-The current attendance model supports one check-in and one check-out per employee per Asia/Kolkata business date. Overnight/split shifts, breaks, overtime, half-days, multiple branches, offline attendance and background geofence monitoring are not included.
+- React 19, TypeScript, Vite and Tailwind CSS
+- Nitro server routes on Cloudflare Workers
+- Cloudflare D1 for workforce and attendance records
+- Cloudflare R2 for private profile photographs and supporting documents
+- HTTP-only sessions, PBKDF2-SHA-256 password hashing
+- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals
+- AES-GCM encryption for stored face descriptors
+- Server-side Haversine distance and GPS-accuracy validation
+- SheetJS for Excel exports
 
-## Requirements
+## Face verification limitations
 
-- Node.js 22.22 or newer
-- pnpm 10
-- Cloudflare account with Workers, D1 and R2 access
-- HTTPS origin for camera and geolocation permissions
+The Human library is MIT-licensed, but verify the licence of any model weights or third-party assets included in a distribution before commercial use. The current implementation runs face capture and liveness signals in the browser. A browser is controlled by the device owner, so client-side liveness checks are not a security boundary and can be bypassed by a modified client or direct API call made with an authorized Admin session.
 
-## Local development
+The library author describes its anti-spoof/liveness models as quick checks with room for improvement, not a certified liveness guarantee. Face similarity and GPS are signals, not proof of identity or physical presence. A printed photo, screen replay, recorded video, twins/lookalikes, lighting variation and device differences must be tested. Do not promise that the app is spoof-proof or use the current browser-only signals as the sole basis for payroll or disciplinary decisions.
 
-1. Install: `pnpm install`
-2. Copy `.dev.vars.example` to `.dev.vars`.
-3. Set a random `BOOTSTRAP_SECRET` in `.dev.vars` (never commit the real file).
-4. Apply local schema: `pnpm db:migrate:local`
-5. Run: `pnpm dev`
+The server decrypts stored reference descriptors only for comparison and does not send the stored descriptor to the browser. Live frames are processed in browser memory by the current helper; verify this behaviour with network inspection before onboarding real employees.
 
-## Cloudflare setup
+## Attendance rules
 
-Create a D1 database:
+- One check-in and one check-out per employee per Asia/Kolkata business date.
+- One configured workplace/geofence.
+- Existing starting defaults: 100 m radius and 35 m maximum GPS uncertainty. Confirm them at the actual workplace; do not widen them just to bypass errors.
+- Server requires a fresh GPS timestamp (within 60 seconds) and accuracy of at least 1 m and within the configured limit.
+- Late arrivals are included in attended days.
+- Attendance percentage = (present, including late) / (scheduled working days minus approved leave and approved excused absence) × 100.
+- If the denominator is zero, the rate is N/A.
+- Current and future days, holidays, and dates before joining are not treated as absences.
+- Approved absence explanations remain distinct from approved leave and from attendance.
 
-```bash
-pnpm dlx wrangler d1 create kids-world-workforce
-```
+## Repository map
 
-Create the private R2 bucket:
+- `src/pages/Index.tsx` — Admin and employee application screens
+- `src/features/attendance/AttendanceScanner.tsx` — central face scanner
+- `src/features/settings/SettingsPanel.tsx` — workplace, GPS, shift and weekly-off settings
+- `src/lib/face-recognition.ts` — browser-side face capture and liveness signals
+- `src/lib/location.ts` — GPS collection
+- `server/routes/api/[...path].ts` — API routes and authorization
+- `server/utils/face.ts` — face descriptor validation, AES-GCM encryption and similarity
+- `server/utils/workforce.ts` — shared auth, date, location and workforce utilities
+- `migrations/` — D1 schema migrations
+- `wrangler.jsonc` — Cloudflare Worker, D1 and R2 bindings
 
-```bash
-pnpm dlx wrangler r2 bucket create kids-world-workforce-media
-```
+## Local commands
 
-Replace `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc` with the real D1 ID. Keep the bindings named `DB` and `MEDIA`.
+Requires Node.js 22.22+ and pnpm 10.
 
-Apply the production migration only after verifying the target account/database:
-
-```bash
-pnpm db:migrate:remote
-pnpm dlx wrangler secret put BOOTSTRAP_SECRET
-```
-
-Open the deployed HTTPS site and use **First-time owner setup**. After successfully creating the first owner, delete the one-time secret:
-
-```bash
-pnpm dlx wrangler secret delete BOOTSTRAP_SECRET
-```
-
-The bootstrap endpoint will not create another administrator after the first one exists.
-
-## Build and deploy
-
-```bash
+```powershell
 pnpm install --frozen-lockfile
+pnpm typecheck
 pnpm build
 pnpm lint
-pnpm dlx wrangler deploy
+pnpm dev
 ```
 
-Do not deploy until the D1 ID, R2 bucket, migrations, secrets, Worker configuration and build output are verified.
+Deployment is intentionally separate from verification:
 
-## Customer prerequisites
+```powershell
+pnpm deploy
+```
 
-Read [docs/CLIENT-PREREQUISITES.md](docs/CLIENT-PREREQUISITES.md) before onboarding. The owner must confirm shop coordinates, geofence radius/accuracy, shift rules, holidays, employee roster, privacy notice, image retention and fallback processes.
+Do not deploy until the active branch, bindings, secrets, migration history, successful CI, backup procedure and test results are checked. Do not run remote migrations merely to start the app. Never reset or recreate the production D1 database.
 
-See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for implemented source features and remaining production checks. Never commit real employee data, passwords, photos, tokens or secrets.
+## Cloudflare resources
+
+- Worker: `kids-world-workforce`
+- D1: `kids-world-workforce`, binding `DB`
+- R2: `kids-world-workforce-media`, binding `MEDIA`
+- Required secrets: `BOOTSTRAP_SECRET` for initial owner provisioning and `FACE_TEMPLATE_ENCRYPTION_KEY` for face templates. Remove the one-time bootstrap secret after initial setup if it is still present.
+
+D1 data and R2 files use separate storage quotas. Employee photos and documents are stored in R2; attendance rows, face descriptors and metadata are stored in D1. Do not estimate total storage from D1 alone.
+
+## Known work still required
+
+- Automated unit, integration and browser tests; current CI checks TypeScript, build and lint, not end-to-end attendance correctness.
+- Physical phone testing of live face matching, printed-photo and screen/video replay attempts, camera switching and GPS.
+- Independent biometric accuracy and presentation-attack evaluation.
+- Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
+- Attendance correction workflow and safe recovery if a scan fails or is recorded incorrectly.
+- Permanent data-erasure design that accounts for D1 foreign keys, R2 objects, exports and Cloudflare Time Travel.
+- Storage measurement/monitoring for D1 and R2.
+- Written data retention, consent and offboarding policies.
+- Backup and restore drill.
+- Updated operator and employee onboarding instructions.
+
+See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) and [docs/CLIENT-PREREQUISITES.md](docs/CLIENT-PREREQUISITES.md).
+
+Never commit employee records, photos, descriptors, passwords, tokens or secrets.
