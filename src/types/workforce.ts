@@ -3,6 +3,9 @@ export type User = {
   employeeId: string | null;
   employeeCode?: string | null;
   designation?: string | null;
+  phone?: string | null;
+  joinedOn?: string | null;
+  profileImageUrl?: string | null;
   email: string;
   fullName: string;
   role: "admin" | "employee";
