@@ -50,6 +50,7 @@ export default function Index() {
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
   const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
+    if(!editing&&!profileFile)throw new Error("A clear employee profile photo is required to complete a new registration. Select or capture the photo before saving.");
     if(faceConsentConfirmed&&!profileFile)throw new Error("Select the employee's reference profile photo before enrolling or refreshing face matching.");
     // Validate the reference image in browser memory before creating/changing the employee record.
     const faceDescriptor=profileFile&&faceConsentConfirmed?await extractFaceDescriptor(profileFile):null;
@@ -201,7 +202,7 @@ export default function Index() {
         <label className="text-sm font-semibold">Joining date<input className={field+" mt-1"} type="date" value={employeeForm.joinedOn} onChange={e=>setEmployeeForm({...employeeForm,joinedOn:e.target.value})} required/></label>
         {!editing&&<label className="text-sm font-semibold sm:col-span-2">Initial password<input className={field+" mt-1"} type="password" minLength={12} value={employeeForm.initialPassword} onChange={e=>setEmployeeForm({...employeeForm,initialPassword:e.target.value})} required/><span className="mt-1 block text-xs font-normal text-slate-400">At least 12 characters. Employee must change it on first login.</span></label>}
         <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <label className="block text-sm font-semibold">Employee reference photo (JPEG, PNG or WebP · maximum 500 KB)
+          <label className="block text-sm font-semibold">Employee profile photo <span className="text-rose-600">{editing?"(recommended)":"(required)"}</span> · JPEG, PNG or WebP · maximum 500 KB
             <input className={field+" mt-2 bg-white"} type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>setProfileFile(e.target.files?.[0]||null)}/>
           </label>
           {profilePreviewUrl?(
@@ -216,7 +217,7 @@ export default function Index() {
               </div>
             </div>
           ):(
-            <p className="mt-2 text-xs leading-5 text-slate-500">On a phone, choose the camera when prompted. The photo preview will appear here before you save it. The original reference photo is stored privately in R2; new attendance frames are not uploaded.</p>
+            <p className="mt-2 text-xs leading-5 text-slate-500">A profile photo is required for new registrations. On a phone, choose the camera when prompted. Check the preview before saving. The original reference photo is stored privately in R2; live attendance frames are not uploaded.</p>
           )}
         </div>
         <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
