@@ -89,8 +89,8 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
       <div className="flex items-start gap-3">
         <span className="grid h-11 w-11 flex-none place-items-center rounded-xl bg-rose-50 text-rose-700"><Database size={21}/></span>
         <div>
-          <h2 className="font-bold text-slate-900">Attendance data management</h2>
-          <p className="mt-1 text-sm leading-6 text-slate-500">Review and remove completed attendance data by day, month or a custom date range. Only the owner/admin can access this module.</p>
+          <h2 className="font-bold text-slate-900">Attendance cleanup</h2>
+          <p className="mt-1 text-sm leading-6 text-slate-500">Remove selected completed attendance dates.</p>
         </div>
       </div>
       <div className="mt-5 flex flex-wrap gap-2">
@@ -141,7 +141,7 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
     </section>}
 
     <section className={card}>
-      <div className="flex items-center justify-between gap-3"><div><h3 className="font-bold text-slate-900">Deletion audit history</h3><p className="mt-1 text-xs text-slate-500">The audit trail remains even after attendance records are deleted.</p></div><button type="button" className={outline} onClick={loadHistory}><RefreshCw size={14}/> Refresh</button></div>
+      <div className="flex items-center justify-between gap-3"><div><h3 className="font-bold text-slate-900">Deletion audit history</h3><p className="mt-1 text-xs text-slate-500">Deletion records are retained for accountability.</p></div><button type="button" className={outline} onClick={loadHistory}><RefreshCw size={14}/> Refresh</button></div>
       <div className="mt-4 overflow-x-auto">
         <table className="data-table"><thead><tr><th>Period</th><th>Daily rows</th><th>Events</th><th>Administrator</th><th>Deleted at</th><th>Reason</th></tr></thead>
           <tbody>{history.map(item=><tr key={item.id}><td>{labelDate(item.start_date)} – {labelDate(item.end_date)}</td><td>{item.attendance_days_deleted}</td><td>{item.attendance_events_deleted}</td><td>{item.actor_name}</td><td>{labelDate(item.deleted_at.slice(0,10))} {labelTime(item.deleted_at)}</td><td>{item.reason}</td></tr>)}</tbody>
