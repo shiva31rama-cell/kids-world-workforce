@@ -1,6 +1,7 @@
 type FaceDetection = {
   face?: Array<{
     embedding?: number[] | Float32Array;
+    box?: [number, number, number, number];
     score?: number;
     faceScore?: number;
     boxScore?: number;
@@ -147,6 +148,143 @@ function drawOptimizedFrame(
   return canvas;
 }
 
+
+
+export type FaceImageQuality = {
+  faceWidthPx: number;
+  faceHeightPx: number;
+  brightnessMean: number;
+  sharpnessVariance: number;
+  issue: string | null;
+};
+
+/**
+ * Conservative image-quality gate. These are starting heuristics, not calibrated
+ * biometric thresholds; validate them on the actual phone/camera population.
+ */
+function assessFaceImageQuality(
+  canvas: HTMLCanvasElement,
+  face: NonNullable<FaceDetection["face"]>[number],
+): FaceImageQuality {
+  const box = face.box;
+  if (!box || box.length !== 4 || !box.every(Number.isFinite)) {
+    return { faceWidthPx: 0, faceHeightPx: 0, brightnessMean: 0, sharpnessVariance: 0, issue: "Face framing could not be measured. Retake the image." };
+  }
+
+  const [rawX, rawY, rawWidth, rawHeight] = box;
+  const x = Math.max(0, Math.floor(rawX));
+  const y = Math.max(0, Math.floor(rawY));
+  const right = Math.min(canvas.width, Math.ceil(rawX + rawWidth));
+  const bottom = Math.min(canvas.height, Math.ceil(rawY + rawHeight));
+  const width = right - x;
+  const height = bottom - y;
+
+  if (rawX < 0 || rawY < 0 || rawX + rawWidth > canvas.width || rawY + rawHeight > canvas.height) {
+    return { faceWidthPx: width, faceHeightPx: height, brightnessMean: 0, sharpnessVariance: 0, issue: "Keep the whole face inside the camera frame." };
+  }
+  if (width < 96 || height < 96) {
+    return { faceWidthPx: width, faceHeightPx: height, brightnessMean: 0, sharpnessVariance: 0, issue: "Move closer so the face is larger and clearer in the frame." };
+  }
+
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) {
+    return { faceWidthPx: width, faceHeightPx: height, brightnessMean: 0, sharpnessVariance: 0, issue: "Image quality could not be checked in this browser." };
+  }
+
+  const insetX = Math.floor(width * 0.12);
+  const insetY = Math.floor(height * 0.12);
+  const cropX = x + insetX;
+  const cropY = y + insetY;
+  const cropWidth = Math.max(1, width - insetX * 2);
+  const cropHeight = Math.max(1, height - insetY * 2);
+  const pixels = context.getImageData(cropX, cropY, cropWidth, cropHeight).data;
+  const gray = new Uint8Array(cropWidth * cropHeight);
+  let brightnessTotal = 0;
+
+  for (let py = 0; py < cropHeight; py += 1) {
+    for (let px = 0; px < cropWidth; px += 1) {
+      const index = (py * cropWidth + px) * 4;
+      const luminance = 0.2126 * pixels[index] + 0.7152 * pixels[index + 1] + 0.0722 * pixels[index + 2];
+      gray[py * cropWidth + px] = luminance;
+      brightnessTotal += luminance;
+    }
+  }
+
+  let laplacianTotal = 0;
+  let laplacianSquaredTotal = 0;
+  let sharpnessSamples = 0;
+  const step = Math.max(1, Math.floor(Math.min(cropWidth, cropHeight) / 100));
+  for (let py = 1; py < cropHeight - 1; py += step) {
+    for (let px = 1; px < cropWidth - 1; px += step) {
+      const index = py * cropWidth + px;
+      const laplacian =
+        gray[index - 1] + gray[index + 1] +
+        gray[index - cropWidth] + gray[index + cropWidth] -
+        4 * gray[index];
+      laplacianTotal += laplacian;
+      laplacianSquaredTotal += laplacian * laplacian;
+      sharpnessSamples += 1;
+    }
+  }
+
+  const brightnessMean = brightnessTotal / (cropWidth * cropHeight);
+  const laplacianMean = sharpnessSamples ? laplacianTotal / sharpnessSamples : 0;
+  const sharpnessVariance = sharpnessSamples
+    ? Math.max(0, laplacianSquaredTotal / sharpnessSamples - laplacianMean * laplacianMean)
+    : 0;
+
+  let issue: string | null = null;
+  if (brightnessMean < 42) issue = "The face is too dark. Move to brighter, even lighting.";
+  else if (brightnessMean > 225) issue = "The face is overexposed. Avoid direct light or a bright window behind you.";
+  else if (sharpnessVariance < 8) issue = "The image looks blurred. Hold the phone still and retake it.";
+
+  return {
+    faceWidthPx: width,
+    faceHeightPx: height,
+    brightnessMean: Math.round(brightnessMean),
+    sharpnessVariance: Math.round(sharpnessVariance * 10) / 10,
+    issue,
+  };
+}
+
+/**
+ * Creates one stable template from 3–5 separately captured views. Each source is
+ * evaluated independently; only the normalized mean descriptor is sent/stored.
+ * Source images remain in browser memory and are not uploaded by this helper.
+ */
+export async function extractFaceDescriptorFromSamples(samples: Blob[]): Promise<number[]> {
+  if (samples.length < 3 || samples.length > 5) {
+    throw new Error("Select 3–5 clear photos of the same employee: one straight-on and two slightly turned views.");
+  }
+
+  const descriptors: number[][] = [];
+  for (let index = 0; index < samples.length; index += 1) {
+    try {
+      descriptors.push(await extractFaceDescriptor(samples[index]));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "The image was not suitable.";
+      throw new Error(`Face sample ${index + 1} of ${samples.length}: ${detail}`);
+    }
+  }
+
+  const length = descriptors[0]?.length || 0;
+  if (!length || descriptors.some((descriptor) => descriptor.length !== length)) {
+    throw new Error("The face samples produced incompatible descriptors. Retake all samples.");
+  }
+
+  const mean = new Array<number>(length).fill(0);
+  for (const descriptor of descriptors) {
+    for (let index = 0; index < length; index += 1) mean[index] += descriptor[index] / descriptors.length;
+  }
+
+  const norm = Math.sqrt(mean.reduce((sum, value) => sum + value * value, 0));
+  if (!Number.isFinite(norm) || norm < 1e-8) {
+    throw new Error("The face samples could not be combined consistently. Retake the samples.");
+  }
+
+  return mean.map((value) => value / norm);
+}
+
 function loadImage(blob: Blob): Promise<{ image: HTMLImageElement; revoke: () => void }> {
   const url = URL.createObjectURL(blob);
   return new Promise((resolve, reject) => {
@@ -188,6 +326,8 @@ export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Pr
     const faces = result.face || [];
     if (faces.length === 0) throw new Error("No face was detected. Use a clear, front-facing employee photo and try again.");
     if (faces.length !== 1) throw new Error("More than one face was detected. Use a photo containing only this employee.");
+    const quality = assessFaceImageQuality(frame, faces[0]);
+    if (quality.issue) throw new Error(quality.issue);
     return readDescriptor(faces[0].embedding, "Face recognition");
   } finally {
     image?.revoke();
@@ -196,16 +336,32 @@ export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Pr
 
 export type LiveFaceProgress = (message: string) => void;
 
+export type FaceCaptureDiagnostics = {
+  totalMs: number;
+  preBlinkAnalysisMs: number;
+  blinkChallengeMs: number;
+  postBlinkAnalysisMs: number;
+  averageInferenceMs: number;
+  maxInferenceMs: number;
+  framesAnalysed: number;
+  finalQuality: Omit<FaceImageQuality, "issue">;
+};
+
+export type LiveFaceCapture = {
+  descriptor: number[];
+  diagnostics: FaceCaptureDiagnostics;
+};
+
 /**
- * Performs a blink challenge plus two consecutive anti-spoof/liveness checks.
- * These browser-side signals are supplementary controls, not certified liveness proof.
+ * Performs a quality-first capture, a blink challenge and two consecutive
+ * anti-spoof/liveness checks. Browser signals are supplementary, not certified PAD.
  */
 export async function captureLiveFaceDescriptor(
   video: HTMLVideoElement,
   onProgress: LiveFaceProgress = () => undefined,
   timeoutMs = 20000,
   signal?: AbortSignal,
-): Promise<number[]> {
+): Promise<LiveFaceCapture> {
   const engine = await loadEngine();
   if (signal?.aborted) throw new Error("Face verification was cancelled.");
   if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
@@ -223,6 +379,14 @@ export async function captureLiveFaceDescriptor(
   let blinkStartedAt: number | null = null;
   let blinkPassed = false;
   let passingLivenessFrames = 0;
+  let firstQualifiedFaceAt: number | null = null;
+  let blinkCompletedAt: number | null = null;
+  let preBlinkAnalysisMs = 0;
+  let postBlinkAnalysisMs = 0;
+  let totalInferenceMs = 0;
+  let maxInferenceMs = 0;
+  let framesAnalysed = 0;
+  let lastQuality: FaceImageQuality | null = null;
   const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const blinkCheckConfig = {
     face: {
@@ -254,6 +418,11 @@ export async function captureLiveFaceDescriptor(
     // Avoid expensive descriptor/liveness inference until the blink challenge is complete.
     const result = await engine.detect(frame, blinkPassed ? fullCheckConfig : blinkCheckConfig);
     const inferenceMs = Math.round(performance.now() - inferenceStartedAt);
+    framesAnalysed += 1;
+    totalInferenceMs += inferenceMs;
+    maxInferenceMs = Math.max(maxInferenceMs, inferenceMs);
+    if (blinkPassed) postBlinkAnalysisMs += inferenceMs;
+    else preBlinkAnalysisMs += inferenceMs;
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
 
     const faces = result.face || [];
@@ -271,6 +440,17 @@ export async function captureLiveFaceDescriptor(
     }
 
     const face = faces[0];
+    const quality = assessFaceImageQuality(frame, face);
+    lastQuality = quality;
+    if (quality.issue) {
+      resetChallenge();
+      firstQualifiedFaceAt = null;
+      blinkCompletedAt = null;
+      onProgress(quality.issue);
+      await sleep(60);
+      continue;
+    }
+    if (firstQualifiedFaceAt === null) firstQualifiedFaceAt = performance.now();
     const faceConfidence = face.faceScore ?? face.boxScore ?? face.score ?? 0;
     if (faceConfidence < 0.6) {
       resetChallenge();
@@ -305,6 +485,7 @@ export async function captureLiveFaceDescriptor(
       const blinkDuration = now - blinkStartedAt;
       blinkStartedAt = null;
       blinkPassed = blinkDuration >= 10 && blinkDuration <= maxBlinkSampleGapMs;
+      if (blinkPassed) blinkCompletedAt = performance.now();
       passingLivenessFrames = 0;
       onProgress(
         blinkPassed
@@ -328,8 +509,29 @@ export async function captureLiveFaceDescriptor(
       passingLivenessFrames += 1;
       if (passingLivenessFrames >= 2) {
         const descriptor = readDescriptor(face.embedding, "Live face recognition");
+        const completedAt = performance.now();
         onProgress("Face checks passed. Matching the employee reference…");
-        return descriptor;
+        const finalQuality = lastQuality || {
+          faceWidthPx: 0, faceHeightPx: 0, brightnessMean: 0, sharpnessVariance: 0, issue: null,
+        };
+        return {
+          descriptor,
+          diagnostics: {
+            totalMs: Math.round(completedAt - startedAt),
+            preBlinkAnalysisMs: Math.round(preBlinkAnalysisMs),
+            blinkChallengeMs: Math.round((blinkCompletedAt || completedAt) - (firstQualifiedFaceAt || startedAt)),
+            postBlinkAnalysisMs: Math.round(postBlinkAnalysisMs),
+            averageInferenceMs: framesAnalysed ? Math.round(totalInferenceMs / framesAnalysed) : 0,
+            maxInferenceMs,
+            framesAnalysed,
+            finalQuality: {
+              faceWidthPx: finalQuality.faceWidthPx,
+              faceHeightPx: finalQuality.faceHeightPx,
+              brightnessMean: finalQuality.brightnessMean,
+              sharpnessVariance: finalQuality.sharpnessVariance,
+            },
+          },
+        };
       }
       onProgress("Live camera signal looks consistent. Confirming one more frame…");
     } else if (blinkPassed) {
