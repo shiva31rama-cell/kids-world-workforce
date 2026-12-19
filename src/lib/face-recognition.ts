@@ -20,13 +20,17 @@ async function loadEngine(): Promise<FaceEngine> {
   if (typeof window === "undefined" || typeof document === "undefined") {
     throw new Error("Face recognition is available only in the browser.");
   }
-  if (window.Human?.Human) return createEngine();
   if (!enginePromise) {
-    enginePromise = new Promise<void>((resolve, reject) => {
+    enginePromise = (async () => {
+      if (!window.Human?.Human) await new Promise<void>((resolve, reject) => {
       const existing = document.querySelector<HTMLScriptElement>('script[data-kids-world-human="true"]');
       if (existing) {
-        existing.addEventListener("load", () => resolve(), { once: true });
-        existing.addEventListener("error", () => reject(new Error("Face recognition library could not load. Check your internet connection.")), { once: true });
+        if (existing.dataset.loaded === "true") {
+          resolve();
+        } else {
+          existing.addEventListener("load", () => resolve(), { once: true });
+          existing.addEventListener("error", () => reject(new Error("Face recognition library could not load. Check your internet connection.")), { once: true });
+        }
         return;
       }
       const script = document.createElement("script");
@@ -34,12 +38,16 @@ async function loadEngine(): Promise<FaceEngine> {
       script.async = true;
       script.crossOrigin = "anonymous";
       script.dataset.kidsWorldHuman = "true";
-      script.onload = () => resolve();
+      script.onload = () => { script.dataset.loaded = "true"; resolve(); };
       script.onerror = () => reject(new Error("Face recognition library could not load. Check your internet connection."));
       document.head.appendChild(script);
-    }).then(() => {
+    });
       if (!window.Human?.Human) throw new Error("Face recognition library loaded but its browser engine was not found.");
-    }).then(() => createEngine());
+      return createEngine();
+    })().catch((error) => {
+      enginePromise = null;
+      throw error;
+    });
   }
   return enginePromise;
 }
