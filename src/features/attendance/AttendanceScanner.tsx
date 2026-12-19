@@ -138,6 +138,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       .catch(() => undefined);
     return () => {
       active = false;
+      scanRunId.current += 1;
       scanAbort.current?.abort();
       stream.current?.getTracks().forEach((track) => track.stop());
     };
@@ -221,12 +222,6 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
         controller.signal,
       ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
       const [faceCapture, locationResult] = await Promise.all([faceCapturePromise, locationPromise]);
-      void faceCapture.miniFasNetShadow.then((shadowResult) => {
-        if (scanRunId.current !== thisScanId) return;
-        setScanDiagnostics((current) => current
-          ? { ...current, miniFasNetShadow: shadowResult }
-          : current);
-      });
       const { fix, gpsMs } = locationResult;
       locationFix.current = fix;
       setScanDiagnostics({
@@ -234,6 +229,12 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
         gpsMs,
         serverMatchMs: null,
         miniFasNetShadow: { status: "pending" },
+      });
+      void faceCapture.miniFasNetShadow.then((shadowResult) => {
+        if (scanRunId.current !== thisScanId) return;
+        setScanDiagnostics((current) => current
+          ? { ...current, miniFasNetShadow: shadowResult }
+          : current);
       });
       stop();
 
@@ -536,7 +537,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       )}
 
       <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
-        <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> The live camera frame is processed on this device and is not uploaded or saved as a photo/video; a numeric face descriptor is sent to the server for matching. Blink and anti-spoof/liveness signals are browser-side checks, not certified liveness detection or proof against a modified browser. The server writes a timestamped attendance event with GPS and an Admin audit row, then the scanner reads that record back. Test printed images, screen replay, recorded video and real devices before relying on attendance for payroll or disciplinary decisions.</p>
+        <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> The live camera frame is processed on this device and is not uploaded or saved as a photo/video; a numeric face descriptor is sent to the server for matching. MiniFASNet-V2 runs one extra frame as a shadow-only diagnostic and never changes the attendance decision. Blink and anti-spoof/liveness signals are browser-side checks, not certified liveness detection or proof against a modified browser. The server writes a timestamped attendance event with GPS and an Admin audit row, then the scanner reads that record back. Test printed images, screen replay, recorded video and real devices before relying on attendance for payroll or disciplinary decisions.</p>
       </div>
     </section>
   );
