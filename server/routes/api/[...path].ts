@@ -285,9 +285,10 @@ export default defineHandler(async(event:any)=>{
    const tokenHash=await sha256Hex(ticket),now=new Date(),timestamp=now.toISOString();
    const challenge=await db.prepare("SELECT id,employee_id,actor_user_id,event_type,similarity,expires_at FROM face_scan_challenges WHERE token_hash=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? LIMIT 1").bind(tokenHash,user.id,timestamp).first();
    if(!challenge)throw new ApiError(409,"This face match expired or was already used. Scan the employee again.");
-   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status FROM employees WHERE id=?").bind(challenge.employee_id).first();
+   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE id=?").bind(challenge.employee_id).first();
    if(!employee||employee.status!=="active")throw new ApiError(404,"The matched employee is no longer active.");
    const loc=await location(db,body),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
+   if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
    // Check the daily record before consuming the one-use ticket so a correctable attendance state does not waste the match.
    const existingBefore=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
    if(challenge.event_type==="check_in"&&existingBefore?.check_in_at)throw new ApiError(409,"This employee already has a check-in today.");
@@ -302,18 +303,18 @@ export default defineHandler(async(event:any)=>{
       db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_in',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters})),
       db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Admin confirmed face-matched check-in','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp)
      ]);
-    }catch{throw new ApiError(409,"A check-in already exists for this employee today, or the attendance record could not be created.");}
+    }catch(error){const message=String(error);if(message.includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has a check-in today.");throw error;}
     return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
    }
-   const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
+   const existing=existingBefore;
    if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
    if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
-   const updated=await db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id).run();
-   if(updated.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Refresh and scan again.");
-   await db.batch([
-    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_out',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters})),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Admin confirmed face-matched check-out','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp)
+   const updated=await db.batch([
+    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) SELECT ?,?,?,'check_out',?,?,?,?,?,NULL,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_out_at=?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters}),existing.id,timestamp),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?, 'Admin confirmed face-matched check-out','attendance',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_out_at=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp,existing.id,timestamp)
    ]);
+   if(updated[0]?.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Scan again.");
    return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
   }
   if(method==="POST"&&path==="operator/scan"){
@@ -393,7 +394,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="PATCH"&&path==="settings"){
    requireAdmin(user);const b=await readJson<any>(req),s=await settings(db),name=text(b.shopName??s.shop_name,120),lat=b.latitude===null?null:b.latitude===undefined?s.latitude:Number(b.latitude),lng=b.longitude===null?null:b.longitude===undefined?s.longitude:Number(b.longitude),radius=Number(b.radiusMeters??s.radius_meters),accuracy=Number(b.maxAccuracyMeters??s.max_accuracy_meters),shift=text(b.shiftStart??s.shift_start,5),grace=Number(b.lateGraceMinutes??s.late_grace_minutes),weekly=b.weeklyHolidays===undefined?parseWeekly(s.weekly_holidays_json):parseWeekly(JSON.stringify(b.weeklyHolidays));
-   if(name.length<2||(lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))||!Number.isInteger(radius)||radius<25||radius>1000||!Number.isInteger(accuracy)||accuracy<5||accuracy>200||accuracy>=radius||!/^\d{2}:\d{2}$/.test(shift)||!Number.isInteger(grace)||grace<0||grace>180)throw new ApiError(400,"One or more store settings are invalid. GPS accuracy must be smaller than the geofence radius.");
+   if(name.length<2||(lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))||!Number.isInteger(radius)||radius<25||radius>1000||!Number.isInteger(accuracy)||accuracy<5||accuracy>200||accuracy>=radius||shift.length!==5||shift[2]!==":"||![0,1,3,4].every(index=>shift.charCodeAt(index)>=48&&shift.charCodeAt(index)<=57)||Number(shift.slice(0,2))>23||Number(shift.slice(3,5))>59||!Number.isInteger(grace)||grace<0||grace>180)throw new ApiError(400,"One or more store settings are invalid. GPS accuracy must be smaller than the geofence radius.");
    await db.prepare("UPDATE store_settings SET shop_name=?,latitude=?,longitude=?,radius_meters=?,max_accuracy_meters=?,shift_start=?,late_grace_minutes=?,weekly_holidays_json=?,updated_at=? WHERE id=1").bind(name,lat,lng,radius,accuracy,shift,grace,JSON.stringify(weekly),new Date().toISOString()).run();await audit(db,user,"Store settings updated","store_settings","1");return json({ok:true});
   }
   if(method==="GET"&&path==="reports/monthly"){
