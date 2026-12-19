@@ -1,3 +1,4 @@
+import { runMiniFasNetShadow, type MiniFasNetShadowResult } from "@/lib/minifasnet-shadow";
 type FaceDetection = {
   face?: Array<{
     embedding?: number[] | Float32Array;
@@ -350,6 +351,8 @@ export type FaceCaptureDiagnostics = {
 export type LiveFaceCapture = {
   descriptor: number[];
   diagnostics: FaceCaptureDiagnostics;
+  // Resolved in the background; it never delays or gates the current match flow.
+  miniFasNetShadow: Promise<MiniFasNetShadowResult>;
 };
 
 /**
@@ -514,8 +517,20 @@ export async function captureLiveFaceDescriptor(
         const finalQuality = lastQuality || {
           faceWidthPx: 0, faceHeightPx: 0, brightnessMean: 0, sharpnessVariance: 0, issue: null,
         };
+        const miniFasNetShadow: Promise<MiniFasNetShadowResult> = face.box
+          ? runMiniFasNetShadow(frame, face.box)
+          : Promise.resolve({
+            status: "unavailable",
+            liveScore: null,
+            printAttackScore: null,
+            replayAttackScore: null,
+            modelLoadMs: null,
+            inferenceMs: null,
+            reason: "The face detector did not return a bounding box for the shadow model.",
+          });
         return {
           descriptor,
+          miniFasNetShadow,
           diagnostics: {
             totalMs: Math.round(completedAt - startedAt),
             preBlinkAnalysisMs: Math.round(preBlinkAnalysisMs),
