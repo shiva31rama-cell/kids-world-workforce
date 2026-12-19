@@ -1,6 +1,14 @@
 type FaceEngine = {
   detect: (input: HTMLImageElement | HTMLVideoElement) => Promise<{
-    face?: Array<{ embedding?: number[] | Float32Array; score?: number }>;
+    face?: Array<{
+      embedding?: number[] | Float32Array;
+      score?: number;
+      faceScore?: number;
+      boxScore?: number;
+      real?: number;
+      live?: number;
+    }>;
+    gesture?: Record<string, { gesture?: string }>;
   }>;
 };
 
@@ -63,13 +71,15 @@ function createEngine(): FaceEngine {
       detector: { rotation: true, maxDetected: 3 },
       mesh: { enabled: true },
       description: { enabled: true },
-      iris: { enabled: false },
+      iris: { enabled: true },
+      antispoof: { enabled: true },
+      liveness: { enabled: true },
       emotion: { enabled: false },
     },
     body: { enabled: false },
     hand: { enabled: false },
     object: { enabled: false },
-    gesture: { enabled: false },
+    gesture: { enabled: true },
     segmentation: { enabled: false },
   };
   return new window.Human.Human(config);
@@ -114,4 +124,103 @@ export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Pr
   } finally {
     image?.revoke();
   }
+}
+
+
+export type LiveFaceProgress = (message: string, percent: number) => void;
+
+/**
+ * Performs a browser-only blink challenge before returning a live-frame face descriptor.
+ * This is a usability/screen-replay deterrent, not a security-grade liveness guarantee.
+ */
+export async function captureLiveFaceDescriptor(
+  video: HTMLVideoElement,
+  onProgress: LiveFaceProgress = () => undefined,
+  timeoutMs = 30000,
+): Promise<number[]> {
+  const engine = await loadEngine();
+  if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
+    throw new Error("The live camera is not ready. Wait for the preview and try again.");
+  }
+
+  const startedAt = performance.now();
+  let blinkStartedAt: number | null = null;
+  let blinkPassed = false;
+  const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  onProgress("Position one face inside the circle.", 5);
+
+  while (performance.now() - startedAt < timeoutMs) {
+    const result = await engine.detect(video);
+    const faces = result.face || [];
+
+    if (faces.length === 0) {
+      blinkStartedAt = null;
+      onProgress("No face detected. Centre your face in the guide.", 5);
+      await sleep(100);
+      continue;
+    }
+    if (faces.length !== 1) {
+      blinkStartedAt = null;
+      onProgress("Only one person should be visible in the camera.", 5);
+      await sleep(100);
+      continue;
+    }
+
+    const face = faces[0];
+    const faceConfidence = face.faceScore ?? face.boxScore ?? face.score ?? 0;
+    if (faceConfidence < 0.6) {
+      blinkStartedAt = null;
+      onProgress("Move closer and improve the lighting.", 12);
+      await sleep(100);
+      continue;
+    }
+
+    const gestures = Object.values(result.gesture || {}).map((item) => item.gesture || "");
+    const facingCenter = gestures.includes("facing center");
+    const lookingCenter = gestures.includes("looking center");
+    if (!facingCenter || !lookingCenter) {
+      blinkStartedAt = null;
+      onProgress("Look directly at the camera and keep your face straight.", 24);
+      await sleep(100);
+      continue;
+    }
+
+    const blinkActive = gestures.includes("blink left eye") || gestures.includes("blink right eye");
+    const now = performance.now();
+    if (blinkActive) {
+      if (blinkStartedAt === null) blinkStartedAt = now;
+      onProgress("Blink slowly, then open your eyes.", 52);
+    } else if (blinkStartedAt !== null) {
+      const blinkDuration = now - blinkStartedAt;
+      blinkStartedAt = null;
+      blinkPassed = blinkDuration >= 10 && blinkDuration <= 800;
+      onProgress(blinkPassed ? "Blink detected. Checking the live camera signal…" : "Blink was not clear. Please blink once more.", blinkPassed ? 72 : 42);
+    }
+
+    const antiSpoofScore = face.real ?? 0;
+    const livenessScore = face.live ?? 0;
+    if (blinkPassed && antiSpoofScore >= 0.6 && livenessScore >= 0.6) {
+      const embedding = face.embedding;
+      if (!embedding || embedding.length !== 1024) {
+        onProgress("Face was found, but its descriptor is not ready. Hold still.", 85);
+        await sleep(100);
+        continue;
+      }
+      const descriptor = Array.from(embedding, Number);
+      if (!descriptor.every((value) => Number.isFinite(value) && Math.abs(value) <= 10)) {
+        throw new Error("The live face descriptor is invalid. Please retry.");
+      }
+      onProgress("Live face checks completed. Matching the employee reference…", 100);
+      return descriptor;
+    }
+
+    if (blinkPassed) {
+      onProgress("Blink detected. Keep looking at the camera while the additional checks complete.", 78);
+    } else {
+      onProgress("Face centred. Slowly blink once.", 36);
+    }
+    await sleep(100);
+  }
+
+  throw new Error("Live face verification timed out. Keep one face centred, look at the camera and blink slowly. QR fallback remains available.");
 }
