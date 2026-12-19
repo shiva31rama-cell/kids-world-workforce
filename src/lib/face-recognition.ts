@@ -194,7 +194,7 @@ export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Pr
   }
 }
 
-export type LiveFaceProgress = (message: string, percent: number) => void;
+export type LiveFaceProgress = (message: string) => void;
 
 /**
  * Performs a blink challenge plus two consecutive anti-spoof/liveness checks.
@@ -217,6 +217,9 @@ export async function captureLiveFaceDescriptor(
   if (!context) throw new Error("This browser could not prepare the live camera frame.");
 
   const startedAt = performance.now();
+  // The timer measures gaps between inference samples, not the true eyelid movement.
+  // Mobile inference can be slower than 800ms, so allow a wider sampling window.
+  const maxBlinkSampleGapMs = 2500;
   let blinkStartedAt: number | null = null;
   let blinkPassed = false;
   let passingLivenessFrames = 0;
@@ -227,25 +230,27 @@ export async function captureLiveFaceDescriptor(
     passingLivenessFrames = 0;
   };
 
-  onProgress("Centre one face in the guide and look at the camera.", 5);
+  onProgress("Looking for one clear face. Centre your face in the guide.");
 
   while (performance.now() - startedAt < timeoutMs) {
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
 
     const frame = drawOptimizedFrame(video, canvas, context);
+    const inferenceStartedAt = performance.now();
     const result = await engine.detect(frame);
+    const inferenceMs = Math.round(performance.now() - inferenceStartedAt);
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
 
     const faces = result.face || [];
     if (faces.length === 0) {
       resetChallenge();
-      onProgress("No face detected. Centre your face in the guide.", 5);
+      onProgress("No face detected. Centre your face in the guide.");
       await sleep(60);
       continue;
     }
     if (faces.length !== 1) {
       resetChallenge();
-      onProgress("Only one person should be visible in the camera.", 5);
+      onProgress("Only one person should be visible in the camera.");
       await sleep(60);
       continue;
     }
@@ -254,7 +259,7 @@ export async function captureLiveFaceDescriptor(
     const faceConfidence = face.faceScore ?? face.boxScore ?? face.score ?? 0;
     if (faceConfidence < 0.6) {
       resetChallenge();
-      onProgress("Move closer and improve the lighting.", 12);
+      onProgress("Move a little closer and improve the lighting.");
       await sleep(60);
       continue;
     }
@@ -264,7 +269,7 @@ export async function captureLiveFaceDescriptor(
     const lookingCenter = gestures.includes("looking center");
     if (!facingCenter || !lookingCenter) {
       resetChallenge();
-      onProgress("Look directly at the camera and keep your face straight.", 24);
+      onProgress("Look directly at the camera and keep your face straight.");
       await sleep(60);
       continue;
     }
@@ -277,15 +282,16 @@ export async function captureLiveFaceDescriptor(
         blinkPassed = false;
         passingLivenessFrames = 0;
       }
-      onProgress("Blink once, then open your eyes.", 52);
+      onProgress("Eye closure detected. Open your eyes.");
     } else if (blinkStartedAt !== null) {
       const blinkDuration = now - blinkStartedAt;
       blinkStartedAt = null;
-      blinkPassed = blinkDuration >= 10 && blinkDuration <= 800;
+      blinkPassed = blinkDuration >= 10 && blinkDuration <= maxBlinkSampleGapMs;
       passingLivenessFrames = 0;
       onProgress(
-        blinkPassed ? "Blink detected. Checking the live camera signal…" : "Blink was not clear. Please blink once more.",
-        blinkPassed ? 72 : 42,
+        blinkPassed
+          ? "Blink transition detected. Checking the live camera signal…"
+          : "Blink was not sampled clearly. Blink once, then open your eyes again.",
       );
     }
 
@@ -295,15 +301,15 @@ export async function captureLiveFaceDescriptor(
       passingLivenessFrames += 1;
       if (passingLivenessFrames >= 2) {
         const descriptor = readDescriptor(face.embedding, "Live face recognition");
-        onProgress("Face checks passed. Matching the employee reference…", 100);
+        onProgress("Face checks passed. Matching the employee reference…");
         return descriptor;
       }
-      onProgress("Live camera signal looks consistent. Confirming one more frame…", 86);
+      onProgress("Live camera signal looks consistent. Confirming one more frame…");
     } else if (blinkPassed) {
       passingLivenessFrames = 0;
-      onProgress("Blink detected. Keep looking at the camera while the additional checks complete.", 78);
+      onProgress("Blink detected. Keep looking at the camera while the additional checks complete.");
     } else {
-      onProgress("Face centred. Slowly blink once.", 36);
+      onProgress(`Face centred. Blink once, then reopen your eyes. Camera analysis: ${inferenceMs} ms per frame.`);
     }
 
     await sleep(60);
