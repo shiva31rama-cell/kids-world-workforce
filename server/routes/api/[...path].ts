@@ -319,36 +319,8 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="operator/scan"){
    requireAdmin(user);
    throw new ApiError(410,"QR attendance has been retired. Use face attendance from the central scanner.");
-   const b=await readJson<any>(req),qrValue=text(b.qrValue,200),kind=b.eventType==="check_out"?"check_out":b.eventType==="check_in"?"check_in":"";
-   if(!kind)throw new ApiError(400,"Select check-in or check-out.");
-   const token=qrValue.startsWith("KW1:")?qrValue.slice(4):"";
-   if(token.length<32||token.length>120)throw new ApiError(400,"The QR code is invalid or has expired.");
-   const tokenHash=await sha256Hex(token);
-   const employee=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.designation FROM employee_qr_credentials q JOIN employees e ON e.id=q.employee_id WHERE q.token_hash=? AND q.revoked_at IS NULL AND e.status='active' AND e.deleted_at IS NULL LIMIT 1").bind(tokenHash).first();
-   if(!employee)throw new ApiError(404,"This QR code is invalid, expired or belongs to an inactive employee.");
-   const loc=await location(db,b),now=new Date(),timestamp=now.toISOString(),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId();
-   if(kind==="check_in"){
-    const state=statusForTime(now,loc.s.shift_start,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
-    try{
-     await db.batch([
-      db.prepare("INSERT INTO attendance_days(id,employee_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(randomId(),employee.id,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp),
-      db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_in',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"qr",radiusMeters:loc.s.radius_meters})),
-      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Operator scanned employee check-in','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,method:"qr"}),timestamp)
-     ]);
-    }catch{throw new ApiError(409,"This employee already has a check-in for today, or the record could not be created.");}
-    return json({ok:true,event:kind,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}},201);
-   }
-   const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
-   if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
-   if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
-   const updated=await db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id).run();
-   if(updated.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Refresh and try again.");
-   await db.batch([
-    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_out',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"qr",radiusMeters:loc.s.radius_meters})),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Operator scanned employee check-out','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,method:"qr"}),timestamp)
-   ]);
-   return json({ok:true,event:kind,date:day,timestamp,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}},201);
   }
+
   if(method==="POST"&&path==="files"){
    if(!env.MEDIA)throw new ApiError(503,"R2 image storage is not configured.");
    const form=await req.formData(),file=form.get("file") as File|null,purpose=text(form.get("purpose"),30),target=text(form.get("employeeId"),80);
@@ -489,7 +461,7 @@ export default defineHandler(async(event:any)=>{
     return json({employees:employees.results||[],holidays:holidays.results||[]});
    }
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
-    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='active',deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found in Trash.");await db.prepare("UPDATE users SET is_active=1,updated_at=? WHERE employee_id=?").bind(now,id).run();await audit(db,user,"Employee restored from Trash","employee",id,{faceEnrollmentRequired:true,qrReissueRequired:true});return json({ok:true,restored:true,faceEnrollmentRequired:true,qrReissueRequired:true});
+    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='active',deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found in Trash.");await db.prepare("UPDATE users SET is_active=1,updated_at=? WHERE employee_id=?").bind(now,id).run();await audit(db,user,"Employee restored from Trash","employee",id,{faceEnrollmentRequired:true});return json({ok:true,restored:true,faceEnrollmentRequired:true});
    }
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});
