@@ -36,8 +36,9 @@ async function verifyEvidence(env:any,key:string,employeeId:string,purpose:strin
 }
 async function location(db:any,b:any){
  const s=await settings(db);if(!s||s.latitude===null||s.longitude===null)throw new ApiError(409,"The owner must configure the shop coordinates before attendance can be marked.");
- const lat=Number(b.latitude),lng=Number(b.longitude),accuracy=Number(b.accuracy);
- if(!Number.isFinite(lat)||lat < -90||lat > 90||!Number.isFinite(lng)||lng < -180||lng > 180||!Number.isFinite(accuracy)||accuracy<0||accuracy>1000)throw new ApiError(400,"Valid GPS coordinates and accuracy are required.");
+ const lat=Number(b.latitude),lng=Number(b.longitude),accuracy=Number(b.accuracy),capturedAt=Date.parse(String(b.capturedAt||"")),ageMs=Date.now()-capturedAt;
+ if(!Number.isFinite(lat)||lat < -90||lat > 90||!Number.isFinite(lng)||lng < -180||lng > 180||!Number.isFinite(accuracy)||accuracy<1||accuracy>1000)throw new ApiError(400,"Valid GPS coordinates and accuracy are required.");
+ if(!Number.isFinite(capturedAt)||ageMs < -5000||ageMs > 60000)throw new ApiError(422,"The GPS reading is missing, too old or has an invalid timestamp. Capture a fresh location and retry.");
  const maxAccuracy=Number(s.max_accuracy_meters);
  const distance=haversineMeters(lat,lng,Number(s.latitude),Number(s.longitude)),radius=Number(s.radius_meters);
  if(accuracy>maxAccuracy)throw new ApiError(422,`GPS fix reports about ±${Math.round(accuracy)} m accuracy; this workplace allows ±${maxAccuracy} m. The reported point is about ${Math.round(distance)} m from the saved workplace pin, with a configured radius of ${radius} m. Improve the GPS fix or verify the saved coordinates; attendance was not marked.`);
@@ -428,7 +429,7 @@ export default defineHandler(async(event:any)=>{
    const start=month+"-01",last=new Date(Date.UTC(y,m,0)).getUTCDate(),end=month+"-"+String(last).padStart(2,"0");
    const s=await settings(db),today=todayInZone(s?.timezone||"Asia/Kolkata"),to=end>today?today:end,weekly=parseWeekly(s?.weekly_holidays_json),hol=await db.prepare("SELECT holiday_date,name FROM holidays WHERE deleted_at IS NULL AND holiday_date BETWEEN ? AND ?").bind(start,end).all(),holidaySet=new Set((hol.results||[]).map((x:any)=>x.holiday_date));
    const visibleDates=to>=start?dateList(start,to):[],elapsed=visibleDates.filter(d=>d<today),working=elapsed.filter(d=>!weekly.includes(weekdayName(d))&&!holidaySet.has(d));
-   const es=user.role==="admin"?await db.prepare("SELECT id,employee_code,full_name,designation,joined_on,daily_wage_paise FROM employees WHERE status='active' AND deleted_at IS NULL ORDER BY full_name").all():await db.prepare("SELECT id,employee_code,full_name,designation,joined_on,daily_wage_paise FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(user.employee_id).all();
+   const es=user.role==="admin"?await db.prepare("SELECT id,employee_code,full_name,email,phone,designation,joined_on,profile_image_key,daily_wage_paise FROM employees WHERE status='active' AND deleted_at IS NULL ORDER BY full_name").all():await db.prepare("SELECT id,employee_code,full_name,email,phone,designation,joined_on,profile_image_key,daily_wage_paise FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(user.employee_id).all();
    const ar=user.role==="admin"?await db.prepare("SELECT employee_id,work_date,state,check_in_at,check_out_at FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end).all():await db.prepare("SELECT employee_id,work_date,state,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date BETWEEN ? AND ?").bind(user.employee_id,start,end).all();
    const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,start_date,end_date FROM absence_requests WHERE status='approved' AND end_date>=? AND start_date<=?").bind(start,end).all():await db.prepare("SELECT employee_id,request_type,start_date,end_date FROM absence_requests WHERE employee_id=? AND status='approved' AND end_date>=? AND start_date<=?").bind(user.employee_id,start,end).all();
    const rows=(es.results||[]).map((e:any)=>{
@@ -440,7 +441,8 @@ export default defineHandler(async(event:any)=>{
      if(d<e.joined_on)status="Not employed";else if(record?.check_in_at)status=record.state==="late"?"Late":"Present";else if(isWeekly||isSpecial)status="Holiday";else if(onLeave)status="On leave";else if(employeeAbsenceExplanations.some((r:any)=>r.start_date<=d&&r.end_date>=d))status="Excused absence";else if(d===today)status="In progress";
      return {date:d,status,checkInAt:record?.check_in_at||null,checkOutAt:record?.check_out_at||null};
     });
-    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,designation:e.designation,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:elapsed.filter(d=>d>=e.joined_on).length-w,workingDays:w,attendancePercentage:Math.round(p/Math.max(w,1)*100),dailyWagePaise,earnedWagesPaise,days};
+    const eligibleDays=Math.max(0,w-l-excused),attendancePercentage=eligibleDays===0?null:Math.round(p/eligibleDays*100);
+    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:elapsed.filter(d=>d>=e.joined_on).length-w,workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,days};
    });
    return json({month,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,reports:rows});
   }
