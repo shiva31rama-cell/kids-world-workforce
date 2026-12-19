@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation, type LocationFix } from "@/lib/location";
-import { captureLiveFaceDescriptor, prepareFaceRecognition } from "@/lib/face-recognition";
+import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics } from "@/lib/face-recognition";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -40,6 +40,11 @@ type AttendanceReceipt = {
   auditAt: string;
 };
 
+type ScanDiagnostics = FaceCaptureDiagnostics & {
+  gpsMs: number;
+  serverMatchMs: number | null;
+};
+
 type ScanResult = {
   event: ScanEvent;
   attendanceId: string;
@@ -71,6 +76,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<Stage>("ready");
   const [faceProgressMessage, setFaceProgressMessage] = useState("Position one face inside the guide.");
+  const [scanDiagnostics, setScanDiagnostics] = useState<ScanDiagnostics | null>(null);
   const [locationStatus, setLocationStatus] = useState("");
   const [error, setError] = useState("");
   const [candidate, setCandidate] = useState<Candidate | null>(null);
@@ -186,6 +192,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setError("");
     setCandidate(null);
     setResult(null);
+    setScanDiagnostics(null);
     locationFix.current = null;
     setStage("liveness");
     setLocationStatus("Checking workplace GPS while the face is being verified…");
@@ -194,11 +201,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       // Both checks run at the same time. The backend still validates the GPS fix
       // before returning a match and again before writing the attendance event.
       const rules = await loadSettings();
-      const descriptorPromise = captureLiveFaceDescriptor(
+      const gpsStartedAt = performance.now();
+      const faceCapturePromise = captureLiveFaceDescriptor(
         activeVideo,
-        (message) => {
-          setFaceProgressMessage(message);
-        },
+        (message) => setFaceProgressMessage(message),
         20000,
         controller.signal,
       );
@@ -208,16 +214,25 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
         25000,
         controller.signal,
       );
-      const [descriptor, fix] = await Promise.all([descriptorPromise, locationPromise]);
+      const [faceCapture, fix] = await Promise.all([faceCapturePromise, locationPromise]);
       locationFix.current = fix;
+      setScanDiagnostics({
+        ...faceCapture.diagnostics,
+        gpsMs: Math.round(performance.now() - gpsStartedAt),
+        serverMatchMs: null,
+      });
       stop();
 
       setStage("matching");
       setLocationStatus("Comparing the live descriptor with enrolled employee references…");
+      const matchingStartedAt = performance.now();
       const response = await api<any>("operator/face-match", {
         method: "POST",
-        body: jsonBody({ ...fix, descriptor, eventType: mode }),
+        body: jsonBody({ ...fix, descriptor: faceCapture.descriptor, eventType: mode }),
       });
+      setScanDiagnostics((current) => current
+        ? { ...current, serverMatchMs: Math.round(performance.now() - matchingStartedAt) }
+        : current);
       if (!response.matched) {
         locationFix.current = null;
         const score = typeof response.topSimilarity === "number"
@@ -422,6 +437,22 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
           </div>
         </aside>
       </div>
+
+      {scanDiagnostics && (
+        <div className="mx-3 mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 sm:mx-6 sm:mb-5 sm:p-4">
+          <p className="font-bold text-slate-900">Scan performance diagnostics</p>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <p>Face + blink: <strong>{scanDiagnostics.totalMs} ms</strong></p>
+            <p>Pre-blink analysis: <strong>{scanDiagnostics.preBlinkAnalysisMs} ms</strong></p>
+            <p>Blink challenge: <strong>{scanDiagnostics.blinkChallengeMs} ms</strong></p>
+            <p>Post-blink checks: <strong>{scanDiagnostics.postBlinkAnalysisMs} ms</strong></p>
+            <p>GPS fix: <strong>{scanDiagnostics.gpsMs} ms</strong></p>
+            <p>Server match: <strong>{scanDiagnostics.serverMatchMs === null ? "pending" : scanDiagnostics.serverMatchMs + " ms"}</strong></p>
+          </div>
+          <p className="mt-2 text-slate-500">Frames analysed: {scanDiagnostics.framesAnalysed} · Average inference: {scanDiagnostics.averageInferenceMs} ms · Slowest frame: {scanDiagnostics.maxInferenceMs} ms · Face crop: {scanDiagnostics.finalQuality.faceWidthPx} × {scanDiagnostics.finalQuality.faceHeightPx} px · Brightness: {scanDiagnostics.finalQuality.brightnessMean} · Sharpness variance: {scanDiagnostics.finalQuality.sharpnessVariance}</p>
+          <p className="mt-1 text-[11px] text-slate-500">These timings are diagnostic measurements from this device, not a recognition-confidence score.</p>
+        </div>
+      )}
 
       {candidate && (
         <div className="mx-3 mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 sm:mx-6 sm:mb-5 sm:rounded-3xl sm:p-5">
