@@ -126,7 +126,7 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
         <div className="rounded-xl bg-slate-50 p-4"><p className="text-xs text-slate-500">Employees affected</p><p className="mt-1 text-2xl font-extrabold">{preview.employeesAffected}</p></div>
       </div>
       <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
-        This permanently removes only database attendance-day rows and attendance-event rows in the selected period. Employee profiles, employee profile photos, supporting documents, biometric templates, QR credentials, leave requests, holidays and the audit/deletion history are not removed. Existing R2 attendance-evidence files are not purged by this first version; implement and test linked-object cleanup before using this action on production legacy evidence.
+        This removes attendance-day and attendance-event rows from the live D1 database. Cloudflare Time Travel snapshots may still restore recent data. Employee profiles, photos, supporting documents, face templates, leave requests, holidays and audit history are not removed. Linked legacy R2 evidence files are not deleted by this action.
       </div>
       <div className="mt-5 grid gap-3">
         <label className="text-xs font-semibold text-slate-600">Reason for deletion (required for audit)<textarea className={field+" mt-1 min-h-24"} value={reason} maxLength={500} onChange={e=>setReason(e.target.value)} placeholder="Example: Duplicate test attendance records from the training period."/></label>
