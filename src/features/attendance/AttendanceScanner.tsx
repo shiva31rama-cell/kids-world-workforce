@@ -196,7 +196,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   };
 
   const stageIndex: Record<Stage, number> = {
-    ready: -1, camera: 0, liveness: 0, location: 1, matching: 2, review: 3, saving: 3, success: 4,
+    ready: -1, camera: 0, liveness: 0, location: 1, matching: 2, review: 2, saving: 3, success: 4,
   };
 
   return (
