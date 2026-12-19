@@ -19,7 +19,15 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
   const [method,setMethod]=useState<ScanMethod>("face");
   const [mode,setMode]=useState<ScanEvent>("check_in");
   const [open,setOpen]=useState(false);
+  const [capturedFrame,setCapturedFrame]=useState<Blob|null>(null);
+  const [capturedPreviewUrl,setCapturedPreviewUrl]=useState("");
   const [manual,setManual]=useState("");
+  useEffect(()=>{
+    if(!capturedFrame){setCapturedPreviewUrl("");return;}
+    const url=URL.createObjectURL(capturedFrame);
+    setCapturedPreviewUrl(url);
+    return()=>URL.revokeObjectURL(url);
+  },[capturedFrame]);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [candidate,setCandidate]=useState<Candidate|null>(null);
@@ -69,7 +77,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
   },[open,method]);
 
   const start=async()=>{
-    setError("");setCandidate(null);setResult(null);
+    setError("");setCandidate(null);setResult(null);setCapturedFrame(null);
     try{
       if(!navigator.mediaDevices?.getUserMedia)throw new Error("Camera access is not available in this browser.");
       const media=await navigator.mediaDevices.getUserMedia({
@@ -81,11 +89,31 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     }catch(e){setError(e instanceof Error?e.message:"Camera permission was denied.");}
   };
 
+  const captureFaceFrame=()=>{
+    const currentVideo=video.current;
+    if(!currentVideo||currentVideo.readyState<2||!currentVideo.videoWidth||!currentVideo.videoHeight){
+      setError("The camera is not ready yet. Wait for the preview and try again.");
+      return;
+    }
+    const canvas=document.createElement("canvas");
+    canvas.width=currentVideo.videoWidth;
+    canvas.height=currentVideo.videoHeight;
+    const context=canvas.getContext("2d");
+    if(!context){setError("The camera frame could not be captured. Try again.");return;}
+    context.drawImage(currentVideo,0,0,canvas.width,canvas.height);
+    canvas.toBlob(blob=>{
+      if(!blob){setError("The camera image could not be captured. Try again.");return;}
+      setCapturedFrame(blob);
+      setError("");
+      stop();
+    },"image/jpeg",0.92);
+  };
+
   const matchFace=async()=>{
-    if(!video.current||busy)return;
+    if(!capturedFrame||busy)return;
     setBusy(true);setError("");setCandidate(null);setResult(null);
     try{
-      const descriptor=await extractFaceDescriptor(video.current);
+      const descriptor=await extractFaceDescriptor(capturedFrame);
       const fix=await captureLocation();
       const response=await api<any>("operator/face-match",{method:"POST",body:jsonBody({...fix,descriptor,eventType:mode})});
       if(!response.matched)throw new Error(response.reason||"No confident employee match was found. Try again or use the QR fallback.");
@@ -146,27 +174,35 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
         <button type="button" className={method==="qr"?button:outline} onClick={()=>changeMethod("qr")}><QrCode size={16}/> QR fallback</button>
       </div>
 
-      <div className="mt-5 grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
+      <div className="mt-5 grid gap-4 lg:grid-cols-[1.25fr_.75fr]">
         <div className="overflow-hidden rounded-2xl bg-slate-950">
           {open
-            ? <video ref={video} autoPlay muted playsInline className="aspect-video w-full object-cover"/>
-            : <div className="grid aspect-video place-items-center p-6 text-center text-slate-300">
-                <div>{method==="face"?<ScanFace size={42} className="mx-auto mb-3 text-slate-500"/>:<Camera size={42} className="mx-auto mb-3 text-slate-500"/>}<p className="font-semibold">{method==="face"?"Face camera is off":"QR camera is off"}</p><p className="mt-1 text-xs text-slate-500">{method==="face"?"Use the front camera and keep only one employee in frame.":"Use the rear camera to scan one employee QR badge at a time."}</p></div>
-              </div>}
+            ? <video ref={video} autoPlay muted playsInline className="mx-auto h-[min(68vh,680px)] min-h-[300px] w-full object-contain"/>
+            : capturedPreviewUrl&&method==="face"
+              ? <img src={capturedPreviewUrl} alt="Captured employee face frame preview" className="mx-auto h-[min(68vh,680px)] min-h-[300px] w-full object-contain"/>
+              : <div className="grid min-h-[300px] place-items-center p-6 text-center text-slate-300">
+                  <div>{method==="face"?<ScanFace size={42} className="mx-auto mb-3 text-slate-500"/>:<Camera size={42} className="mx-auto mb-3 text-slate-500"/>}<p className="font-semibold">{method==="face"?"Face camera is off":"QR camera is off"}</p><p className="mt-1 text-xs text-slate-500">{method==="face"?"Open the front camera, position one employee, then capture a still image.":"Use the rear camera to scan one employee QR badge at a time."}</p></div>
+                </div>}
         </div>
         <div className="flex flex-col justify-center gap-3">
           <div className="rounded-xl bg-slate-50 p-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin size={16}/> Single workplace geofence</div>
             <p className="mt-1 text-xs leading-5 text-slate-500">The Admin device location, reported accuracy and distance are checked by the server when matching and confirming attendance.</p>
           </div>
-          {!open
+          {!open&&!capturedPreviewUrl
             ? <button type="button" className={button+" w-full"} onClick={start}><Camera size={16}/> Open {method==="face"?"front camera":"QR scanner"}</button>
-            : <><button type="button" className={method==="face"?button:outline+" w-full"} onClick={method==="face"?matchFace:stop} disabled={busy}>{busy?"Processing…":method==="face"?"Identify employee":"Stop QR camera"}</button>{method==="qr"&&<p className="text-xs text-slate-500">The camera scans for an employee QR code automatically.</p>}</>}
+            : open&&method==="face"
+              ? <button type="button" className={button+" w-full"} onClick={captureFaceFrame} disabled={busy}><Camera size={16}/> Capture still photo</button>
+              : open
+                ? <><button type="button" className={outline+" w-full"} onClick={stop}>Stop QR camera</button><p className="text-xs text-slate-500">The camera scans for an employee QR code automatically.</p></>
+                : method==="face"&&capturedPreviewUrl
+                  ? <><button type="button" className={button+" w-full"} onClick={matchFace} disabled={busy}>{busy?"Processing…":"Identify captured photo"}</button><button type="button" className={outline+" w-full"} onClick={()=>{setCapturedFrame(null);void start();}} disabled={busy}>Retake photo</button></>
+                  : null}
           {method==="qr"&&<label className="text-xs font-semibold text-slate-600">Manual QR fallback
             <input className={field+" mt-1"} value={manual} onChange={e=>setManual(e.target.value)} placeholder="KW1:..."/>
           </label>}
           {method==="qr"&&<button type="button" className={outline+" w-full"} disabled={busy||!manual.trim()} onClick={()=>submitQr(manual.trim())}>{busy?"Saving…":"Submit QR value"}</button>}
-          {method==="face"&&<p className="text-xs leading-5 text-slate-400">The live frame is processed in the browser. Only its temporary numerical descriptor is sent for immediate comparison; the live photo and descriptor are not saved as attendance evidence.</p>}
+          {method==="face"&&<p className="text-xs leading-5 text-slate-400">Capture a still frame first, check the preview, and then identify. The captured image stays temporarily in browser memory; only its numerical descriptor is sent for immediate comparison. The photo is not uploaded or saved as attendance evidence.</p>}
         </div>
       </div>
 
@@ -177,7 +213,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
         <p className="mt-2 text-xs text-slate-600">Descriptor similarity: {(candidate.similarity*100).toFixed(0)}% · Match is not proof of liveness or identity by itself.</p>
         <div className="mt-4 flex flex-wrap gap-2">
           <button type="button" className={button} onClick={confirmFace} disabled={busy}>{busy?"Saving attendance…":mode==="check_in"?"Confirm morning check-in":"Confirm afternoon check-out"}</button>
-          <button type="button" className={outline} onClick={()=>{setCandidate(null);setError("");}}>Reject and rescan</button>
+          <button type="button" className={outline} onClick={()=>{setCandidate(null);setCapturedFrame(null);setError("");void start();}}>Reject and retake</button>
         </div>
         <p className="mt-2 text-xs text-slate-500">This one-use match confirmation expires at {new Date(candidate.expiresAt).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",second:"2-digit"})}.</p>
       </div>}
