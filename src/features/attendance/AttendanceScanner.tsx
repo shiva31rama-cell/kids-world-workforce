@@ -202,24 +202,25 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       // Both checks run at the same time. The backend still validates the GPS fix
       // before returning a match and again before writing the attendance event.
       const rules = await loadSettings();
-      const gpsStartedAt = performance.now();
       const faceCapturePromise = captureLiveFaceDescriptor(
         activeVideo,
         (message) => setFaceProgressMessage(message),
         20000,
         controller.signal,
       );
+      const gpsStartedAt = performance.now();
       const locationPromise = captureLocation(
         Number(rules.maxAccuracyMeters) || 35,
         (accuracy) => setLocationStatus(`Improving GPS accuracy in parallel… current best ±${accuracy} m.`),
         25000,
         controller.signal,
-      );
-      const [faceCapture, fix] = await Promise.all([faceCapturePromise, locationPromise]);
+      ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
+      const [faceCapture, locationResult] = await Promise.all([faceCapturePromise, locationPromise]);
+      const { fix, gpsMs } = locationResult;
       locationFix.current = fix;
       setScanDiagnostics({
         ...faceCapture.diagnostics,
-        gpsMs: Math.round(performance.now() - gpsStartedAt),
+        gpsMs,
         serverMatchMs: null,
       });
       stop();
@@ -445,9 +446,9 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
           <p className="font-bold text-slate-900">Scan performance diagnostics</p>
           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
             <p>Face + blink: <strong>{scanDiagnostics.totalMs} ms</strong></p>
-            <p>Pre-blink analysis: <strong>{scanDiagnostics.preBlinkAnalysisMs} ms</strong></p>
+            <p>Pre-blink inference: <strong>{scanDiagnostics.preBlinkAnalysisMs} ms</strong></p>
             <p>Blink challenge: <strong>{scanDiagnostics.blinkChallengeMs} ms</strong></p>
-            <p>Post-blink checks: <strong>{scanDiagnostics.postBlinkAnalysisMs} ms</strong></p>
+            <p>Post-blink inference: <strong>{scanDiagnostics.postBlinkAnalysisMs} ms</strong></p>
             <p>GPS fix: <strong>{scanDiagnostics.gpsMs} ms</strong></p>
             <p>Server match: <strong>{scanDiagnostics.serverMatchMs === null ? "pending" : scanDiagnostics.serverMatchMs + " ms"}</strong></p>
           </div>
