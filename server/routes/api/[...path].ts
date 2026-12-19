@@ -235,39 +235,16 @@ export default defineHandler(async(event:any)=>{
    }
    return json({ok:true});
   }
-  if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
-   requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',updated_at=? WHERE id=? AND status='active'").bind(now,id).run();
-   if(r.meta?.changes!==1)throw new ApiError(404,"Active employee was not found.");
-   await db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id).run();
-   await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id).run();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id).run();
-   await audit(db,user,"Employee deactivated","employee",id,{faceTemplateRemoved:true});return json({ok:true});
-  }
-  if(method==="GET"&&path==="attendance"){
-   const s=await settings(db),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
-   const rows=await attendanceRows(db,user,day),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=?").bind(day).first();
-   const leaveRows=await db.prepare("SELECT employee_id FROM absence_requests WHERE status='approved' AND request_type='leave' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((leaveRows.results||[]).map((x:any)=>x.employee_id));
-   const isHoliday=Boolean(special||weekly.includes(weekdayName(day)));
-   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":isHoliday?"Holiday":"Not checked in"}))});
-  }
-  if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
-   throw new ApiError(403,"Employees cannot submit their own attendance. Ask the authorized attendance operator to scan your employee QR code.");
-  }
-  if(method==="POST"&&path==="operator/face-match"){
-   requireAdmin(user);
-   const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
-   if(!kind)throw new ApiError(400,"Select morning check-in or afternoon check-out.");
-   const descriptor=body.descriptor;
-   if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
-   await location(db,body); // Validate the Admin device against the single configured workplace geofence.
-   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
-   if(!templates.results?.length)throw new ApiError(409,"No active employee face templates are enrolled. Register a reference photo and consent first.");
-   const ranked:any[]=[];
-   for(const template of templates.results as any[]){
-    try{
-     const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
-     ranked.push({employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,similarity:faceDescriptorSimilarity(descriptor,stored)});
-    }catch(error){console.error("Face template could not be decrypted",template.employee_id,error);throw new ApiError(503,"A stored face template could not be read. Check the face encryption secret; no attendance was recorded.");}
+   if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
+    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND status='active' AND deleted_at IS NULL").bind(now,user.id,now,id).run();
+    if(r.meta?.changes!==1)throw new ApiError(404,"Active employee was not found.");
+    await db.batch([
+     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL").bind(now,id),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id)
+    ]);
+    await audit(db,user,"Employee moved to Trash","employee",id,{faceTemplateRemoved:true,qrRevoked:true,historyRetained:true});return json({ok:true,trashed:true});
    }
    ranked.sort((a,b)=>b.similarity-a.similarity);
    const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
@@ -478,6 +455,20 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
   }
 
+   if(method==="GET"&&path==="trash"){
+    requireAdmin(user);
+    const [employees,holidays]=await Promise.all([
+     db.prepare("SELECT id,employee_code,full_name,email,designation,deleted_at FROM employees WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all(),
+     db.prepare("SELECT id,holiday_date,name,deleted_at FROM holidays WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
+    ]);
+    return json({employees:employees.results||[],holidays:holidays.results||[]});
+   }
+   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
+    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='active',deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found in Trash.");await db.prepare("UPDATE users SET is_active=1,updated_at=? WHERE employee_id=?").bind(now,id).run();await audit(db,user,"Employee restored from Trash","employee",id,{faceEnrollmentRequired:true,qrReissueRequired:true});return json({ok:true,restored:true,faceEnrollmentRequired:true,qrReissueRequired:true});
+   }
+   if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
+    requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});
+   }
   if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events ORDER BY created_at DESC LIMIT 250").all();return json({activity:r.results||[]});}
   return json({error:"API route was not found."},404);
  }catch(error){return errorResponse(error);}
