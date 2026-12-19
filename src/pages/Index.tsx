@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { api, jsonBody } from "@/lib/api";
+import { extractFaceDescriptor } from "@/lib/face-recognition";
 import { Gate, ChangePassword } from "@/features/auth/AuthScreens";
 import { EmployeeRequestForm } from "@/features/attendance/AttendanceActions";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
@@ -21,7 +22,7 @@ export default function Index() {
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
   const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),initialPassword:""});
-  const [profileFile,setProfileFile]=useState<File|null>(null),[documentFile,setDocumentFile]=useState<File|null>(null),[qrEmployee,setQrEmployee]=useState<{fullName:string;employeeCode:string;qrValue:string}|null>(null);
+  const [profileFile,setProfileFile]=useState<File|null>(null),[documentFile,setDocumentFile]=useState<File|null>(null),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false),[qrEmployee,setQrEmployee]=useState<{fullName:string;employeeCode:string;qrValue:string}|null>(null);
   useEffect(()=>{let active=true;(async()=>{try{const status=await api<any>("setup/status");if(!active)return;setSetup(status);try{const result=await api<any>("auth/me");if(active)setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");}catch{ /* No existing session: show sign-in. */ } }catch(e){if(active)setBackendError(e instanceof Error?e.message:"Backend could not be reached.");}finally{if(active)setBooting(false);}})();return()=>{active=false;};},[]);
   useEffect(()=>{if(!user||user.mustChangePassword)return;let active=true;setLoading(true);setPayload(null);setPageError("");
     const run=async()=>{try{
@@ -46,20 +47,34 @@ export default function Index() {
   const bootstrap=async(value:any)=>{const result=await api<any>("setup/bootstrap",{method:"POST",body:jsonBody(value)});setUser(result.user);setPage("Overview");};
   const logout=async()=>{try{await api("auth/logout",{method:"POST",body:"{}"});}catch{}setUser(null);setPayload(null);setPage("Overview");};
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
-  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),initialPassword:""});setProfileFile(null);setDocumentFile(null);setFormError("");setEmployeeModal(true);};
+  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
+    if(faceConsentConfirmed&&!profileFile)throw new Error("Select the employee's reference profile photo before enrolling or refreshing face matching.");
+    // Validate the reference image in browser memory before creating/changing the employee record.
+    const faceDescriptor=profileFile&&faceConsentConfirmed?await extractFaceDescriptor(profileFile):null;
     let employeeId=editing?.id;
     if(editing){await api("employees/"+editing.id,{method:"PATCH",body:jsonBody({...employeeForm})});}
     else{const created=await api<any>("employees",{method:"POST",body:jsonBody(employeeForm)});employeeId=created.employee.id;}
     try{
-      if(profileFile&&employeeId){const form=new FormData();form.append("purpose","profile");form.append("employeeId",employeeId);form.append("file",profileFile);await api("files",{method:"POST",body:form});}
+      if(profileFile&&employeeId){
+        const form=new FormData();form.append("purpose","profile");form.append("employeeId",employeeId);form.append("file",profileFile);
+        await api("files",{method:"POST",body:form});
+        // A changed reference photo invalidates the previous descriptor unless it is re-enrolled now.
+        if(faceDescriptor){
+          await api("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptor,consentConfirmed:true})});
+        }else{
+          try{await api("employees/"+employeeId+"/face-template",{method:"DELETE"});}catch(error){if(!(error instanceof Error)||!error.message.includes("no enrolled face template"))throw error;}
+        }
+      }
       if(documentFile&&employeeId){const form=new FormData();form.append("purpose","employee-document");form.append("employeeId",employeeId);form.append("file",documentFile);await api("files",{method:"POST",body:form});}
     }catch(uploadError){
-      setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);
-      showNotice("Employee record saved, but an attachment upload failed. Use Edit to upload the missing file.");
+      setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);
+      showNotice("Employee details were saved, but a photo, face enrollment or document step failed: "+(uploadError instanceof Error?uploadError.message:"unknown upload error"));
       refresh();return;
     }
-    setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);showNotice(editing?"Employee details and files saved.":"Employee registered. Share the initial login password securely; it must be changed at first sign-in.");refresh();
+    setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceConsentConfirmed(false);
+    showNotice(faceDescriptor?"Employee saved and face template enrolled.":editing?"Employee details and files saved.":"Employee registered. Share the initial login password securely; it must be changed at first sign-in.");
+    refresh();
   }catch(err){setFormError(err instanceof Error?err.message:"Employee could not be saved.");}finally{setSaving(false);}};
   const deactivate=async(id:string)=>{if(!window.confirm("Deactivate this employee account? Historical attendance will be retained."))return;try{await api("employees/"+id,{method:"DELETE"});showNotice("Employee deactivated. Attendance history was retained.");refresh();}catch(e){setPageError(e instanceof Error?e.message:"Unable to deactivate employee.");}};
   if(booting)return <div className="grid min-h-screen place-items-center bg-slate-50 text-sm font-semibold text-slate-500">Connecting to Kids World secure workspace…</div>;
@@ -118,7 +133,7 @@ export default function Index() {
         </section>}
         {page==="Employees"&&admin&&payload&&<section className="space-y-5">
           <div className={card}><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Employee accounts</h2><p className="mt-1 text-xs text-slate-500">Each employee receives a personal login to view their own attendance. Attendance is recorded centrally by an authorized operator.</p></div><button className={button} onClick={()=>startEdit()}><Plus size={16}/> Add employee</button></div>
-            <div className="mb-4 mt-5 max-w-sm"><label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className="kw-search-input" value={employeeSearch} onChange={e=>setEmployeeSearch(e.target.value)} placeholder="Search name, ID or email" aria-label="Search employees"/></label></div><div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Employee</th><th>Contact</th><th>Designation</th><th>Files</th><th>Operator</th><th>State</th><th>Actions</th></tr></thead><tbody>{(payload.employees||[]).filter((e:Row)=>[e.full_name,e.employee_code,e.email,e.designation].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase()))).map((e:Row)=><tr key={e.id}><td><div className="font-semibold">{e.full_name}</div><div className="text-xs text-slate-400">{e.employee_code}</div></td><td>{e.email}<div className="text-xs text-slate-400">{e.phone||"No phone"}</div></td><td>{e.designation}</td><td><div className="text-xs">{e.profile_image_key?"Profile photo saved":"No profile photo"}</div><div className="text-xs text-slate-400">{e.document_count||0} document(s)</div></td><td>{e.can_operate?<span className="kw-status kw-status-good">Operator</span>:<span className="text-xs text-slate-400">Employee</span>}</td><td><StatusPill value={e.status}/></td><td><div className="flex flex-wrap gap-2"><button className="text-xs font-bold text-blue-700" onClick={()=>startEdit(e)}>Edit</button>{e.status==="active"&&<><button className="text-xs font-bold text-indigo-700" onClick={async()=>{try{const q=await api<any>("employees/"+e.id+"/qr",{method:"POST",body:"{}"});setQrEmployee({fullName:e.full_name,employeeCode:e.employee_code,qrValue:q.qrValue});}catch(err){setPageError(err instanceof Error?err.message:"QR could not be generated.");}}}>QR badge</button><button className="text-xs font-bold text-emerald-700" onClick={async()=>{try{await api("employees/"+e.id+"/operator",{method:e.can_operate?"DELETE":"PUT",body:"{}"});showNotice(e.can_operate?"Operator access revoked.":"Attendance operator access granted.");refresh();}catch(err){setPageError(err instanceof Error?err.message:"Operator permission could not be updated.");}}}>{e.can_operate?"Remove operator":"Make operator"}</button><button className="text-xs font-bold text-rose-600" onClick={()=>deactivate(e.id)}>Deactivate</button></>}</div></td></tr>)}</tbody></table>{!payload.employees?.length&&<p className="py-10 text-center text-sm text-slate-400">No employees have been registered. Add the first employee to begin.</p>}</div>
+            <div className="mb-4 mt-5 max-w-sm"><label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className="kw-search-input" value={employeeSearch} onChange={e=>setEmployeeSearch(e.target.value)} placeholder="Search name, ID or email" aria-label="Search employees"/></label></div><div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Employee</th><th>Contact</th><th>Designation</th><th>Files</th><th>Face template</th><th>State</th><th>Actions</th></tr></thead><tbody>{(payload.employees||[]).filter((e:Row)=>[e.full_name,e.employee_code,e.email,e.designation].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase()))).map((e:Row)=><tr key={e.id}><td><div className="font-semibold">{e.full_name}</div><div className="text-xs text-slate-400">{e.employee_code}</div></td><td>{e.email}<div className="text-xs text-slate-400">{e.phone||"No phone"}</div></td><td>{e.designation}</td><td><div className="text-xs">{e.profile_image_key?"Profile photo saved":"No profile photo"}</div><div className="text-xs text-slate-400">{e.document_count||0} document(s)</div></td><td>{e.face_enrolled?<span className="kw-status kw-status-good">Enrolled</span>:<span className="text-xs text-slate-400">Not enrolled</span>}</td><td><StatusPill value={e.status}/></td><td><div className="flex flex-wrap gap-2"><button className="text-xs font-bold text-blue-700" onClick={()=>startEdit(e)}>Edit</button>{e.status==="active"&&<><button className="text-xs font-bold text-indigo-700" onClick={async()=>{try{const q=await api<any>("employees/"+e.id+"/qr",{method:"POST",body:"{}"});setQrEmployee({fullName:e.full_name,employeeCode:e.employee_code,qrValue:q.qrValue});}catch(err){setPageError(err instanceof Error?err.message:"QR could not be generated.");}}}>QR badge</button><button className="text-xs font-bold text-rose-600" onClick={()=>deactivate(e.id)}>Deactivate</button></>}</div></td></tr>)}</tbody></table>{!payload.employees?.length&&<p className="py-10 text-center text-sm text-slate-400">No employees have been registered. Add the first employee to begin.</p>}</div>
           </div>
         </section>}
         {(page==="Attendance"||page==="My Attendance")&&<section className="space-y-5">
@@ -153,6 +168,10 @@ export default function Index() {
         <label className="text-sm font-semibold sm:col-span-2">Profile photo (JPEG, PNG or WebP · maximum 500 KB)
           <input className={field+" mt-1"} type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>setProfileFile(e.target.files?.[0]||null)}/>
           <span className="mt-1 block text-xs font-normal text-slate-400">Stored once in private R2 storage. A new attendance image is not uploaded for each scan.</span>
+        </label>
+        <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
+          <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
+          <span><span className="font-semibold text-slate-800">Face matching consent confirmed</span><span className="mt-1 block text-xs leading-5 font-normal text-slate-600">I confirm the employee has been informed and has agreed to use their reference photo for face-based attendance matching. The reference descriptor will be encrypted; live attendance frames are not stored.</span></span>
         </label>
         <label className="text-sm font-semibold sm:col-span-2">Supporting document (PDF or image · maximum 5 MB)
           <input className={field+" mt-1"} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={e=>setDocumentFile(e.target.files?.[0]||null)}/>
