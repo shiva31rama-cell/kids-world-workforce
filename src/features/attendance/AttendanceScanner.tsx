@@ -5,6 +5,23 @@ import { captureLocation } from "@/lib/location";
 import { extractFaceDescriptor } from "@/lib/face-recognition";
 import { Notice, button, card, field, outline } from "@/components/workforce/primitives";
 
+type JsQRFunction = (data:Uint8ClampedArray,width:number,height:number,options?:{inversionAttempts?:string})=>{data:string}|null;
+declare global { interface Window { jsQR?: JsQRFunction } }
+let jsQrLoadPromise:Promise<JsQRFunction>|null=null;
+function loadJsQR():Promise<JsQRFunction>{
+  if(window.jsQR)return Promise.resolve(window.jsQR);
+  if(jsQrLoadPromise)return jsQrLoadPromise;
+  jsQrLoadPromise=new Promise<JsQRFunction>((resolve,reject)=>{
+    const script=document.createElement("script");
+    script.src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+    script.async=true;
+    script.onload=()=>window.jsQR?resolve(window.jsQR):reject(new Error("QR decoder loaded but its API was unavailable."));
+    script.onerror=()=>reject(new Error("Could not load the QR decoder. Check the internet connection or use manual QR entry."));
+    document.head.appendChild(script);
+  }).catch(error=>{jsQrLoadPromise=null;throw error;});
+  return jsQrLoadPromise;
+}
+
 type ScanEvent = "check_in" | "check_out";
 type ScanMethod = "face" | "qr";
 type EmployeeMatch = { id:string; employeeCode:string; fullName:string; designation:string };
@@ -50,24 +67,56 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
 
   useEffect(()=>{
     if(!open||method!=="qr")return;
-    const Detector=(window as any).BarcodeDetector;
-    if(!Detector){setError("This browser does not support camera QR scanning. Use a Chromium browser or switch to Face match.");return;}
     let cancelled=false;
-    const detector=new Detector({formats:["qr_code"]});
-    const scan=async()=>{
-      if(cancelled||!video.current||!stream.current)return;
-      if(video.current.readyState>=2&&!qrBusy.current&&!busy){
-        qrBusy.current=true;
-        try{
-          const codes=await detector.detect(video.current);
-          const value=codes?.[0]?.rawValue;
-          if(value){await submitQr(value);return;}
-        }catch{/* Continue scanning until a QR code is visible. */}
-        finally{qrBusy.current=false;}
+    let detector:any=null;
+    let decoder:JsQRFunction|null=null;
+    let lastScanAt=0;
+    const canvas=document.createElement("canvas");
+    const context=canvas.getContext("2d",{willReadFrequently:true});
+    const prepare=async()=>{
+      try{
+        const NativeDetector=(window as any).BarcodeDetector;
+        if(NativeDetector){
+          try{detector=new NativeDetector({formats:["qr_code"]});}catch{detector=null;}
+        }
+        if(!detector)decoder=await loadJsQR();
+        if(cancelled)return;
+        const scan=async()=>{
+          if(cancelled||!video.current||!stream.current)return;
+          const current=video.current;
+          const now=performance.now();
+          if(current.readyState>=2&&!qrBusy.current&&!busy&&now-lastScanAt>=140){
+            lastScanAt=now;qrBusy.current=true;
+            try{
+              let value:string|undefined;
+              if(detector){
+                const codes=await detector.detect(current);
+                value=codes?.[0]?.rawValue;
+              }else if(decoder&&context&&current.videoWidth>0&&current.videoHeight>0){
+                const scale=Math.min(1,960/current.videoWidth);
+                const width=Math.max(1,Math.round(current.videoWidth*scale));
+                const height=Math.max(1,Math.round(current.videoHeight*scale));
+                canvas.width=width;canvas.height=height;
+                context.drawImage(current,0,0,width,height);
+                const pixels=context.getImageData(0,0,width,height);
+                value=decoder(pixels.data,width,height,{inversionAttempts:"attemptBoth"})?.data;
+              }
+              if(value){
+                if(!value.startsWith("KW1:")){setError("A QR code was detected, but it is not a Kids World employee badge.");}
+                else{await submitQr(value);return;}
+              }
+            }catch(error){
+              if(error instanceof Error&&error.message.includes("NotAllowed"))setError("Camera permission is unavailable. Allow camera access and retry.");
+            }finally{qrBusy.current=false;}
+          }
+          if(!cancelled)frame.current=requestAnimationFrame(scan);
+        };
+        frame.current=requestAnimationFrame(scan);
+      }catch(error){
+        setError(error instanceof Error?error.message:"QR camera scanning is unavailable. Use the manual QR entry below.");
       }
-      if(!cancelled)frame.current=requestAnimationFrame(scan);
     };
-    frame.current=requestAnimationFrame(scan);
+    void prepare();
     return()=>{cancelled=true;if(frame.current!==null)cancelAnimationFrame(frame.current);frame.current=null;};
   },[open,method,busy]);
 
@@ -83,12 +132,15 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     try{
       if(!navigator.mediaDevices?.getUserMedia)throw new Error("Camera access is not available in this browser.");
       const media=await navigator.mediaDevices.getUserMedia({
-        video:{facingMode:{exact:facing},width:{ideal:1920},height:{ideal:1080}},
+        video:{facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1080}},
         audio:false
       });
       stream.current=media;
-      setCameraFacing(facing);
+      const track=media.getVideoTracks()[0];
+      const actualFacing=track?.getSettings().facingMode;
+      setCameraFacing(actualFacing==="environment"?"environment":actualFacing==="user"?"user":facing);
       setOpen(true);
+      if(!actualFacing&&facing==="environment")setError("Your browser opened an available camera, but did not confirm it is the rear camera. Check the preview before scanning.");
     }catch(e){setError(e instanceof Error?e.message:"Camera permission was denied.");}
   };
 
