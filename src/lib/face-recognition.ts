@@ -1,15 +1,18 @@
-type FaceEngine = {
-  detect: (input: HTMLImageElement | HTMLVideoElement) => Promise<{
-    face?: Array<{
-      embedding?: number[] | Float32Array;
-      score?: number;
-      faceScore?: number;
-      boxScore?: number;
-      real?: number;
-      live?: number;
-    }>;
-    gesture?: Record<string, { gesture?: string }>;
+type FaceDetection = {
+  face?: Array<{
+    embedding?: number[] | Float32Array;
+    score?: number;
+    faceScore?: number;
+    boxScore?: number;
+    real?: number;
+    live?: number;
   }>;
+  gesture?: Record<string, { gesture?: string }>;
+};
+
+type FaceEngine = {
+  detect: (input: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement) => Promise<FaceDetection>;
+  warmup: () => Promise<unknown>;
 };
 
 declare global {
@@ -21,68 +24,127 @@ declare global {
 const HUMAN_VERSION = "3.3.6";
 const HUMAN_SCRIPT = `https://cdn.jsdelivr.net/npm/@vladmandic/human@${HUMAN_VERSION}/dist/human.js`;
 const HUMAN_MODELS = `https://cdn.jsdelivr.net/npm/@vladmandic/human@${HUMAN_VERSION}/models/`;
+const MAX_INFERENCE_SIDE = 720;
 
 let enginePromise: Promise<FaceEngine> | null = null;
+let warmupPromise: Promise<void> | null = null;
 
 async function loadEngine(): Promise<FaceEngine> {
   if (typeof window === "undefined" || typeof document === "undefined") {
     throw new Error("Face recognition is available only in the browser.");
   }
+
   if (!enginePromise) {
     enginePromise = (async () => {
-      if (!window.Human?.Human) await new Promise<void>((resolve, reject) => {
-      const existing = document.querySelector<HTMLScriptElement>('script[data-kids-world-human="true"]');
-      if (existing) {
-        if (existing.dataset.loaded === "true") {
-          resolve();
-        } else {
-          existing.addEventListener("load", () => resolve(), { once: true });
-          existing.addEventListener("error", () => reject(new Error("Face recognition library could not load. Check your internet connection.")), { once: true });
-        }
-        return;
+      if (!window.Human?.Human) {
+        await new Promise<void>((resolve, reject) => {
+          const existing = document.querySelector<HTMLScriptElement>('script[data-kids-world-human="true"]');
+          if (existing) {
+            if (existing.dataset.loaded === "true" && window.Human?.Human) {
+              resolve();
+            } else {
+              existing.addEventListener("load", () => resolve(), { once: true });
+              existing.addEventListener("error", () => reject(new Error("Face recognition library could not load. Check your internet connection.")), { once: true });
+            }
+            return;
+          }
+
+          const script = document.createElement("script");
+          script.src = HUMAN_SCRIPT;
+          script.async = true;
+          script.crossOrigin = "anonymous";
+          script.dataset.kidsWorldHuman = "true";
+          script.onload = () => {
+            script.dataset.loaded = "true";
+            resolve();
+          };
+          script.onerror = () => reject(new Error("Face recognition library could not load. Check your internet connection."));
+          document.head.appendChild(script);
+        });
       }
-      const script = document.createElement("script");
-      script.src = HUMAN_SCRIPT;
-      script.async = true;
-      script.crossOrigin = "anonymous";
-      script.dataset.kidsWorldHuman = "true";
-      script.onload = () => { script.dataset.loaded = "true"; resolve(); };
-      script.onerror = () => reject(new Error("Face recognition library could not load. Check your internet connection."));
-      document.head.appendChild(script);
-    });
+
       if (!window.Human?.Human) throw new Error("Face recognition library loaded but its browser engine was not found.");
       return createEngine();
     })().catch((error) => {
       enginePromise = null;
+      warmupPromise = null;
       throw error;
     });
   }
+
   return enginePromise;
 }
 
 function createEngine(): FaceEngine {
   if (!window.Human?.Human) throw new Error("Face recognition library is unavailable.");
-  const config = {
+
+  return new window.Human.Human({
     backend: "webgl",
+    debug: false,
     modelBasePath: HUMAN_MODELS,
     cacheModels: true,
+    // Warm up face models only; body, hand and object models are disabled.
+    warmup: "face",
     face: {
       enabled: true,
-      detector: { rotation: true, maxDetected: 3 },
+      // Attendance expects one person facing the scanner. Rotation search is unnecessary
+      // and adds work on lower-powered phones.
+      detector: { rotation: false, maxDetected: 2 },
       mesh: { enabled: true },
       description: { enabled: true },
+      // Keep iris/gesture modules because the blink challenge depends on eye gestures.
       iris: { enabled: true },
       antispoof: { enabled: true },
       liveness: { enabled: true },
       emotion: { enabled: false },
+      attention: { enabled: false },
+      gear: { enabled: false },
     },
+    gesture: { enabled: true },
     body: { enabled: false },
     hand: { enabled: false },
     object: { enabled: false },
-    gesture: { enabled: true },
     segmentation: { enabled: false },
-  };
-  return new window.Human.Human(config);
+  });
+}
+
+/**
+ * Load and compile the configured face models once when the scanner opens.
+ * Subsequent scans reuse this engine and the browser's IndexedDB model cache.
+ */
+export async function prepareFaceRecognition(): Promise<void> {
+  const engine = await loadEngine();
+  if (!warmupPromise) {
+    warmupPromise = engine.warmup().then(() => undefined).catch((error) => {
+      warmupPromise = null;
+      throw error;
+    });
+  }
+  await warmupPromise;
+}
+
+function drawOptimizedFrame(
+  source: HTMLImageElement | HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  context: CanvasRenderingContext2D,
+): HTMLCanvasElement {
+  const sourceWidth = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+  const sourceHeight = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+  if (!sourceWidth || !sourceHeight) {
+    throw new Error("The image or camera frame is not ready. Wait for it and try again.");
+  }
+
+  // Keep enough pixels for a useful face crop without repeatedly sending full-HD frames
+  // through every model on slower phones.
+  const scale = Math.min(1, MAX_INFERENCE_SIDE / Math.max(sourceWidth, sourceHeight));
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  context.drawImage(source, 0, 0, width, height);
+  return canvas;
 }
 
 function loadImage(blob: Blob): Promise<{ image: HTMLImageElement; revoke: () => void }> {
@@ -98,80 +160,102 @@ function loadImage(blob: Blob): Promise<{ image: HTMLImageElement; revoke: () =>
   });
 }
 
+function readDescriptor(embedding: number[] | Float32Array | undefined, context: string): number[] {
+  if (!embedding || embedding.length !== 1024) {
+    throw new Error(`${context} did not produce a valid face descriptor. Retake the photo in good lighting.`);
+  }
+  const descriptor = Array.from(embedding, Number);
+  if (!descriptor.every((value) => Number.isFinite(value) && Math.abs(value) <= 10)) {
+    throw new Error(`${context} produced an invalid face descriptor. Please retry.`);
+  }
+  return descriptor;
+}
+
 /**
- * Extracts a face descriptor from either a registered image Blob or a live video frame.
- * The image/frame is processed in browser memory and is never uploaded by this helper.
+ * Extracts a face descriptor from a registered image Blob or live video frame.
+ * Frames are resized in browser memory and are not uploaded by this helper.
  */
 export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Promise<number[]> {
   const engine = await loadEngine();
   let image: { image: HTMLImageElement; revoke: () => void } | null = null;
   try {
     const input = source instanceof Blob ? (image = await loadImage(source)).image : source;
-    if (input instanceof HTMLVideoElement && (!input.videoWidth || !input.videoHeight)) {
-      throw new Error("The live camera is not ready. Wait for the preview and try again.");
-    }
-    const result = await engine.detect(input);
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("This browser could not prepare the face image.");
+    const frame = drawOptimizedFrame(input, canvas, context);
+    const result = await engine.detect(frame);
     const faces = result.face || [];
     if (faces.length === 0) throw new Error("No face was detected. Use a clear, front-facing employee photo and try again.");
     if (faces.length !== 1) throw new Error("More than one face was detected. Use a photo containing only this employee.");
-    const embedding = faces[0].embedding;
-    if (!embedding || embedding.length !== 1024) throw new Error("The face descriptor could not be generated. Retake the photo in good lighting.");
-    const descriptor = Array.from(embedding, Number);
-    if (!descriptor.every((value) => Number.isFinite(value) && Math.abs(value) <= 10)) {
-      throw new Error("The generated face descriptor is invalid. Retake the photo.");
-    }
-    return descriptor;
+    return readDescriptor(faces[0].embedding, "Face recognition");
   } finally {
     image?.revoke();
   }
 }
 
-
 export type LiveFaceProgress = (message: string, percent: number) => void;
 
 /**
- * Performs a browser-only blink challenge before returning a live-frame face descriptor.
- * This is a usability/screen-replay deterrent, not a security-grade liveness guarantee.
+ * Performs a blink challenge plus two consecutive anti-spoof/liveness checks.
+ * These browser-side signals are supplementary controls, not certified liveness proof.
  */
 export async function captureLiveFaceDescriptor(
   video: HTMLVideoElement,
   onProgress: LiveFaceProgress = () => undefined,
-  timeoutMs = 30000,
+  timeoutMs = 20000,
+  signal?: AbortSignal,
 ): Promise<number[]> {
   const engine = await loadEngine();
+  if (signal?.aborted) throw new Error("Face verification was cancelled.");
   if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
     throw new Error("The live camera is not ready. Wait for the preview and try again.");
   }
 
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("This browser could not prepare the live camera frame.");
+
   const startedAt = performance.now();
   let blinkStartedAt: number | null = null;
   let blinkPassed = false;
+  let passingLivenessFrames = 0;
   const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-  onProgress("Position one face inside the circle.", 5);
+  const resetChallenge = () => {
+    blinkStartedAt = null;
+    blinkPassed = false;
+    passingLivenessFrames = 0;
+  };
+
+  onProgress("Centre one face in the guide and look at the camera.", 5);
 
   while (performance.now() - startedAt < timeoutMs) {
-    const result = await engine.detect(video);
-    const faces = result.face || [];
+    if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
 
+    const frame = drawOptimizedFrame(video, canvas, context);
+    const result = await engine.detect(frame);
+    if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
+
+    const faces = result.face || [];
     if (faces.length === 0) {
-      blinkStartedAt = null;
+      resetChallenge();
       onProgress("No face detected. Centre your face in the guide.", 5);
-      await sleep(100);
+      await sleep(60);
       continue;
     }
     if (faces.length !== 1) {
-      blinkStartedAt = null;
+      resetChallenge();
       onProgress("Only one person should be visible in the camera.", 5);
-      await sleep(100);
+      await sleep(60);
       continue;
     }
 
     const face = faces[0];
     const faceConfidence = face.faceScore ?? face.boxScore ?? face.score ?? 0;
     if (faceConfidence < 0.6) {
-      blinkStartedAt = null;
+      resetChallenge();
       onProgress("Move closer and improve the lighting.", 12);
-      await sleep(100);
+      await sleep(60);
       continue;
     }
 
@@ -179,47 +263,50 @@ export async function captureLiveFaceDescriptor(
     const facingCenter = gestures.includes("facing center");
     const lookingCenter = gestures.includes("looking center");
     if (!facingCenter || !lookingCenter) {
-      blinkStartedAt = null;
+      resetChallenge();
       onProgress("Look directly at the camera and keep your face straight.", 24);
-      await sleep(100);
+      await sleep(60);
       continue;
     }
 
     const blinkActive = gestures.includes("blink left eye") || gestures.includes("blink right eye");
     const now = performance.now();
     if (blinkActive) {
-      if (blinkStartedAt === null) blinkStartedAt = now;
-      onProgress("Blink slowly, then open your eyes.", 52);
+      if (blinkStartedAt === null) {
+        blinkStartedAt = now;
+        blinkPassed = false;
+        passingLivenessFrames = 0;
+      }
+      onProgress("Blink once, then open your eyes.", 52);
     } else if (blinkStartedAt !== null) {
       const blinkDuration = now - blinkStartedAt;
       blinkStartedAt = null;
       blinkPassed = blinkDuration >= 10 && blinkDuration <= 800;
-      onProgress(blinkPassed ? "Blink detected. Checking the live camera signal…" : "Blink was not clear. Please blink once more.", blinkPassed ? 72 : 42);
+      passingLivenessFrames = 0;
+      onProgress(
+        blinkPassed ? "Blink detected. Checking the live camera signal…" : "Blink was not clear. Please blink once more.",
+        blinkPassed ? 72 : 42,
+      );
     }
 
-    const antiSpoofScore = face.real ?? 0;
-    const livenessScore = face.live ?? 0;
+    const antiSpoofScore = Number(face.real ?? 0);
+    const livenessScore = Number(face.live ?? 0);
     if (blinkPassed && antiSpoofScore >= 0.6 && livenessScore >= 0.6) {
-      const embedding = face.embedding;
-      if (!embedding || embedding.length !== 1024) {
-        onProgress("Face was found, but its descriptor is not ready. Hold still.", 85);
-        await sleep(100);
-        continue;
+      passingLivenessFrames += 1;
+      if (passingLivenessFrames >= 2) {
+        const descriptor = readDescriptor(face.embedding, "Live face recognition");
+        onProgress("Face checks passed. Matching the employee reference…", 100);
+        return descriptor;
       }
-      const descriptor = Array.from(embedding, Number);
-      if (!descriptor.every((value) => Number.isFinite(value) && Math.abs(value) <= 10)) {
-        throw new Error("The live face descriptor is invalid. Please retry.");
-      }
-      onProgress("Live face checks completed. Matching the employee reference…", 100);
-      return descriptor;
-    }
-
-    if (blinkPassed) {
+      onProgress("Live camera signal looks consistent. Confirming one more frame…", 86);
+    } else if (blinkPassed) {
+      passingLivenessFrames = 0;
       onProgress("Blink detected. Keep looking at the camera while the additional checks complete.", 78);
     } else {
       onProgress("Face centred. Slowly blink once.", 36);
     }
-    await sleep(100);
+
+    await sleep(60);
   }
 
   throw new Error("Live face verification timed out. Keep one face centred, look at the camera and blink slowly, then try again.");
