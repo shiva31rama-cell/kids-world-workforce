@@ -100,10 +100,10 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button type="button" className={outline} onClick={useCurrent} disabled={locating}><LocateFixed size={16}/>{locating?"Finding best GPS fix…":"Use this device's location"}</button>
-        {locationAccuracy!==null&&<span className={locationAccuracy<=35?"text-xs font-semibold text-emerald-700":"text-xs font-semibold text-amber-700"}>GPS estimate: ±{locationAccuracy} m</span>}
+        {locationAccuracy!==null&&<span className={locationAccuracy<=Number(form.maxAccuracyMeters)?"text-xs font-semibold text-emerald-700":"text-xs font-semibold text-amber-700"}>GPS estimate: ±{locationAccuracy} m</span>}
       </div>
       {locationMessage&&<p className="mt-2 text-xs leading-5 text-slate-600">{locationMessage}</p>}
-      <p className="mt-2 text-xs leading-5 text-slate-500">Stand at the workplace when capturing this point. The coordinates become the centre of the attendance geofence. Verify them on a map before saving.</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500">Stand at the workplace when capturing this point. The coordinates become the centre of the attendance geofence. GPS uncertainty (± metres) is different from distance to the workplace. Verify this pin on a map before saving; you can paste verified latitude and longitude when the phone cannot get a precise fix.</p>
     </section>
 
     <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
