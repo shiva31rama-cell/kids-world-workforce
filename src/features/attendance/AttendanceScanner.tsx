@@ -201,35 +201,35 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
   return (
     <section className={card + " overflow-hidden !p-0"}>
-      <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950 px-5 py-6 text-white sm:px-7">
+      <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950 px-4 py-5 text-white sm:px-7 sm:py-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-cyan-300">KIDS WORLD · IDENTITY DESK</p>
-            <h2 className="mt-2 text-2xl font-extrabold tracking-tight">Face attendance</h2>
-            <p className="mt-1 text-sm text-slate-300">Live face verification for employee check-in and check-out.</p>
+            <h2 className="mt-2 text-xl font-extrabold tracking-tight sm:text-2xl">Face attendance</h2>
+            <p className="mt-1 max-w-xl text-sm leading-5 text-slate-300">Live face verification for employee check-in and check-out.</p>
           </div>
           <div className="grid h-12 w-12 place-items-center rounded-2xl border border-white/15 bg-white/10 text-cyan-200">
             <ScanFace size={25}/>
           </div>
         </div>
-        <div className="mt-5 inline-flex rounded-xl border border-white/15 bg-white/10 p-1">
-          <button type="button" onClick={() => { setMode("check_in"); reset(); }} className={"rounded-lg px-4 py-2 text-sm font-bold transition " + (mode === "check_in" ? "bg-white text-slate-950 shadow" : "text-slate-200 hover:bg-white/10")}>
+        <div className="mt-5 flex w-full max-w-sm rounded-xl border border-white/15 bg-white/10 p-1 sm:inline-flex">
+          <button type="button" onClick={() => { setMode("check_in"); reset(); }} className={"min-w-0 flex-1 rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm " + (mode === "check_in" ? "bg-white text-slate-950 shadow" : "text-slate-200 hover:bg-white/10")}>
             <span className="inline-flex items-center gap-2"><CheckCircle2 size={15}/> Check in</span>
           </button>
-          <button type="button" onClick={() => { setMode("check_out"); reset(); }} className={"rounded-lg px-4 py-2 text-sm font-bold transition " + (mode === "check_out" ? "bg-white text-slate-950 shadow" : "text-slate-200 hover:bg-white/10")}>
+          <button type="button" onClick={() => { setMode("check_out"); reset(); }} className={"min-w-0 flex-1 rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm " + (mode === "check_out" ? "bg-white text-slate-950 shadow" : "text-slate-200 hover:bg-white/10")}>
             <span className="inline-flex items-center gap-2"><Clock3 size={15}/> Check out</span>
           </button>
         </div>
       </div>
 
-      <div className="grid gap-5 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(280px,.7fr)]">
+      <div className="grid min-w-0 gap-4 p-3 sm:gap-5 sm:p-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(280px,.7fr)]">
         <div className="space-y-3">
           <div className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-950">
             {open ? (
               <div className="relative">
-                <video ref={video} autoPlay muted playsInline className="aspect-[4/3] max-h-[620px] min-h-[320px] w-full object-cover"/>
+                <video ref={video} autoPlay muted playsInline className="aspect-[4/3] max-h-[620px] min-h-[230px] w-full object-cover sm:min-h-[320px]"/>
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                  <div className="relative h-[min(62vw,290px)] w-[min(62vw,290px)] rounded-[46%] border-[3px] border-cyan-300/90 shadow-[0_0_0_999px_rgba(2,6,23,.28)]">
+                  <div className="relative h-[min(58vw,250px)] w-[min(58vw,250px)] rounded-[46%] border-[3px] border-cyan-300/90 shadow-[0_0_0_999px_rgba(2,6,23,.28)]">
                     <span className="absolute -left-1 -top-1 h-6 w-6 rounded-tl-xl border-l-4 border-t-4 border-white"/>
                     <span className="absolute -right-1 -top-1 h-6 w-6 rounded-tr-xl border-r-4 border-t-4 border-white"/>
                     <span className="absolute -bottom-1 -left-1 h-6 w-6 rounded-bl-xl border-b-4 border-l-4 border-white"/>
@@ -242,7 +242,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
                 {busy && <div className="absolute right-3 top-3 inline-flex items-center gap-2 rounded-full bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-white"><LoaderCircle size={13} className="animate-spin"/> Analysing</div>}
               </div>
             ) : (
-              <div className="grid aspect-[4/3] min-h-[320px] place-items-center p-8 text-center text-slate-300">
+              <div className="grid aspect-[4/3] min-h-[230px] place-items-center p-4 text-center text-slate-300 sm:min-h-[320px] sm:p-8">
                 <div>
                   {result ? <CheckCircle2 className="mx-auto mb-3 text-emerald-400" size={48}/> : <ScanFace className="mx-auto mb-3 text-slate-500" size={52}/>}
                   <p className="text-base font-bold text-white">{result ? "Attendance saved" : candidate ? "Employee identified" : "Camera ready"}</p>
@@ -252,7 +252,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-stretch gap-2">
             {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy}><Camera size={16}/> Open face camera</button>}
             {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Analysing face…</> : <><ScanFace size={16}/> Capture & verify face</>}</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
@@ -301,7 +301,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       </div>
 
       {candidate && (
-        <div className="mx-4 mb-5 rounded-3xl border border-emerald-200 bg-emerald-50 p-4 sm:mx-6 sm:p-5">
+        <div className="mx-3 mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 sm:mx-6 sm:mb-5 sm:rounded-3xl sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <span className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-100 text-emerald-700"><UserRoundCheck size={20}/></span>
@@ -309,11 +309,11 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
             </div>
             <span className="rounded-full bg-white px-3 py-1.5 text-xs font-bold text-emerald-800">Match pending confirmation</span>
           </div>
-          <div className="mt-4 flex items-center gap-4 rounded-2xl border border-emerald-100 bg-white p-3">
+          <div className="mt-4 flex min-w-0 items-start gap-3 rounded-2xl border border-emerald-100 bg-white p-3">
             {candidate.employee.profileImageUrl
-              ? <img src={candidate.employee.profileImageUrl} alt={candidate.employee.fullName} className="h-16 w-16 rounded-xl object-cover"/>
-              : <div className="grid h-16 w-16 place-items-center rounded-xl bg-slate-100 text-lg font-bold text-slate-600">{candidate.employee.fullName.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div>}
-            <div className="min-w-0"><p className="truncate text-lg font-extrabold text-slate-900">{candidate.employee.fullName}</p><p className="mt-1 text-sm text-slate-600">{candidate.employee.employeeCode} · {candidate.employee.designation}</p><p className="mt-1 text-xs text-slate-400">Matched at {new Date(matchedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })}</p></div>
+              ? <img src={candidate.employee.profileImageUrl} alt={candidate.employee.fullName} className="h-14 w-14 flex-none rounded-xl object-cover sm:h-16 sm:w-16"/>
+              : <div className="grid h-14 w-14 flex-none place-items-center rounded-xl bg-slate-100 text-lg font-bold text-slate-600 sm:h-16 sm:w-16">{candidate.employee.fullName.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div>}
+            <div className="min-w-0"><p className="break-words text-base font-extrabold text-slate-900 sm:text-lg">{candidate.employee.fullName}</p><p className="mt-1 text-sm text-slate-600">{candidate.employee.employeeCode} · {candidate.employee.designation}</p><p className="mt-1 text-xs text-slate-400">Matched at {new Date(matchedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })}</p></div>
           </div>
           <p className="mt-3 text-xs leading-5 text-emerald-900">The face match is an automated signal, not a guarantee of identity. Confirm that the person in front of you matches the profile photo.</p>
           <p className="mt-1 text-xs text-emerald-800">This confirmation expires at {new Date(candidate.expiresAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit" })}.</p>
@@ -331,7 +331,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
         </div>
       )}
 
-      <div className="border-t border-slate-100 px-4 py-4 sm:px-6">
+      <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
         <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> This flow uses face matching plus a browser-side blink and anti-spoof/liveness signal. These checks reduce simple photo misuse but are not certified liveness detection. Test against printed images, screen replay and real employees before using attendance records for payroll or disciplinary decisions.</p>
       </div>
     </section>
