@@ -150,6 +150,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setError("");
     setCandidate(null);
     setResult(null);
+    setScanDiagnostics(null);
     setLocationStatus("");
     locationFix.current = null;
     setFaceProgressMessage("Position one face inside the guide.");
@@ -325,6 +326,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setError("");
     setLocationStatus("");
     setFaceProgressMessage("Position one face inside the guide.");
+    setScanDiagnostics(null);
     setStage("ready");
   };
 
