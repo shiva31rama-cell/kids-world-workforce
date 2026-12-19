@@ -135,7 +135,7 @@ export default function Index() {
       <div className="mx-auto max-w-[1540px] min-w-0 p-3 sm:p-6 xl:p-8">
         {notice&&<div className="mb-5"><Notice tone="success" message={notice}/></div>}
         {pageError&&<div className="mb-5"><Notice tone="error" message={pageError}/></div>}
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm text-slate-500">{admin?"Monitor your store team and attendance activity.":"Check in, submit requests and review your own records."}</p></div><div className="flex items-center gap-2"><span className="hidden rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 sm:inline-flex"><span className="mr-2 mt-1 h-1.5 w-1.5 rounded-full bg-emerald-500"/> Live mode</span><button className={outline} onClick={refresh}><Activity size={15}/> Refresh</button></div></div>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm text-slate-500">{admin?"Monitor your store team and attendance activity.":"Check in, submit requests and review your own records."}</p></div><div className="flex items-center gap-2">{admin&&page==="Overview"&&<button className={button} onClick={()=>setPage("Employees")}><Plus size={15}/> Add employee</button>}<span className="hidden rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 sm:inline-flex"><span className="mr-2 mt-1 h-1.5 w-1.5 rounded-full bg-emerald-500"/> Live mode</span><button className={outline} onClick={refresh}><Activity size={15}/> Refresh</button></div></div>
         {loading&&!payload?<div className={card+" py-16 text-center text-sm text-slate-500"}>Loading secure records…</div>:null}
         {!loading&&page==="Overview"&&admin&&payload&&<section>
           {!payload.configured&&<div className="mb-5"><Notice tone="error" message="Shop location is not configured. Open Settings and enter the real shop latitude, longitude and geofence radius before employees can check in."/></div>}
@@ -148,6 +148,7 @@ export default function Index() {
               ["Pending requests",payload.metrics.pendingRequests,FileBarChart,"violet"],
             ].map(([name,value,Icon,color]:any)=><div key={name} className={card}><div className="flex items-center justify-between"><p className="text-xs font-semibold text-slate-500">{name}</p><span className={"grid h-9 w-9 place-items-center rounded-xl "+(color==="green"?"bg-emerald-50 text-emerald-700":color==="amber"?"bg-amber-50 text-amber-700":color==="violet"?"bg-violet-50 text-violet-700":color==="slate"?"bg-slate-100 text-slate-700":"bg-blue-50 text-blue-700")}><Icon size={18}/></span></div><p className="mt-4 text-3xl font-extrabold tracking-tight text-slate-900">{value}</p><p className="mt-1 text-[11px] text-slate-400">{payload.date===todayKey()?"Today · Asia/Kolkata":"Selected business day"}</p></div>)}
           </div>
+          <p className="mt-3 text-xs leading-5 text-slate-500">Active employees counts registered, active accounts. “Present today” counts only employees with a successfully saved check-in. Registering an employee or uploading a photo does not mark attendance; use the central Scanner to record it.</p>
 
           {!!payload.team?.length&&<div className={card+" mt-5"}>
             <div className="flex flex-wrap items-center justify-between gap-3">
