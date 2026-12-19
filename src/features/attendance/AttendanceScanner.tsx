@@ -256,6 +256,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       // Reuse the just-validated fix for a quick operator confirmation. Refresh it
       // if the review took too long; the server independently enforces its 60-second limit.
       if (!fix || fixAge < -5000 || fixAge > 45000) {
+        const tokenTimeRemaining = Date.parse(candidate.expiresAt) - Date.now();
+        if (tokenTimeRemaining <= 35000) {
+          throw new Error("This face match is about to expire. Start a new scan so the location can be checked without risking an expired confirmation.");
+        }
         setLocationStatus("Refreshing workplace GPS before saving…");
         const rules = await loadSettings();
         fix = await captureLocation(
