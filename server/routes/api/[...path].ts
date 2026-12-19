@@ -296,7 +296,7 @@ export default defineHandler(async(event:any)=>{
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
    await location(db,body); // Validate the Admin device against the single configured workplace geofence.
    const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation,e.profile_image_key FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.deleted_at IS NULL AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
-   if(!templates.results?.length)throw new ApiError(409,"No active face templates are enrolled. A saved profile photo alone is not enough: open Employees, choose Enroll face for that employee, and confirm their informed consent.");
+   if(!templates.results?.length)throw new ApiError(409,"No compatible face templates are enrolled for the current recognition version. Re-enrol each employee from Employees; an existing profile photo alone is not enough.");
    const ranked:any[]=await Promise.all((templates.results as any[]).map(async(template)=>{
     try{
      const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
