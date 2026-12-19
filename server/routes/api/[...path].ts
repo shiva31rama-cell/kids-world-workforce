@@ -148,6 +148,7 @@ export default defineHandler(async(event:any)=>{
    const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10);
    if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined))throw new ApiError(400,"Enter a valid employee name, email and joining date.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
+   const code=requestedCode||await makeEmployeeCode(db);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
