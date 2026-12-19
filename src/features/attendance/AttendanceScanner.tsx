@@ -301,12 +301,12 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
             ? <button type="button" className={button+" w-full"} onClick={()=>start(method==="face"?"user":"environment")}><Camera size={16}/> Open {method==="face"?"live face camera":"QR scanner"}</button>
             : method==="face"
               ? <><button type="button" className={button+" w-full"} onClick={matchFace} disabled={busy}>{busy?"Verifying live face…":"Start live blink verification"}</button><p className="text-xs leading-5 text-slate-500">Keep one face centred, look at the camera and blink slowly when prompted. The green ring shows progress.</p></>
-              : <><button type="button" className={outline+" w-full"} onClick={stop}>Stop QR camera</button><p className="text-xs text-slate-500">The camera scans for an employee QR code automatically.</p></>
+              : <><button type="button" className={outline+" w-full"} onClick={stop}>Stop QR camera</button><p className="text-xs text-slate-500">The camera scans for an employee QR code automatically.</p></>}
           {method==="qr"&&<label className="text-xs font-semibold text-slate-600">Manual QR fallback
             <input className={field+" mt-1"} value={manual} onChange={e=>setManual(e.target.value)} placeholder="KW1:..."/>
           </label>}
           {method==="qr"&&<button type="button" className={outline+" w-full"} disabled={busy||!manual.trim()} onClick={()=>submitQr(manual.trim())}>{busy?"Saving…":"Submit QR value"}</button>}
-          {method==="face"&&<p className="text-xs leading-5 text-slate-400">Capture a still frame first, check the preview, and then identify. The captured image stays temporarily in browser memory; only its numerical descriptor is sent for immediate comparison. The photo is not uploaded or saved as attendance evidence.</p>}
+          {method==="face"&&<p className="text-xs leading-5 text-slate-400">The camera runs a live blink challenge and compares a numerical descriptor from the live frame. Camera images are not uploaded as attendance evidence. Browser-side liveness checks are experimental and must be combined with Admin visual confirmation.</p>}
         </div>
       </div>
 
