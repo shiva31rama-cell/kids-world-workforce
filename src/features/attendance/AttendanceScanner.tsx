@@ -120,14 +120,18 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
   useEffect(() => {
     let active = true;
-    void retryModelPreparation().then(() => undefined);
-    void loadSettings().catch(() => undefined);
+    void prepareFaceRecognition()
+      .then(() => { if (active) setModelReady(true); })
+      .catch((cause) => {
+        if (active) setModelError(cause instanceof Error ? cause.message : "Face recognition could not be prepared.");
+      });
+    void api<any>("settings")
+      .then((value) => { settingsCache.current = value; })
+      .catch(() => undefined);
     return () => {
       active = false;
       scanAbort.current?.abort();
       stream.current?.getTracks().forEach((track) => track.stop());
-      // Keep the async preparation from trying to update this unmounted scanner.
-      if (!active) return;
     };
   }, []);
 
@@ -142,6 +146,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setCandidate(null);
     setResult(null);
     setLocationStatus("");
+    locationFix.current = null;
     setFaceProgress(0);
     setFaceProgressMessage("Position one face inside the guide.");
     setStage("camera");
