@@ -236,8 +236,8 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true});
   }
    if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
-    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND status='active' AND deleted_at IS NULL").bind(now,user.id,now,id).run();
-    if(r.meta?.changes!==1)throw new ApiError(404,"Active employee was not found.");
+    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id).run();
+    if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found or is already in Trash.");
     await db.batch([
      db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id),
      db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL").bind(now,id),
@@ -327,7 +327,7 @@ export default defineHandler(async(event:any)=>{
    const token=qrValue.startsWith("KW1:")?qrValue.slice(4):"";
    if(token.length<32||token.length>120)throw new ApiError(400,"The QR code is invalid or has expired.");
    const tokenHash=await sha256Hex(token);
-   const employee=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.designation FROM employee_qr_credentials q JOIN employees e ON e.id=q.employee_id WHERE q.token_hash=? AND q.revoked_at IS NULL AND e.status='active' LIMIT 1").bind(tokenHash).first();
+   const employee=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.designation FROM employee_qr_credentials q JOIN employees e ON e.id=q.employee_id WHERE q.token_hash=? AND q.revoked_at IS NULL AND e.status='active' AND e.deleted_at IS NULL LIMIT 1").bind(tokenHash).first();
    if(!employee)throw new ApiError(404,"This QR code is invalid, expired or belongs to an inactive employee.");
    const loc=await location(db,b),now=new Date(),timestamp=now.toISOString(),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId();
    if(kind==="check_in"){
