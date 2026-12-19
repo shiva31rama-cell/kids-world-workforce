@@ -141,12 +141,26 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
     </section>}
 
     <section className={card}>
-      <div className="flex items-center justify-between gap-3"><div><h3 className="font-bold text-slate-900">Deletion audit history</h3><p className="mt-1 text-xs text-slate-500">Deletion records are retained for accountability.</p></div><button type="button" className={outline} onClick={loadHistory}><RefreshCw size={14}/> Refresh</button></div>
-      <div className="mt-4 overflow-x-auto">
+      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deletion audit history</h3><p className="mt-1 text-xs text-slate-500">Deletion records are retained for accountability.</p></div><button type="button" className={outline} onClick={loadHistory}><RefreshCw size={14}/> Refresh</button></div>
+      <div className="mt-4 space-y-3 md:hidden">
+        {history.map(item=><article key={item.id} className="rounded-xl border border-slate-200 p-3 text-xs">
+          <p className="font-bold text-slate-900">{labelDate(item.start_date)} – {labelDate(item.end_date)}</p>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <div><p className="text-slate-400">Daily rows</p><p className="mt-1 font-semibold text-slate-800">{item.attendance_days_deleted}</p></div>
+            <div><p className="text-slate-400">Events</p><p className="mt-1 font-semibold text-slate-800">{item.attendance_events_deleted}</p></div>
+            <div className="min-w-0"><p className="text-slate-400">Administrator</p><p className="mt-1 break-words font-semibold text-slate-800">{item.actor_name}</p></div>
+            <div><p className="text-slate-400">Deleted at</p><p className="mt-1 font-semibold text-slate-800">{labelDate(item.deleted_at.slice(0,10))} {labelTime(item.deleted_at)}</p></div>
+          </div>
+          <p className="mt-3 border-t border-slate-100 pt-3 leading-5 text-slate-600"><span className="font-semibold">Reason:</span> {item.reason}</p>
+        </article>)}
+        {!history.length&&<p className="py-8 text-center text-sm text-slate-400">No attendance-data deletion records.</p>}
+      </div>
+      <div className="mt-4 hidden overflow-x-auto md:block">
         <table className="data-table"><thead><tr><th>Period</th><th>Daily rows</th><th>Events</th><th>Administrator</th><th>Deleted at</th><th>Reason</th></tr></thead>
           <tbody>{history.map(item=><tr key={item.id}><td>{labelDate(item.start_date)} – {labelDate(item.end_date)}</td><td>{item.attendance_days_deleted}</td><td>{item.attendance_events_deleted}</td><td>{item.actor_name}</td><td>{labelDate(item.deleted_at.slice(0,10))} {labelTime(item.deleted_at)}</td><td>{item.reason}</td></tr>)}</tbody>
         </table>
         {!history.length&&<p className="py-8 text-center text-sm text-slate-400">No attendance-data deletion records.</p>}
+      </div>
       </div>
     </section>
     <section className="flex gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm leading-6 text-emerald-900">
