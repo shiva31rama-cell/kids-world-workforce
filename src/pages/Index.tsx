@@ -130,7 +130,7 @@ export default function Index() {
 
   return <div className="min-h-screen bg-slate-50 text-slate-800">
     {mobileOpen&&<button aria-label="Close navigation" className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden" onClick={()=>setMobileOpen(false)}/>}
-    <aside className={"kw-sidebar fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col border-r border-slate-200 bg-white px-5 py-6 transition-transform lg:translate-x-0 "+(mobileOpen?"translate-x-0":"-translate-x-full")}>
+    <aside className={"kw-sidebar fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col overflow-y-auto overscroll-contain border-r border-slate-200 bg-white px-5 py-6 transition-transform lg:translate-x-0 "+(mobileOpen?"translate-x-0":"-translate-x-full")}>
       <Brand/>
       <div className="mt-8 rounded-xl bg-blue-50 px-3 py-2 text-xs font-bold uppercase tracking-wider text-blue-800"><span className="mr-2 inline-block h-2 w-2 rounded-full bg-emerald-500"/> LIVE WORKSPACE <span className="ml-1 font-medium normal-case tracking-normal text-blue-600">· {admin?"OWNER":"EMPLOYEE"}</span></div>
       <div className="mt-7 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Workspace</div>
@@ -143,7 +143,7 @@ export default function Index() {
     <main className="min-h-screen lg:pl-[264px]">
       <header className="sticky top-0 z-20 flex h-[68px] sm:h-[74px] items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-7">
         <div className="flex items-center gap-3"><button className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden" onClick={()=>setMobileOpen(true)}><Menu size={21}/></button><div><p className="text-xs font-semibold text-slate-400">KIDS WORLD / WORKFORCE</p><h1 className="mt-0.5 text-lg font-extrabold tracking-tight text-slate-900">{heading}</h1></div></div>
-        <div className="flex items-center gap-3"><div className="hidden text-right sm:block"><p className="text-sm font-bold text-slate-800">{user.fullName}</p><p className="text-xs capitalize text-slate-400">{user.role}{user.employeeCode?" · "+user.employeeCode:""}</p></div><div className="grid h-10 w-10 place-items-center rounded-full bg-blue-100 text-sm font-extrabold text-blue-800">{user.fullName.split(" ").map(x=>x[0]).slice(0,2).join("")}</div></div>
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3"><button type="button" onClick={logout} aria-label="Sign out" title="Sign out" className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 sm:px-3 sm:text-sm"><LogOut size={16}/><span>Sign out</span></button><div className="hidden text-right sm:block"><p className="text-sm font-bold text-slate-800">{user.fullName}</p><p className="text-xs capitalize text-slate-400">{user.role}{user.employeeCode?" · "+user.employeeCode:""}</p></div><div className="grid h-10 w-10 place-items-center rounded-full bg-blue-100 text-sm font-extrabold text-blue-800">{user.fullName.split(" ").map(x=>x[0]).slice(0,2).join("")}</div></div>
       </header>
       <div className="mx-auto max-w-[1540px] min-w-0 p-3 sm:p-6 xl:p-8">
         {notice&&<div className="mb-5"><Notice tone="success" message={notice}/></div>}
