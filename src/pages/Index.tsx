@@ -82,12 +82,12 @@ export default function Index() {
 
   const admin=user.role==="admin";
   const navigation=admin?[
-    ["Overview",LayoutDashboard],["Employees",Users],["Scanner",ScanLine],["Attendance",Clock3],["Requests",CalendarDays],["Holidays",CalendarDays],["Reports",FileBarChart],["Settings",Settings],["Data Management",Database],["Activity",Activity]
+    ["Overview",LayoutDashboard],["Employees",Users],["Team Directory",Users],["Scanner",ScanLine],["Attendance",Clock3],["Requests",CalendarDays],["Holidays",CalendarDays],["Reports",FileBarChart],["Settings",Settings],["Data Management",Database],["Activity",Activity]
   ] as const:[
     ...(user.canOperateAttendance?[["Scanner",ScanLine] as const]:[]),
     ["My Attendance",Clock3],["My Requests",CalendarDays],["My History",FileBarChart]
   ] as const;
-  const heading=page==="Overview"?"Business overview":page==="Employees"?"Employee directory":page==="Attendance"?"Attendance records":page==="Scanner"?"Central attendance scanner":page==="My Attendance"?"My attendance":page==="Requests"?"Leave and absence requests":page==="My Requests"?"My requests":page==="Holidays"?"Holiday calendar":page==="Reports"?"Monthly attendance report":page==="My History"?"My attendance history":page==="Settings"?"Business settings":page==="Data Management"?"Data management":"Activity log";
+  const heading=page==="Overview"?"Business overview":page==="Employees"?"Employee management":page==="Team Directory"?"Team directory":page==="Attendance"?"Attendance records":page==="Scanner"?"Central attendance scanner":page==="My Attendance"?"My attendance":page==="Requests"?"Leave and absence requests":page==="My Requests"?"My requests":page==="Holidays"?"Holiday calendar":page==="Reports"?"Monthly attendance report":page==="My History"?"My attendance history":page==="Settings"?"Business settings":page==="Data Management"?"Data management":"Activity log";
 
   const exportReport=()=>{const rows=payload?.reports||[];if(!rows.length){showNotice("There are no report rows to export.");return;}const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Monthly attendance");XLSX.writeFile(wb,"kids-world-attendance-"+month+".xlsx");};
   const exportDaily=()=>{const rows=(payload?.attendance||[]).map((r:Row)=>({Employee:r.full_name,EmployeeID:r.employee_code,Date:date,Status:r.status,CheckIn:r.check_in_at||"",CheckOut:r.check_out_at||"",Latitude:r.check_in_latitude??"",Longitude:r.check_in_longitude??"",GPSAccuracy:r.check_in_accuracy??""}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Daily attendance");XLSX.writeFile(wb,"kids-world-daily-"+date+".xlsx");};
@@ -125,6 +125,19 @@ export default function Index() {
               ["Pending requests",payload.metrics.pendingRequests,FileBarChart,"violet"],
             ].map(([name,value,Icon,color]:any)=><div key={name} className={card}><div className="flex items-center justify-between"><p className="text-xs font-semibold text-slate-500">{name}</p><span className={"grid h-9 w-9 place-items-center rounded-xl "+(color==="green"?"bg-emerald-50 text-emerald-700":color==="amber"?"bg-amber-50 text-amber-700":color==="violet"?"bg-violet-50 text-violet-700":color==="slate"?"bg-slate-100 text-slate-700":"bg-blue-50 text-blue-700")}><Icon size={18}/></span></div><p className="mt-4 text-3xl font-extrabold tracking-tight text-slate-900">{value}</p><p className="mt-1 text-[11px] text-slate-400">{payload.date===todayKey()?"Today · Asia/Kolkata":"Selected business day"}</p></div>)}
           </div>
+
+          {!!payload.team?.length&&<div className={card+" mt-5"}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h2 className="font-bold text-slate-900">Our registered team</h2><p className="mt-1 text-xs text-slate-500">{payload.team.filter((e:Row)=>e.status==="active").length} active employee profiles · Photos and employee IDs</p></div>
+              <button className={outline} onClick={()=>setPage("Team Directory")}>Open team directory <span aria-hidden="true">→</span></button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {payload.team.filter((e:Row)=>e.status==="active").slice(0,6).map((e:Row)=><article key={e.id} className="flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                {e.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(e.profile_image_key)} alt={e.full_name+" profile"} loading="lazy" className="h-16 w-16 flex-none rounded-xl bg-white object-cover"/>:<div className="grid h-16 w-16 flex-none place-items-center rounded-xl bg-blue-100 text-lg font-extrabold text-blue-800">{String(e.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</div>}
+                <div className="min-w-0"><p className="truncate font-bold text-slate-900">{e.full_name}</p><p className="mt-0.5 text-xs font-semibold text-blue-700">{e.employee_code}</p><p className="mt-1 truncate text-xs text-slate-500">{e.designation||"Employee"}</p></div>
+              </article>)}
+            </div>
+          </div>}
           <div className="mt-5 grid gap-5 xl:grid-cols-[1.5fr_.8fr]">
             <div className={card}><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Today’s team attendance</h2><p className="mt-1 text-xs text-slate-500">{labelDate(payload.date)} · {payload.shopName}</p></div><button className={outline} onClick={()=>setPage("Attendance")}>View records</button></div><div className="mt-4 overflow-x-auto"><table className="data-table"><thead><tr><th>Employee</th><th>Check in</th><th>Check out</th><th>Status</th></tr></thead><tbody>{payload.attendance.map((r:Row)=><tr key={r.employee_id}><td><div className="font-semibold text-slate-800">{r.full_name}</div><div className="text-xs text-slate-400">{r.employee_code} · {r.designation}</div></td><td>{labelTime(r.check_in_at)}</td><td>{labelTime(r.check_out_at)}</td><td><StatusPill value={r.status}/></td></tr>)}</tbody></table>{!payload.attendance.length&&<p className="py-8 text-center text-sm text-slate-400">No active employees have been registered.</p>}</div></div>
             <div className={card}><h2 className="font-bold text-slate-900">Recent activity</h2><div className="mt-4 space-y-4">{(payload.activity||[]).map((a:Row)=><div key={a.id} className="flex gap-3"><span className="mt-1 grid h-7 w-7 flex-none place-items-center rounded-full bg-blue-50 text-blue-700"><Activity size={14}/></span><div className="min-w-0"><p className="text-sm font-semibold text-slate-700">{a.action}</p><p className="mt-0.5 text-xs text-slate-400">{a.actor_name} · {labelTime(a.created_at)}</p></div></div>)}{!payload.activity?.length&&<p className="text-sm text-slate-400">Activity will appear here.</p>}</div></div>
