@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, CheckCircle2, Clock3, MapPin, QrCode, ScanFace, ShieldCheck, UserRoundCheck, XCircle } from "lucide-react";
+import { Camera, CheckCircle2, Clock3, MapPin, QrCode, ScanFace, ShieldCheck, UserRoundCheck } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation } from "@/lib/location";
 import { extractFaceDescriptor } from "@/lib/face-recognition";
@@ -9,7 +9,7 @@ type ScanEvent = "check_in" | "check_out";
 type ScanMethod = "face" | "qr";
 type EmployeeMatch = { id:string; employeeCode:string; fullName:string; designation:string };
 type Candidate = { employee:EmployeeMatch; similarity:number; margin:number; confirmationToken:string; expiresAt:string };
-type ScanResult = { event:ScanEvent; attendanceId:string; eventId:string; date:string; timestamp:string; state?:string; distanceMeters:number; employee:EmployeeMatch };
+type ScanResult = { event:ScanEvent; attendanceId?:string; eventId?:string; date:string; timestamp:string; state?:string; distanceMeters:number; employee:EmployeeMatch };
 
 export function AttendanceScanner({onDone}:{onDone:()=>void}) {
   const video=useRef<HTMLVideoElement>(null);
@@ -107,7 +107,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
   };
 
   const submitQr=async(value:string)=>{
-    if(busy||qrBusy.current&&method!=="qr")return;
+    if(busy)return;
     setBusy(true);setError("");setCandidate(null);setResult(null);
     try{
       if(!value.startsWith("KW1:"))throw new Error("This is not a Kids World employee QR code.");
@@ -186,7 +186,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
         <div className="flex items-center gap-2 font-bold text-emerald-900"><CheckCircle2 size={18}/> Attendance recorded</div>
         <p className="mt-2 text-sm font-semibold text-slate-800">{result.employee.fullName} · {result.employee.employeeCode}</p>
         <p className="mt-1 text-xs text-slate-600">{result.event==="check_in"?"Morning check-in":"Afternoon check-out"} · {new Date(result.timestamp).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})}</p>
-        <p className="mt-1 text-xs text-slate-600">Attendance ID: {result.attendanceId} · Event ID: {result.eventId}</p>
+        <p className="mt-1 text-xs text-slate-600">{result.attendanceId&&<>Attendance ID: {result.attendanceId}</>} {result.eventId&&<>· Event ID: {result.eventId}</>}</p>
         <p className="mt-1 text-xs text-slate-600">{result.distanceMeters} m from configured workplace.</p>
       </div>}
       {error&&<div className="mt-4"><Notice tone="error" message={error}/></div>}
