@@ -4,8 +4,8 @@ import {
   ScanFace, ShieldCheck, UserRoundCheck
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
-import { captureLocation } from "@/lib/location";
-import { captureLiveFaceDescriptor } from "@/lib/face-recognition";
+import { captureLocation, type LocationFix } from "@/lib/location";
+import { captureLiveFaceDescriptor, prepareFaceRecognition } from "@/lib/face-recognition";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -24,15 +24,35 @@ type Candidate = {
   confirmationToken: string;
   expiresAt: string;
 };
+type AttendanceReceipt = {
+  verified: boolean;
+  attendanceId: string;
+  eventId: string;
+  eventType: ScanEvent;
+  workDate: string;
+  occurredAt: string;
+  employeeCode: string;
+  employeeName: string;
+  gpsAccuracyMeters: number;
+  distanceMeters: number;
+  operatorName: string;
+  auditAction: string;
+  auditAt: string;
+};
+
 type ScanResult = {
   event: ScanEvent;
-  attendanceId?: string;
-  eventId?: string;
+  attendanceId: string;
+  eventId: string;
   date: string;
   timestamp: string;
   state?: string;
   distanceMeters: number;
+  accuracyMeters: number;
   employee: EmployeeMatch;
+  receipt?: AttendanceReceipt | null;
+  receiptVerified?: boolean;
+  receiptError?: string;
 };
 
 const stages: { key: Stage; title: string; detail: string }[] = [
@@ -57,6 +77,39 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [matchedAt, setMatchedAt] = useState("");
+  const [modelReady, setModelReady] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const scanAbort = useRef<AbortController | null>(null);
+  const locationFix = useRef<LocationFix | null>(null);
+  const settingsCache = useRef<any>(null);
+  const settingsPromise = useRef<Promise<any> | null>(null);
+
+  const loadSettings = () => {
+    if (settingsCache.current) return Promise.resolve(settingsCache.current);
+    if (!settingsPromise.current) {
+      settingsPromise.current = api<any>("settings")
+        .then((value) => {
+          settingsCache.current = value;
+          return value;
+        })
+        .catch((error) => {
+          settingsPromise.current = null;
+          throw error;
+        });
+    }
+    return settingsPromise.current;
+  };
+
+  const retryModelPreparation = async () => {
+    setModelError("");
+    setModelReady(false);
+    try {
+      await prepareFaceRecognition();
+      setModelReady(true);
+    } catch (cause) {
+      setModelError(cause instanceof Error ? cause.message : "Face recognition could not be prepared.");
+    }
+  };
 
   const stop = () => {
     stream.current?.getTracks().forEach((track) => track.stop());
@@ -65,8 +118,17 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setOpen(false);
   };
 
-  useEffect(() => () => {
-    stream.current?.getTracks().forEach((track) => track.stop());
+  useEffect(() => {
+    let active = true;
+    void retryModelPreparation().then(() => undefined);
+    void loadSettings().catch(() => undefined);
+    return () => {
+      active = false;
+      scanAbort.current?.abort();
+      stream.current?.getTracks().forEach((track) => track.stop());
+      // Keep the async preparation from trying to update this unmounted scanner.
+      if (!active) return;
+    };
   }, []);
 
   useEffect(() => {
@@ -87,7 +149,12 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access is unavailable in this browser. Open the application in a supported mobile browser over HTTPS.");
       stream.current?.getTracks().forEach((track) => track.stop());
       const media = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        video: {
+          facingMode: { ideal: facing },
+          width: { ideal: 1280, max: 1280 },
+          height: { ideal: 720, max: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
         audio: false,
       });
       stream.current = media;
@@ -107,48 +174,68 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   };
 
   const findEmployee = async () => {
-    if (!open || !video.current || busy) return;
+    if (!open || !video.current || busy || !modelReady) return;
+    const activeVideo = video.current;
+    const controller = new AbortController();
+    scanAbort.current?.abort();
+    scanAbort.current = controller;
     setBusy(true);
     setError("");
     setCandidate(null);
     setResult(null);
+    locationFix.current = null;
     setStage("liveness");
     setFaceProgress(0);
+    setLocationStatus("Checking workplace GPS while the face is being verified…");
+
     try {
-      const descriptor = await captureLiveFaceDescriptor(video.current, (message, percent) => {
-        setFaceProgressMessage(message);
-        setFaceProgress(percent);
-      });
+      // Both checks run at the same time. The backend still validates the GPS fix
+      // before returning a match and again before writing the attendance event.
+      const rules = await loadSettings();
+      const descriptorPromise = captureLiveFaceDescriptor(
+        activeVideo,
+        (message, percent) => {
+          setFaceProgressMessage(message);
+          setFaceProgress(percent);
+        },
+        20000,
+        controller.signal,
+      );
+      const locationPromise = captureLocation(
+        Number(rules.maxAccuracyMeters) || 35,
+        (accuracy) => setLocationStatus(`Improving GPS accuracy in parallel… current best ±${accuracy} m.`),
+        25000,
+        controller.signal,
+      );
+      const [descriptor, fix] = await Promise.all([descriptorPromise, locationPromise]);
+      locationFix.current = fix;
       stop();
 
-      setStage("location");
-      setLocationStatus("Getting a precise workplace location…");
-      const rules = await api<any>("settings");
-      const fix = await captureLocation(
-        Number(rules.maxAccuracyMeters) || 35,
-        (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m.`),
-      );
-
       setStage("matching");
-      setLocationStatus("");
+      setLocationStatus("Comparing the live descriptor with enrolled employee references…");
       const response = await api<any>("operator/face-match", {
         method: "POST",
         body: jsonBody({ ...fix, descriptor, eventType: mode }),
       });
       if (!response.matched) {
+        locationFix.current = null;
         const score = typeof response.topSimilarity === "number"
-          ? ` Closest match score: ${Math.round(response.topSimilarity * 100)}%.`
+          ? ` Closest match score: ${Math.round(response.topSimilarity * 100)}% (a comparison score, not a probability).`
           : "";
         throw new Error((response.reason || "No confident employee match was found.") + score + " Check the reference photo and lighting, then scan again.");
       }
       setCandidate(response as Candidate);
       setMatchedAt(new Date().toISOString());
       setStage("review");
+      setLocationStatus("");
     } catch (cause) {
+      controller.abort();
+      locationFix.current = null;
       setLocationStatus("");
       setStage("ready");
       setError(cause instanceof Error ? cause.message : "Live face verification could not be completed.");
     } finally {
+      if (scanAbort.current === controller) scanAbort.current = null;
       setBusy(false);
     }
   };
@@ -159,20 +246,44 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setError("");
     try {
       setStage("location");
-      setLocationStatus("Rechecking workplace location before saving…");
-      const rules = await api<any>("settings");
-      const fix = await captureLocation(
-        Number(rules.maxAccuracyMeters) || 35,
-        (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m.`),
-      );
+      let fix = locationFix.current;
+      const fixAge = fix ? Date.now() - Date.parse(fix.capturedAt) : Number.POSITIVE_INFINITY;
+      // Reuse the just-validated fix for a quick operator confirmation. Refresh it
+      // if the review took too long; the server independently enforces its 60-second limit.
+      if (!fix || fixAge < -5000 || fixAge > 45000) {
+        setLocationStatus("Refreshing workplace GPS before saving…");
+        const rules = await loadSettings();
+        fix = await captureLocation(
+          Number(rules.maxAccuracyMeters) || 35,
+          (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m.`),
+          25000,
+        );
+        locationFix.current = fix;
+      }
       setLocationStatus("");
       setStage("saving");
       const saved = await api<ScanResult>("operator/face-confirm", {
         method: "POST",
         body: jsonBody({ ...fix, confirmationToken: candidate.confirmationToken }),
       });
-      setResult(saved);
+
+      // Read the saved event back from D1. A client-side match alone is never shown
+      // as completed attendance; the receipt must correspond to the server event.
+      let receipt: AttendanceReceipt | null = null;
+      let receiptError = "";
+      try {
+        receipt = await api<AttendanceReceipt>("attendance/receipt/" + encodeURIComponent(saved.eventId));
+      } catch (cause) {
+        receiptError = cause instanceof Error ? cause.message : "The saved record could not be read back.";
+      }
+      const receiptVerified = Boolean(
+        receipt?.verified &&
+        receipt.attendanceId === saved.attendanceId &&
+        receipt.eventId === saved.eventId,
+      );
+      setResult({ ...saved, receipt, receiptVerified, receiptError });
       setCandidate(null);
+      locationFix.current = null;
       setStage("success");
       onDone();
     } catch (cause) {
@@ -185,6 +296,9 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   };
 
   const reset = () => {
+    scanAbort.current?.abort();
+    scanAbort.current = null;
+    locationFix.current = null;
     stop();
     setCandidate(null);
     setResult(null);
@@ -223,6 +337,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       </div>
 
       <div className="grid min-w-0 gap-4 p-3 sm:gap-5 sm:p-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(280px,.7fr)]">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 lg:col-span-2">
+          {modelReady ? <span className="font-semibold text-emerald-700">Face engine ready · model cached on this device</span> : <span className="font-semibold text-slate-700">Preparing face engine · first load downloads and compiles the face models</span>}
+          <span className="ml-1">The first scan may take longer; later scans reuse the prepared model.</span>
+        </div>
         <div className="space-y-3">
           <div className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-950">
             {open ? (
@@ -254,10 +372,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
           <div className="flex min-w-0 flex-wrap items-stretch gap-2">
             {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy}><Camera size={16}/> Open face camera</button>}
-            {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Analysing face…</> : <><ScanFace size={16}/> Capture & verify face</>}</button>}
+            {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy || !modelReady}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Verifying face + GPS…</> : !modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Capture & verify face</>}</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
             {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm attendance"}</button>}
-            {(candidate || result || error) && <button type="button" className={outline + " min-h-11"} onClick={reset}>New scan</button>}
+            {(candidate || result || error) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>New scan</button>}
             {!open && !candidate && !result && error && <button type="button" className={outline + " min-h-11"} onClick={() => void start("user")}>Retry camera</button>}
           </div>
 
@@ -269,6 +387,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
             </div>
           )}
           {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2"><LoaderCircle size={15} className="animate-spin"/>{locationStatus}</span></div>}
+          {modelError && <div className="space-y-2"><Notice tone="error" message={modelError}/><button type="button" className={outline + " min-h-10 w-full"} onClick={() => void retryModelPreparation()}>Retry face model preparation</button></div>}
           {error && <Notice tone="error" message={error}/>}
         </div>
 
@@ -321,13 +440,29 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       )}
 
       {result && (
-        <div className="mx-4 mb-5 rounded-3xl border border-emerald-200 bg-emerald-50 p-4 sm:mx-6 sm:p-5">
-          <div className="flex items-center gap-3"><CheckCircle2 size={22} className="text-emerald-700"/><div><p className="font-extrabold text-emerald-950">Attendance recorded</p><p className="text-xs text-emerald-800">{result.event === "check_in" ? "Check-in" : "Check-out"} saved for {result.employee.fullName}.</p></div></div>
-          <div className="mt-3 grid gap-2 text-sm text-slate-700 sm:grid-cols-3">
-            <p><span className="text-xs text-slate-500">Employee ID</span><br/><strong>{result.employee.employeeCode}</strong></p>
-            <p><span className="text-xs text-slate-500">Time</span><br/><strong>{new Date(result.timestamp).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })}</strong></p>
-            <p><span className="text-xs text-slate-500">Workplace distance</span><br/><strong>{result.distanceMeters} m</strong></p>
+        <div className="mx-3 mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 sm:mx-6 sm:mb-5 sm:rounded-3xl sm:p-5">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 size={22} className="mt-0.5 flex-none text-emerald-700"/>
+            <div className="min-w-0">
+              <p className="font-extrabold text-emerald-950">{result.receiptVerified ? "Attendance saved and verified" : "Attendance saved — receipt check incomplete"}</p>
+              <p className="mt-1 break-words text-xs leading-5 text-emerald-800">{result.event === "check_in" ? "Check-in" : "Check-out"} saved for {result.employee.fullName}.</p>
+            </div>
           </div>
+          <div className="mt-4 grid grid-cols-2 gap-3 text-sm text-slate-700 sm:grid-cols-3">
+            <p><span className="text-xs text-slate-500">Employee ID</span><br/><strong>{result.employee.employeeCode}</strong></p>
+            <p><span className="text-xs text-slate-500">Server time</span><br/><strong>{new Date(result.timestamp).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</strong></p>
+            <p><span className="text-xs text-slate-500">Workplace distance</span><br/><strong>{result.distanceMeters} m</strong></p>
+            <p><span className="text-xs text-slate-500">GPS uncertainty</span><br/><strong>±{Math.round(result.accuracyMeters)} m</strong></p>
+          </div>
+          <div className="mt-4 rounded-xl border border-emerald-200 bg-white p-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">Server record receipt</p>
+            <p className="mt-2 text-[11px] text-slate-500">Attendance record ID</p>
+            <p className="break-all font-mono text-xs font-semibold text-slate-800">{result.attendanceId}</p>
+            <p className="mt-2 text-[11px] text-slate-500">Attendance event ID</p>
+            <p className="break-all font-mono text-xs font-semibold text-slate-800">{result.eventId}</p>
+            {result.receiptVerified && result.receipt && <p className="mt-3 border-t border-slate-100 pt-3 text-xs leading-5 text-emerald-800">Read back from the database: {result.receipt.auditAction} · {result.receipt.operatorName} · {new Date(result.receipt.auditAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</p>}
+          </div>
+          {!result.receiptVerified && <Notice tone="error" message={result.receiptError || "The attendance API confirmed a save, but the separate database receipt could not be verified. Refresh Attendance records before attempting another scan."}/>}
         </div>
       )}
 
