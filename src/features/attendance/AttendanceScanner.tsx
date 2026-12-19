@@ -6,6 +6,7 @@ import {
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation, type LocationFix } from "@/lib/location";
 import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics } from "@/lib/face-recognition";
+import type { MiniFasNetShadowResult } from "@/lib/minifasnet-shadow";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -43,6 +44,7 @@ type AttendanceReceipt = {
 type ScanDiagnostics = FaceCaptureDiagnostics & {
   gpsMs: number;
   serverMatchMs: number | null;
+  miniFasNetShadow: MiniFasNetShadowResult | { status: "pending" };
 };
 
 type ScanResult = {
@@ -85,6 +87,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [modelReady, setModelReady] = useState(false);
   const [modelError, setModelError] = useState("");
   const scanAbort = useRef<AbortController | null>(null);
+  const scanRunId = useRef(0);
   const locationFix = useRef<LocationFix | null>(null);
   const settingsCache = useRef<any>(null);
   const settingsPromise = useRef<Promise<any> | null>(null);
@@ -147,6 +150,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   }, [open, cameraFacing]);
 
   const start = async (facing: "user" | "environment" = cameraFacing) => {
+    scanRunId.current += 1;
     setError("");
     setCandidate(null);
     setResult(null);
@@ -186,6 +190,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const findEmployee = async () => {
     if (!open || !video.current || busy || !modelReady) return;
     const activeVideo = video.current;
+    const thisScanId = ++scanRunId.current;
     const controller = new AbortController();
     scanAbort.current?.abort();
     scanAbort.current = controller;
@@ -216,12 +221,19 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
         controller.signal,
       ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
       const [faceCapture, locationResult] = await Promise.all([faceCapturePromise, locationPromise]);
+      void faceCapture.miniFasNetShadow.then((shadowResult) => {
+        if (scanRunId.current !== thisScanId) return;
+        setScanDiagnostics((current) => current
+          ? { ...current, miniFasNetShadow: shadowResult }
+          : current);
+      });
       const { fix, gpsMs } = locationResult;
       locationFix.current = fix;
       setScanDiagnostics({
         ...faceCapture.diagnostics,
         gpsMs,
         serverMatchMs: null,
+        miniFasNetShadow: { status: "pending" },
       });
       stop();
 
@@ -318,6 +330,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   };
 
   const reset = () => {
+    scanRunId.current += 1;
     scanAbort.current?.abort();
     scanAbort.current = null;
     locationFix.current = null;
@@ -454,6 +467,24 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
           </div>
           <p className="mt-2 text-slate-500">Frames analysed: {scanDiagnostics.framesAnalysed} · Average inference: {scanDiagnostics.averageInferenceMs} ms · Slowest frame: {scanDiagnostics.maxInferenceMs} ms · Face crop: {scanDiagnostics.finalQuality.faceWidthPx} × {scanDiagnostics.finalQuality.faceHeightPx} px · Brightness: {scanDiagnostics.finalQuality.brightnessMean} · Sharpness variance: {scanDiagnostics.finalQuality.sharpnessVariance}</p>
           <p className="mt-1 text-[11px] text-slate-500">These timings are diagnostic measurements from this device, not a recognition-confidence score.</p>
+          <div className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
+            <p className="font-bold text-violet-950">MiniFASNet-V2 · shadow-only check</p>
+            {scanDiagnostics.miniFasNetShadow.status === "pending" ? (
+              <p className="mt-1 text-xs text-slate-600">Model loading / analysing one captured frame in the background… Attendance does not wait for this result.</p>
+            ) : scanDiagnostics.miniFasNetShadow.status === "ok" ? (
+              <>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                  <p>Live class<br/><strong>{scanDiagnostics.miniFasNetShadow.liveScore?.toFixed(1)}%</strong></p>
+                  <p>Print class<br/><strong>{scanDiagnostics.miniFasNetShadow.printAttackScore?.toFixed(1)}%</strong></p>
+                  <p>Replay class<br/><strong>{scanDiagnostics.miniFasNetShadow.replayAttackScore?.toFixed(1)}%</strong></p>
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500">Model load: {scanDiagnostics.miniFasNetShadow.modelLoadMs} ms · Inference: {scanDiagnostics.miniFasNetShadow.inferenceMs} ms</p>
+              </>
+            ) : (
+              <p className="mt-1 text-xs text-amber-800">Shadow model unavailable: {scanDiagnostics.miniFasNetShadow.reason || "No diagnostic result."}</p>
+            )}
+            <p className="mt-2 text-[11px] leading-4 text-violet-800">Research diagnostic only. This score is not an identity probability, certified liveness result or attendance decision.</p>
+          </div>
         </div>
       )}
 
