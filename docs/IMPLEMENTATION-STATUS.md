@@ -11,8 +11,8 @@ This file describes the current source in `feature/centralized-biometric-attenda
 | Employee ID | Server-generated KW sequence; ID is a record label, not a login credential |
 | Authentication | HTTP-only sessions, PBKDF2-SHA-256 password hashing, forced initial password change |
 | Profile images/documents | Private R2 upload/read routes with type/signature and size validation |
-| Face enrolment | Browser generates a face descriptor; D1 stores AES-GCM encrypted descriptor and consent metadata |
-| Face attendance | Front/rear camera selection, face-only model warmup, browser model caching, 720px live-frame preprocessing, blink plus two consecutive anti-spoof/liveness samples, face descriptor match, short-lived one-use confirmation and Admin visual confirmation |
+| Face enrolment | Browser quality-checks 3–5 distinct face samples (profile photo plus 2–4 additional views), generates descriptors and stores only a normalized pooled descriptor; D1 stores it with AES-GCM encryption and consent metadata. Additional sample images are not uploaded by the enrollment helper. |
+| Face attendance | Front/rear camera selection, face-only model warmup, browser model caching, 720px live-frame preprocessing, face framing/size/brightness/blur gates, blink plus two consecutive anti-spoof/liveness samples, face descriptor match, short-lived one-use confirmation and Admin visual confirmation. Face, blink, GPS and server-match timings are shown as device diagnostics. |
 | Location | GPS collection runs in parallel with face analysis; a fix is reused only while fresh, otherwise recaptured. Server enforces a 60-second age limit, accuracy and Haversine geofence checks |
 | Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
@@ -27,7 +27,7 @@ This file describes the current source in `feature/centralized-biometric-attenda
 ## Important limitations
 
 - Browser-side liveness signals are not a security boundary. A modified client or direct API caller with an authorized Admin session may bypass them.
-- The face model's matching thresholds have not been calibrated on a representative employee/device population. The 720px descriptor preprocessing is a new version; all previous face templates must be re-enrolled after deployment.
+- The face model's matching thresholds and new image-quality heuristics have not been calibrated on a representative employee/device population. The descriptor space remains `human-3.3.6-faceres-720-v1`; multi-sample enrollment pools 3–5 descriptors but retains the existing 1024-value descriptor format.
 - The library's liveness/anti-spoof models are not certified presentation-attack detection. Pre-warming and caching improve responsiveness only; they do not strengthen the security level of those models.
 - The database receipt proves that the API can read back the saved attendance event and its audit row. It does not prove that the camera feed was genuine or that GPS cannot be spoofed.
 - GPS can be spoofed on compromised devices and validates the scanner device location, not the employee's physical location.
@@ -39,6 +39,12 @@ This file describes the current source in `feature/centralized-biometric-attenda
 - No full attendance correction workflow.
 - No complete automated unit, integration or end-to-end test suite.
 - No certified offline mode, multiple workplace support, overnight shifts, breaks, split shifts or full payroll calculation.
+
+## Biometric model integration status
+
+- Production remains on the existing Human 3.3.6 browser engine. InsightFace, Silent-Face-Anti-Spoofing and DeepFace have been reviewed as candidate research sources, but their model runtimes/weights are not silently bundled into production.
+- InsightFace source code is MIT, while published pretrained model packs are non-commercial research only unless separately licensed. DeepFace is an MIT framework, but wrapped recognition/detector models carry their own licences. Silent-Face-Anti-Spoofing source is Apache 2.0; each converted ONNX artifact still requires provenance, checksum, preprocessing and target-device validation.
+- See [BIOMETRIC-MODEL-DECISION.md](BIOMETRIC-MODEL-DECISION.md) before adding model weights or changing descriptor spaces.
 
 ## Verification status
 
