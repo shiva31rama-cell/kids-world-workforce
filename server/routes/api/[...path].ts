@@ -240,9 +240,9 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="attendance"){
    const s=await settings(db),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
    const rows=await attendanceRows(db,user,day),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=? AND deleted_at IS NULL").bind(day).first();
-   const leaveRows=await db.prepare("SELECT employee_id FROM absence_requests WHERE status='approved' AND request_type='leave' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((leaveRows.results||[]).map((x:any)=>x.employee_id));
-   const isHoliday=Boolean(special||weekly.includes(weekdayName(day)));
-   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":isHoliday?"Holiday":"Not checked in"}))});
+   const requests=await db.prepare("SELECT employee_id,request_type FROM absence_requests WHERE status='approved' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="leave").map((x:any)=>x.employee_id)),excusedIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="absence").map((x:any)=>x.employee_id));
+   const isHoliday=Boolean(special||weekly.includes(weekdayName(day))),today=todayInZone(s?.timezone||"Asia/Kolkata");
+   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):isHoliday?"Holiday":leaveIds.has(r.employee_id)?"On leave":excusedIds.has(r.employee_id)?"Excused absence":day>today?"Future":day===today?"In progress":"Absent"}))});
   }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
    throw new ApiError(403,"Employees cannot submit their own attendance. Use the central face attendance scanner.");
