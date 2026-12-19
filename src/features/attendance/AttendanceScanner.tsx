@@ -215,7 +215,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
             <p className="mt-1 text-xs leading-5 text-slate-500">The Admin device location, reported accuracy and distance are checked by the server when matching and confirming attendance.</p>
           </div>
           {!open&&!capturedPreviewUrl
-            ? <button type="button" className={button+" w-full"} onClick={start}><Camera size={16}/> Open {method==="face"?"front camera":"QR scanner"}</button>
+            ? <button type="button" className={button+" w-full"} onClick={()=>start()}><Camera size={16}/> Open {method==="face"?"front camera":"QR scanner"}</button>
             : open&&method==="face"
               ? <button type="button" className={button+" w-full"} onClick={captureFaceFrame} disabled={busy}><Camera size={16}/> Capture still photo</button>
               : open
