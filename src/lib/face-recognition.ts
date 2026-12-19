@@ -11,7 +11,7 @@ type FaceDetection = {
 };
 
 type FaceEngine = {
-  detect: (input: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement) => Promise<FaceDetection>;
+  detect: (input: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, config?: Record<string, unknown>) => Promise<FaceDetection>;
   warmup: () => Promise<unknown>;
 };
 
@@ -237,7 +237,23 @@ export async function captureLiveFaceDescriptor(
 
     const frame = drawOptimizedFrame(video, canvas, context);
     const inferenceStartedAt = performance.now();
-    const result = await engine.detect(frame);
+    // While waiting for the blink, run only face/eye analysis. The descriptor and
+    // anti-spoof/liveness models run after the blink so every waiting frame is cheaper.
+    const blinkCheckConfig = {
+      face: {
+        description: { enabled: false },
+        antispoof: { enabled: false },
+        liveness: { enabled: false },
+      },
+    };
+    const fullCheckConfig = {
+      face: {
+        description: { enabled: true },
+        antispoof: { enabled: true },
+        liveness: { enabled: true },
+      },
+    };
+    const result = await engine.detect(frame, blinkPassed ? fullCheckConfig : blinkCheckConfig);
     const inferenceMs = Math.round(performance.now() - inferenceStartedAt);
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
 
@@ -307,7 +323,7 @@ export async function captureLiveFaceDescriptor(
       onProgress("Live camera signal looks consistent. Confirming one more frame…");
     } else if (blinkPassed) {
       passingLivenessFrames = 0;
-      onProgress("Blink detected. Keep looking at the camera while the additional checks complete.");
+      onProgress("Blink detected. Running the live-signal and face-descriptor checks…");
     } else {
       onProgress(`Face centred. Blink once, then reopen your eyes. Camera analysis: ${inferenceMs} ms per frame.`);
     }
