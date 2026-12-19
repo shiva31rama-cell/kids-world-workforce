@@ -1,29 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { Camera, CheckCircle2, MapPin, QrCode, ShieldCheck, XCircle } from "lucide-react";
+import { Camera, CheckCircle2, Clock3, MapPin, QrCode, ScanFace, ShieldCheck, UserRoundCheck, XCircle } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation } from "@/lib/location";
+import { extractFaceDescriptor } from "@/lib/face-recognition";
 import { Notice, button, card, field, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
-type ScanResult = {
-  employee:{employeeCode:string;fullName:string;designation:string};
-  event:string;
-  timestamp:string;
-  state?:string;
-  distanceMeters:number;
-};
+type ScanMethod = "face" | "qr";
+type EmployeeMatch = { id:string; employeeCode:string; fullName:string; designation:string };
+type Candidate = { employee:EmployeeMatch; similarity:number; margin:number; confirmationToken:string; expiresAt:string };
+type ScanResult = { event:ScanEvent; attendanceId:string; eventId:string; date:string; timestamp:string; state?:string; distanceMeters:number; employee:EmployeeMatch };
 
 export function AttendanceScanner({onDone}:{onDone:()=>void}) {
   const video=useRef<HTMLVideoElement>(null);
   const stream=useRef<MediaStream|null>(null);
   const frame=useRef<number|null>(null);
-  const busyFrame=useRef(false);
-  const handled=useRef(false);
+  const qrBusy=useRef(false);
+  const [method,setMethod]=useState<ScanMethod>("face");
   const [mode,setMode]=useState<ScanEvent>("check_in");
   const [open,setOpen]=useState(false);
   const [manual,setManual]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
+  const [candidate,setCandidate]=useState<Candidate|null>(null);
   const [result,setResult]=useState<ScanResult|null>(null);
 
   const stop=()=>{
@@ -39,88 +38,112 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
     stream.current?.getTracks().forEach(track=>track.stop());
   },[]);
 
-  const submit=async(qrValue:string)=>{
-    if(busy||handled.current)return;
-    handled.current=true;
-    setBusy(true);setError("");setResult(null);
-    try{
-      if(!qrValue.startsWith("KW1:"))throw new Error("This is not a Kids World employee QR code.");
-      const fix=await captureLocation();
-      const response=await api<ScanResult>("operator/scan",{
-        method:"POST",
-        body:jsonBody({...fix,qrValue,eventType:mode})
-      });
-      setResult(response);setManual("");stop();onDone();
-    }catch(e){
-      handled.current=false;
-      setError(e instanceof Error?e.message:"Attendance scan failed.");
-    }finally{setBusy(false);}
-  };
+  useEffect(()=>{
+    if(!open||method!=="qr")return;
+    const Detector=(window as any).BarcodeDetector;
+    if(!Detector){setError("This browser does not support camera QR scanning. Use a Chromium browser or switch to Face match.");return;}
+    let cancelled=false;
+    const detector=new Detector({formats:["qr_code"]});
+    const scan=async()=>{
+      if(cancelled||!video.current||!stream.current)return;
+      if(video.current.readyState>=2&&!qrBusy.current&&!busy){
+        qrBusy.current=true;
+        try{
+          const codes=await detector.detect(video.current);
+          const value=codes?.[0]?.rawValue;
+          if(value){await submitQr(value);return;}
+        }catch{/* Continue scanning until a QR code is visible. */}
+        finally{qrBusy.current=false;}
+      }
+      if(!cancelled)frame.current=requestAnimationFrame(scan);
+    };
+    frame.current=requestAnimationFrame(scan);
+    return()=>{cancelled=true;if(frame.current!==null)cancelAnimationFrame(frame.current);frame.current=null;};
+  },[open,method,busy]);
+
+  useEffect(()=>{
+    if(open&&video.current&&stream.current){
+      video.current.srcObject=stream.current;
+      void video.current.play().catch(()=>setError("The camera preview could not start."));
+    }
+  },[open,method]);
 
   const start=async()=>{
-    setError("");setResult(null);handled.current=false;
-    const Detector=(window as any).BarcodeDetector;
-    if(!navigator.mediaDevices?.getUserMedia){
-      setError("Camera access is not available in this browser. Use the manual QR-value fallback.");
-      return;
-    }
-    if(!Detector){
-      setError("This browser does not support native QR scanning. Use a supported Chromium browser or the manual QR-value fallback.");
-      return;
-    }
+    setError("");setCandidate(null);setResult(null);
     try{
+      if(!navigator.mediaDevices?.getUserMedia)throw new Error("Camera access is not available in this browser.");
       const media=await navigator.mediaDevices.getUserMedia({
-        video:{facingMode:{ideal:"environment"}},
+        video:{facingMode:{ideal:method==="face"?"user":"environment"},width:{ideal:1280},height:{ideal:720}},
         audio:false
       });
       stream.current=media;
       setOpen(true);
-      const detector=new Detector({formats:["qr_code"]});
-      const scan=async()=>{
-        if(!video.current||!stream.current||handled.current)return;
-        if(video.current.readyState>=2&&!busyFrame.current){
-          busyFrame.current=true;
-          try{
-            const codes=await detector.detect(video.current);
-            const value=codes?.[0]?.rawValue;
-            if(value){await submit(value);if(handled.current)return;}
-          }catch{/* Continue scanning while the camera is active. */}
-          finally{busyFrame.current=false;}
-        }
-        frame.current=requestAnimationFrame(scan);
-      };
-      window.setTimeout(()=>{
-        if(video.current&&stream.current){
-          video.current.srcObject=media;
-          void video.current.play().catch(()=>{});
-          frame.current=requestAnimationFrame(scan);
-        }
-      },150);
-    }catch(e){
-      setError(e instanceof Error?e.message:"Camera permission was denied.");
-    }
+    }catch(e){setError(e instanceof Error?e.message:"Camera permission was denied.");}
+  };
+
+  const matchFace=async()=>{
+    if(!video.current||busy)return;
+    setBusy(true);setError("");setCandidate(null);setResult(null);
+    try{
+      const descriptor=await extractFaceDescriptor(video.current);
+      const fix=await captureLocation();
+      const response=await api<any>("operator/face-match",{method:"POST",body:jsonBody({...fix,descriptor,eventType:mode})});
+      if(!response.matched)throw new Error(response.reason||"No confident employee match was found. Try again or use the QR fallback.");
+      setCandidate(response as Candidate);
+      stop();
+    }catch(e){setError(e instanceof Error?e.message:"Face matching could not be completed.");}
+    finally{setBusy(false);}
+  };
+
+  const confirmFace=async()=>{
+    if(!candidate||busy)return;
+    setBusy(true);setError("");
+    try{
+      const fix=await captureLocation();
+      const saved=await api<ScanResult>("operator/face-confirm",{method:"POST",body:jsonBody({...fix,confirmationToken:candidate.confirmationToken})});
+      setResult(saved);setCandidate(null);onDone();
+    }catch(e){setError(e instanceof Error?e.message:"Attendance could not be confirmed.");}
+    finally{setBusy(false);}
+  };
+
+  const submitQr=async(value:string)=>{
+    if(busy||qrBusy.current&&method!=="qr")return;
+    setBusy(true);setError("");setCandidate(null);setResult(null);
+    try{
+      if(!value.startsWith("KW1:"))throw new Error("This is not a Kids World employee QR code.");
+      const fix=await captureLocation();
+      const saved=await api<ScanResult>("operator/scan",{method:"POST",body:jsonBody({...fix,qrValue:value,eventType:mode})});
+      setResult(saved);setManual("");stop();onDone();
+    }catch(e){setError(e instanceof Error?e.message:"QR attendance could not be recorded.");}
+    finally{setBusy(false);}
+  };
+
+  const changeMethod=(next:ScanMethod)=>{
+    stop();setMethod(next);setCandidate(null);setResult(null);setError("");setManual("");
   };
 
   return <div className="space-y-5">
     <section className={card}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-bold uppercase tracking-widest text-blue-700">Central attendance desk</p>
-          <h2 className="mt-1 text-xl font-extrabold text-slate-900">Employee scanner</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500">
-            One authorized operator records attendance for employees. Employees retain their own login to view personal attendance history; they cannot mark their own attendance.
-          </p>
+          <p className="text-xs font-bold uppercase tracking-widest text-blue-700">Admin attendance desk</p>
+          <h2 className="mt-1 text-xl font-extrabold text-slate-900">Central attendance scanner</h2>
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500">The signed-in Admin records attendance for employees. Employees cannot mark their own attendance. There is one workspace and one configured workplace geofence.</p>
         </div>
-        <span className="grid h-11 w-11 place-items-center rounded-xl bg-blue-50 text-blue-700"><QrCode size={22}/></span>
+        <span className="grid h-11 w-11 place-items-center rounded-xl bg-blue-50 text-blue-700"><ScanFace size={22}/></span>
       </div>
 
       <div className="mt-5 flex flex-wrap gap-2">
-        <button className={mode==="check_in"?button:outline} type="button" onClick={()=>{setMode("check_in");setError("");setResult(null);}}>
+        <button className={mode==="check_in"?button:outline} type="button" onClick={()=>{setMode("check_in");setError("");setCandidate(null);setResult(null);}}>
           <CheckCircle2 size={16}/> Morning check-in
         </button>
-        <button className={mode==="check_out"?button:outline} type="button" onClick={()=>{setMode("check_out");setError("");setResult(null);}}>
-          <XCircle size={16}/> Evening check-out
+        <button className={mode==="check_out"?button:outline} type="button" onClick={()=>{setMode("check_out");setError("");setCandidate(null);setResult(null);}}>
+          <Clock3 size={16}/> Afternoon check-out
         </button>
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" className={method==="face"?button:outline} onClick={()=>changeMethod("face")}><ScanFace size={16}/> Face match</button>
+        <button type="button" className={method==="qr"?button:outline} onClick={()=>changeMethod("qr")}><QrCode size={16}/> QR fallback</button>
       </div>
 
       <div className="mt-5 grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
@@ -128,38 +151,50 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
           {open
             ? <video ref={video} autoPlay muted playsInline className="aspect-video w-full object-cover"/>
             : <div className="grid aspect-video place-items-center p-6 text-center text-slate-300">
-                <div><Camera size={42} className="mx-auto mb-3 text-slate-500"/><p className="font-semibold">QR camera is off</p><p className="mt-1 text-xs text-slate-500">Use the rear camera to scan one employee QR badge at a time.</p></div>
+                <div>{method==="face"?<ScanFace size={42} className="mx-auto mb-3 text-slate-500"/>:<Camera size={42} className="mx-auto mb-3 text-slate-500}/>}<p className="font-semibold">{method==="face"?"Face camera is off":"QR camera is off"}</p><p className="mt-1 text-xs text-slate-500">{method==="face"?"Use the front camera and keep only one employee in frame.":"Use the rear camera to scan one employee QR badge at a time."}</p></div>
               </div>}
         </div>
         <div className="flex flex-col justify-center gap-3">
           <div className="rounded-xl bg-slate-50 p-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin size={16}/> Workplace geofence</div>
-            <p className="mt-1 text-xs leading-5 text-slate-500">The operator device must be within the owner-configured shop boundary. Location is checked by the server when the scan is submitted.</p>
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin size={16}/> Single workplace geofence</div>
+            <p className="mt-1 text-xs leading-5 text-slate-500">The Admin device location, reported accuracy and distance are checked by the server when matching and confirming attendance.</p>
           </div>
           {!open
-            ? <button type="button" className={button+" w-full"} onClick={start}><Camera size={16}/> Open QR scanner</button>
-            : <button type="button" className={outline+" w-full"} onClick={stop}>Stop camera</button>}
-          <label className="text-xs font-semibold text-slate-600">Manual QR fallback
+            ? <button type="button" className={button+" w-full"} onClick={start}><Camera size={16}/> Open {method==="face"?"front camera":"QR scanner"}</button>
+            : <><button type="button" className={method==="face"?button:outline+" w-full"} onClick={method==="face"?matchFace:stop} disabled={busy}>{busy?"Processing…":method==="face"?"Identify employee":"Stop QR camera"}</button>{method==="qr"&&<p className="text-xs text-slate-500">The camera scans for an employee QR code automatically.</p>}</>}
+          {method==="qr"&&<label className="text-xs font-semibold text-slate-600">Manual QR fallback
             <input className={field+" mt-1"} value={manual} onChange={e=>setManual(e.target.value)} placeholder="KW1:..."/>
-          </label>
-          <button type="button" className={outline+" w-full"} disabled={busy||!manual.trim()} onClick={()=>submit(manual.trim())}>
-            {busy?"Verifying and saving…":"Submit QR value"}
-          </button>
-          <p className="text-xs leading-5 text-slate-400">QR identification is not face recognition and a static badge can be copied. The operator must visually confirm the person. Use the business-approved fallback if identity is uncertain.</p>
+          </label>}
+          {method==="qr"&&<button type="button" className={outline+" w-full"} disabled={busy||!manual.trim()} onClick={()=>submitQr(manual.trim())}>{busy?"Saving…":"Submit QR value"}</button>}
+          {method==="face"&&<p className="text-xs leading-5 text-slate-400">The live frame is processed in the browser. Only its temporary numerical descriptor is sent for immediate comparison; the live photo and descriptor are not saved as attendance evidence.</p>}
         </div>
       </div>
 
-      {error&&<div className="mt-4"><Notice tone="error" message={error}/></div>}
-      {result&&<div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+      {candidate&&<div className="mt-5 rounded-xl border border-blue-200 bg-blue-50 p-4">
+        <div className="flex items-center gap-2 font-bold text-blue-950"><UserRoundCheck size={18}/> Employee match found — Admin confirmation required</div>
+        <p className="mt-2 text-base font-bold text-slate-900">{candidate.employee.fullName}</p>
+        <p className="mt-1 text-sm text-slate-600">{candidate.employee.employeeCode} · {candidate.employee.designation}</p>
+        <p className="mt-2 text-xs text-slate-600">Descriptor similarity: {(candidate.similarity*100).toFixed(0)}% · Match is not proof of liveness or identity by itself.</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" className={button} onClick={confirmFace} disabled={busy}>{busy?"Saving attendance…":mode==="check_in"?"Confirm morning check-in":"Confirm afternoon check-out"}</button>
+          <button type="button" className={outline} onClick={()=>{setCandidate(null);setError("");}}>Reject and rescan</button>
+        </div>
+        <p className="mt-2 text-xs text-slate-500">This one-use match confirmation expires at {new Date(candidate.expiresAt).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",second:"2-digit"},"en-IN")}.</p>
+      </div>}
+
+      {result&&<div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
         <div className="flex items-center gap-2 font-bold text-emerald-900"><CheckCircle2 size={18}/> Attendance recorded</div>
         <p className="mt-2 text-sm font-semibold text-slate-800">{result.employee.fullName} · {result.employee.employeeCode}</p>
-        <p className="mt-1 text-xs text-slate-600">{mode==="check_in"?"Checked in":"Checked out"} at {new Date(result.timestamp).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit"})} · {result.distanceMeters} m from shop location.</p>
+        <p className="mt-1 text-xs text-slate-600">{result.event==="check_in"?"Morning check-in":"Afternoon check-out"} · {new Date(result.timestamp).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})}</p>
+        <p className="mt-1 text-xs text-slate-600">Attendance ID: {result.attendanceId} · Event ID: {result.eventId}</p>
+        <p className="mt-1 text-xs text-slate-600">{result.distanceMeters} m from configured workplace.</p>
       </div>}
+      {error&&<div className="mt-4"><Notice tone="error" message={error}/></div>}
     </section>
 
     <section className="flex gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
       <ShieldCheck className="mt-0.5 flex-none" size={19}/>
-      <p>The first centralized identification method is QR-based. Automated facial identification and liveness/presentation-attack detection are not enabled yet.</p>
+      <p>Face matching compares the current camera frame with employee reference templates. It can make mistakes and does not prove liveness. The Admin must visually verify the person and confirm each record. Keep QR fallback available during rollout.</p>
     </section>
   </div>;
 }
