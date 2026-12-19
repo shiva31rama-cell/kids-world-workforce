@@ -11,7 +11,9 @@ Employee management and face-based attendance for one workplace.
 - Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, profile photo and face-matching consent.
 - Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
 - Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
-- Front/rear camera switching, browser face descriptor extraction, blink/liveness checks, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
+- Front/rear camera switching, a pre-warmed and browser-cached face engine, consistent 720px descriptor preprocessing, blink/anti-spoof/liveness signals, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
+- Face capture and GPS collection run concurrently. A recent validated location is reused only for a quick Admin confirmation; otherwise a fresh GPS fix is required. The server enforces its own GPS age, accuracy and geofence limits.
+- After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
 - Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
 
@@ -22,7 +24,7 @@ Employee management and face-based attendance for one workplace.
 - Cloudflare D1 for workforce and attendance records
 - Cloudflare R2 for private profile photographs and supporting documents
 - HTTP-only sessions, PBKDF2-SHA-256 password hashing
-- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals
+- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals; only face models are warmed up and model weights are cached by the browser when supported
 - AES-GCM encryption for stored face descriptors
 - Server-side Haversine distance and GPS-accuracy validation
 - SheetJS for Excel exports
@@ -33,7 +35,7 @@ The Human library is MIT-licensed, but verify the licence of any model weights o
 
 The library author describes its anti-spoof/liveness models as quick checks with room for improvement, not a certified liveness guarantee. Face similarity and GPS are signals, not proof of identity or physical presence. A printed photo, screen replay, recorded video, twins/lookalikes, lighting variation and device differences must be tested. Do not promise that the app is spoof-proof or use the current browser-only signals as the sole basis for payroll or disciplinary decisions.
 
-The server decrypts stored reference descriptors only for comparison and does not send the stored descriptor to the browser. Live frames are processed in browser memory by the current helper; verify this behaviour with network inspection before onboarding real employees.
+The server decrypts stored reference descriptors only for comparison and does not send the stored descriptor to the browser. Live frames are resized and processed in browser memory; the helper sends the descriptor, not the raw video frame. Verify the actual network traffic before onboarding real employees. The current descriptor pipeline uses a 720px maximum inference side and is versioned as `human-3.3.6-faceres-720-v1`; existing employee templates created by the previous pipeline must be re-enrolled before attendance matching will work.
 
 ## Attendance rules
 
@@ -92,7 +94,8 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 ## Known work still required
 
 - Automated unit, integration and browser tests; current CI checks TypeScript, build and lint, not end-to-end attendance correctness.
-- Physical phone testing of live face matching, printed-photo and screen/video replay attempts, camera switching and GPS.
+- Re-enrol every existing employee face template after deploying the `human-3.3.6-faceres-720-v1` preprocessing version.
+- Physical phone testing of live face matching, first-load and cached-load timing, printed-photo and screen/video replay attempts, camera switching and GPS.
 - Independent biometric accuracy and presentation-attack evaluation.
 - Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
 - Attendance correction workflow and safe recovery if a scan fails or is recorded incorrectly.
