@@ -1,12 +1,12 @@
 import { defineHandler } from "nitro";
 import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
 
-async function hasOperatorAccess(db:any,user:any){
- if(user.role==="admin")return true;
- const access=await db.prepare("SELECT revoked_at FROM attendance_operator_access WHERE user_id=?").bind(user.id).first();
- return Boolean(access&&!access.revoked_at);
+async function hasOperatorAccess(_db:any,user:any){
+ // Central attendance is restricted to existing Admin accounts. There is no Manager role.
+ return user.role==="admin";
 }
 async function requireAttendanceOperator(db:any,user:any){
  if(!await hasOperatorAccess(db,user))throw new ApiError(403,"Attendance operator permission is required.");
@@ -142,7 +142,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
-   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.created_at,u.is_active account_active,CASE WHEN oa.user_id IS NOT NULL AND oa.revoked_at IS NULL THEN 1 ELSE 0 END can_operate,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN attendance_operator_access oa ON oa.user_id=u.id ORDER BY e.created_at DESC").all();
+   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id ORDER BY e.created_at DESC").all();
    return json({employees:r.results||[]});
   }
   if(method==="POST"&&path==="employees"){
@@ -159,6 +159,30 @@ export default defineHandler(async(event:any)=>{
    ]);
    return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,status:"active",userId:uid},initialPasswordMustBeChanged:true},201);
   }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
+   requireAdmin(user);
+   const employeeId=parts[1],body=await readJson<any>(req);
+   const employee=await db.prepare("SELECT id,status,profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
+   if(!employee||employee.status!=="active")throw new ApiError(404,"Active employee was not found.");
+   if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
+   if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
+   let encrypted:any;
+   try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);}
+   catch(error){throw new ApiError(400,error instanceof Error?error.message:"Face descriptor could not be secured.");}
+   const now=new Date().toISOString();
+   await db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now).run();
+   await audit(db,user,"Employee face template enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true});
+   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,updatedAt:now},201);
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="DELETE"){
+   requireAdmin(user);
+   const employeeId=parts[1],existing=await db.prepare("SELECT employee_id FROM employee_face_templates WHERE employee_id=?").bind(employeeId).first();
+   if(!existing)throw new ApiError(404,"This employee has no enrolled face template.");
+   await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId).run();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
+   await audit(db,user,"Employee face template removed","employee_face_template",employeeId,{reason:"Reference photo changed or biometric enrollment withdrawn"});
+   return json({ok:true,employeeId,enrolled:false});
+  }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
    const employeeId=parts[1],employee=await db.prepare("SELECT id,employee_code,status FROM employees WHERE id=?").bind(employeeId).first();
@@ -168,25 +192,10 @@ export default defineHandler(async(event:any)=>{
    await audit(db,user,"Employee QR credential generated","employee_qr",employeeId,{employeeCode:employee.employee_code});
    return json({ok:true,employeeId,employeeCode:employee.employee_code,token,qrValue:"KW1:"+token,issuedAt:now});
   }
-  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&method==="PUT"){
+  // Employee logins never receive centralized scanning permissions. Admin credentials are used for the single scanner.
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&(method==="PUT"||method==="DELETE")){
    requireAdmin(user);
-   const employeeId=parts[1],account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
-   if(!account)throw new ApiError(404,"An active employee login account is required before granting operator access.");
-   const currentOperator=await db.prepare("SELECT user_id FROM attendance_operator_access WHERE revoked_at IS NULL LIMIT 1").first();
-   if(currentOperator&&currentOperator.user_id!==account.id)throw new ApiError(409,"Only one non-admin attendance operator can be active at a time. Revoke the current operator first.");
-   const now=new Date().toISOString();
-   await db.prepare("INSERT INTO attendance_operator_access(user_id,granted_by,granted_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL").bind(account.id,user.id,now).run();
-   await audit(db,user,"Attendance operator access granted","employee",employeeId);
-   return json({ok:true,canOperateAttendance:true});
-  }
-  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&method==="DELETE"){
-   requireAdmin(user);
-   const employeeId=parts[1],account=await db.prepare("SELECT id FROM users WHERE employee_id=?").bind(employeeId).first();
-   if(!account)throw new ApiError(404,"Employee login account was not found.");
-   const now=new Date().toISOString();
-   await db.prepare("UPDATE attendance_operator_access SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,account.id).run();
-   await audit(db,user,"Attendance operator access revoked","employee",employeeId);
-   return json({ok:true,canOperateAttendance:false});
+   throw new ApiError(410,"Central attendance scanning is available only through an Admin account.");
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=?").bind(id).first();if(!e)throw new ApiError(404,"Employee was not found.");
@@ -206,8 +215,68 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
    throw new ApiError(403,"Employees cannot submit their own attendance. Ask the authorized attendance operator to scan your employee QR code.");
   }
+  if(method==="POST"&&path==="operator/face-match"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
+   if(!kind)throw new ApiError(400,"Select morning check-in or afternoon check-out.");
+   const descriptor=body.descriptor;
+   if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
+   await location(db,body); // Validate the Admin device against the single configured workplace geofence.
+   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.profile_image_key IS NOT NULL").all();
+   if(!templates.results?.length)throw new ApiError(409,"No active employee face templates are enrolled. Register a reference photo and consent first.");
+   const ranked:any[]=[];
+   for(const template of templates.results as any[]){
+    try{
+     const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     ranked.push({employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,similarity:faceDescriptorSimilarity(descriptor,stored)});
+    }catch(error){console.error("Face template could not be decrypted",template.employee_id,error);throw new ApiError(503,"A stored face template could not be read. Check the face encryption secret; no attendance was recorded.");}
+   }
+   ranked.sort((a,b)=>b.similarity-a.similarity);
+   const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
+   if(best.similarity<0.62||margin<0.06){
+    return json({matched:false,reason:best.similarity<0.62?"No confident employee match was found.":"The closest employee matches are too similar to distinguish safely.",topSimilarity:best.similarity,margin});
+   }
+   const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
+   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
+   return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
+  }
+  if(method==="POST"&&path==="operator/face-confirm"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),ticket=text(body.confirmationToken,100);
+   if(ticket.length<32||ticket.length>100)throw new ApiError(400,"Face confirmation token is invalid. Scan the employee again.");
+   const tokenHash=await sha256Hex(ticket),now=new Date(),timestamp=now.toISOString();
+   const challenge=await db.prepare("SELECT id,employee_id,actor_user_id,event_type,similarity,expires_at FROM face_scan_challenges WHERE token_hash=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? LIMIT 1").bind(tokenHash,user.id,timestamp).first();
+   if(!challenge)throw new ApiError(409,"This face match expired or was already used. Scan the employee again.");
+   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status FROM employees WHERE id=?").bind(challenge.employee_id).first();
+   if(!employee||employee.status!=="active")throw new ApiError(404,"The matched employee is no longer active.");
+   const loc=await location(db,body),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
+   const consumed=await db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>?").bind(timestamp,challenge.id,user.id,timestamp).run();
+   if(consumed.meta?.changes!==1)throw new ApiError(409,"This face match was already confirmed. Scan the employee again.");
+   if(challenge.event_type==="check_in"){
+    const state=statusForTime(now,loc.s.shift_start,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
+    try{
+     await db.batch([
+      db.prepare("INSERT INTO attendance_days(id,employee_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(recordId,employee.id,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp),
+      db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_in',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters})),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Admin confirmed face-matched check-in','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp)
+     ]);
+    }catch{throw new ApiError(409,"A check-in already exists for this employee today, or the attendance record could not be created.");}
+    return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+   }
+   const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
+   if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
+   if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
+   const updated=await db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id).run();
+   if(updated.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Refresh and scan again.");
+   await db.batch([
+    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,'check_out',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters})),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Admin confirmed face-matched check-out','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp)
+   ]);
+   return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+  }
   if(method==="POST"&&path==="operator/scan"){
-   await requireAttendanceOperator(db,user);
+   requireAdmin(user);
    const b=await readJson<any>(req),qrValue=text(b.qrValue,200),kind=b.eventType==="check_out"?"check_out":b.eventType==="check_in"?"check_in":"";
    if(!kind)throw new ApiError(400,"Select check-in or check-out.");
    const token=qrValue.startsWith("KW1:")?qrValue.slice(4):"";
