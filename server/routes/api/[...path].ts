@@ -246,6 +246,42 @@ export default defineHandler(async(event:any)=>{
     ]);
     await audit(db,user,"Employee moved to Trash","employee",id,{faceTemplateRemoved:true,qrRevoked:true,historyRetained:true});return json({ok:true,trashed:true});
    }
+  if(method==="GET"&&path==="attendance"){
+   const s=await settings(db),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
+   const rows=await attendanceRows(db,user,day),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=? AND deleted_at IS NULL").bind(day).first();
+   const leaveRows=await db.prepare("SELECT employee_id FROM absence_requests WHERE status='approved' AND request_type='leave' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((leaveRows.results||[]).map((x:any)=>x.employee_id));
+   const isHoliday=Boolean(special||weekly.includes(weekdayName(day)));
+   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":isHoliday?"Holiday":"Not checked in"}))});
+  }
+  if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
+   throw new ApiError(403,"Employees cannot submit their own attendance. Ask the authorized attendance operator to scan your employee QR code.");
+  }
+  if(method==="POST"&&path==="operator/face-match"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
+   if(!kind)throw new ApiError(400,"Select morning check-in or afternoon check-out.");
+   const descriptor=body.descriptor;
+   if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
+   await location(db,body); // Validate the Admin device against the single configured workplace geofence.
+   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.deleted_at IS NULL AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
+   if(!templates.results?.length)throw new ApiError(409,"No active employee face templates are enrolled. Register a reference photo and consent first.");
+   const ranked:any[]=[];
+   for(const template of templates.results as any[]){
+    try{
+     const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     ranked.push({employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,similarity:faceDescriptorSimilarity(descriptor,stored)});
+    }catch(error){console.error("Face template could not be decrypted",template.employee_id,error);throw new ApiError(503,"A stored face template could not be read. Check the face encryption secret; no attendance was recorded.");}
+   }
+   ranked.sort((a,b)=>b.similarity-a.similarity);
+   const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
+   if(best.similarity<0.62||margin<0.06){
+    return json({matched:false,reason:best.similarity<0.62?"No confident employee match was found.":"The closest employee matches are too similar to distinguish safely.",topSimilarity:best.similarity,margin});
+   }
+   const now=new Date(),expiresAt=new Date(now.getTime()+180000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
+   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
+   return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
+  }
    ranked.sort((a,b)=>b.similarity-a.similarity);
    const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
    if(best.similarity<0.62||margin<0.06){
