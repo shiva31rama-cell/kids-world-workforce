@@ -70,7 +70,6 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<Stage>("ready");
-  const [faceProgress, setFaceProgress] = useState(0);
   const [faceProgressMessage, setFaceProgressMessage] = useState("Position one face inside the guide.");
   const [locationStatus, setLocationStatus] = useState("");
   const [error, setError] = useState("");
@@ -147,7 +146,6 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setResult(null);
     setLocationStatus("");
     locationFix.current = null;
-    setFaceProgress(0);
     setFaceProgressMessage("Position one face inside the guide.");
     setStage("camera");
     try {
@@ -190,7 +188,6 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setResult(null);
     locationFix.current = null;
     setStage("liveness");
-    setFaceProgress(0);
     setLocationStatus("Checking workplace GPS while the face is being verified…");
 
     try {
@@ -199,9 +196,8 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       const rules = await loadSettings();
       const descriptorPromise = captureLiveFaceDescriptor(
         activeVideo,
-        (message, percent) => {
+        (message) => {
           setFaceProgressMessage(message);
-          setFaceProgress(percent);
         },
         20000,
         controller.signal,
@@ -313,7 +309,6 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setResult(null);
     setError("");
     setLocationStatus("");
-    setFaceProgress(0);
     setFaceProgressMessage("Position one face inside the guide.");
     setStage("ready");
   };
@@ -390,9 +385,9 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
           {open && stage === "liveness" && (
             <div className="rounded-2xl border border-cyan-200 bg-cyan-50 p-4">
-              <div className="flex items-center justify-between gap-3"><p className="text-sm font-bold text-cyan-950">Live verification</p><p className="text-sm font-extrabold text-cyan-900">{faceProgress}%</p></div>
-              <div className="mt-3 h-2 overflow-hidden rounded-full bg-cyan-100"><div className="h-full rounded-full bg-cyan-600 transition-all duration-300" style={{ width: faceProgress + "%" }}/></div>
+              <div className="flex items-center gap-2 text-sm font-bold text-cyan-950"><LoaderCircle size={15} className="animate-spin"/> Live verification in progress</div>
               <p className="mt-2 text-sm text-cyan-950">{faceProgressMessage}</p>
+              <p className="mt-2 text-[11px] leading-4 text-cyan-800">This is a live status message, not a match-confidence percentage. Keep one face centred and follow the instruction.</p>
             </div>
           )}
           {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2"><LoaderCircle size={15} className="animate-spin"/>{locationStatus}</span></div>}
