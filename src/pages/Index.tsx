@@ -28,8 +28,8 @@ export default function Index() {
   useEffect(()=>{if(!user||user.mustChangePassword)return;let active=true;setLoading(true);setPayload(null);setPageError("");
     const run=async()=>{try{
       let result:any=null;
-      if(page==="Overview"&&user.role==="admin")result=await api("dashboard");
-      else if(page==="Employees")result=await api("employees");
+      if(page==="Overview"&&user.role==="admin"){const [dashboard,team]=await Promise.all([api<any>("dashboard"),api<any>("employees")]);result={...dashboard,team:team.employees||[]};}
+      else if(page==="Employees"||page==="Team Directory")result=await api("employees");
       else if(page==="Attendance"||page==="My Attendance")result=await api("attendance?date="+encodeURIComponent(date));
       else if(page==="Requests"||page==="My Requests")result=await api("requests");
       else if(page==="Holidays")result=await api("holidays");
