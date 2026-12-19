@@ -66,7 +66,7 @@ export async function captureLocation(
   maxAccuracyMeters = 35,
   onProgress?: LocationProgress,
 ): Promise<LocationFix> {
-  const fix = await captureBestLocation(25000, maxAccuracyMeters, onProgress);
+  const fix = await captureBestLocation(45000, maxAccuracyMeters, onProgress);
   if (fix.accuracy > maxAccuracyMeters) {
     throw new Error(
       `GPS accuracy is currently about ±${Math.round(fix.accuracy)} m; this workplace allows ±${maxAccuracyMeters} m or better. Keep Location/GPS on, move outdoors with a clear view of the sky, wait for the accuracy to improve, and retry. Attendance was not marked.`,
