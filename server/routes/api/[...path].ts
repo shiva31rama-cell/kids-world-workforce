@@ -199,12 +199,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
-   const employeeId=parts[1],employee=await db.prepare("SELECT id,employee_code,status,deleted_at FROM employees WHERE id=?").bind(employeeId).first();
-   if(!employee||employee.status!=="active"||employee.deleted_at)throw new ApiError(404,"Active employee was not found.");
-   const token=randomId()+randomId(),tokenHash=await sha256Hex(token),now=new Date().toISOString();
-   await db.prepare("INSERT INTO employee_qr_credentials(employee_id,token_hash,issued_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(employee_id) DO UPDATE SET token_hash=excluded.token_hash,issued_at=excluded.issued_at,revoked_at=NULL").bind(employeeId,tokenHash,now).run();
-   await audit(db,user,"Employee QR credential generated","employee_qr",employeeId,{employeeCode:employee.employee_code});
-   return json({ok:true,employeeId,employeeCode:employee.employee_code,token,qrValue:"KW1:"+token,issuedAt:now});
+   throw new ApiError(410,"QR attendance has been retired. Use face attendance from the central scanner.");
   }
   // Employee logins never receive centralized scanning permissions. Admin credentials are used for the single scanner.
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&(method==="PUT"||method==="DELETE")){
@@ -254,7 +249,7 @@ export default defineHandler(async(event:any)=>{
    return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":isHoliday?"Holiday":"Not checked in"}))});
   }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
-   throw new ApiError(403,"Employees cannot submit their own attendance. Ask the authorized attendance operator to scan your employee QR code.");
+   throw new ApiError(403,"Employees cannot submit their own attendance. Use the central face attendance scanner.");
   }
   if(method==="POST"&&path==="operator/face-match"){
    requireAdmin(user);
@@ -263,13 +258,13 @@ export default defineHandler(async(event:any)=>{
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
    await location(db,body); // Validate the Admin device against the single configured workplace geofence.
-   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.deleted_at IS NULL AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
+   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation,e.profile_image_key FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.deleted_at IS NULL AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
    if(!templates.results?.length)throw new ApiError(409,"No active face templates are enrolled. A saved profile photo alone is not enough: open Employees, choose Enroll face for that employee, and confirm their informed consent.");
    const ranked:any[]=[];
    for(const template of templates.results as any[]){
     try{
      const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
-     ranked.push({employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,similarity:faceDescriptorSimilarity(descriptor,stored)});
+     ranked.push({employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,profileImageUrl:template.profile_image_key?"/api/files?key="+encodeURIComponent(template.profile_image_key):null,similarity:faceDescriptorSimilarity(descriptor,stored)});
     }catch(error){console.error("Face template could not be decrypted",template.employee_id,error);throw new ApiError(503,"A stored face template could not be read. Check the face encryption secret; no attendance was recorded.");}
    }
    ranked.sort((a,b)=>b.similarity-a.similarity);
@@ -277,10 +272,10 @@ export default defineHandler(async(event:any)=>{
    if(best.similarity<0.62||margin<0.06){
     return json({matched:false,reason:best.similarity<0.62?"No confident employee match was found.":"The closest employee matches are too similar to distinguish safely.",topSimilarity:best.similarity,margin});
    }
-   const now=new Date(),expiresAt=new Date(now.getTime()+180000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
+   const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
    await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
-   return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
+   return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation,profileImageUrl:best.profileImageUrl},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
   }
   if(method==="POST"&&path==="operator/face-confirm"){
    requireAdmin(user);
@@ -322,6 +317,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="POST"&&path==="operator/scan"){
    requireAdmin(user);
+   throw new ApiError(410,"QR attendance has been retired. Use face attendance from the central scanner.");
    const b=await readJson<any>(req),qrValue=text(b.qrValue,200),kind=b.eventType==="check_out"?"check_out":b.eventType==="check_in"?"check_in":"";
    if(!kind)throw new ApiError(400,"Select check-in or check-out.");
    const token=qrValue.startsWith("KW1:")?qrValue.slice(4):"";
