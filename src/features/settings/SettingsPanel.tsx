@@ -32,14 +32,18 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
   const update=<K extends keyof SettingsForm>(key:K,value:SettingsForm[K])=>setForm(current=>({...current,[key]:value}));
 
   const useCurrent=async()=>{
-    setError("");setLocationMessage("Waiting for GPS… keep Location/GPS enabled.");
+    setError("");setLocationMessage("Waiting for a precise GPS fix… keep Location/GPS enabled and stay outdoors.");
     setLocationAccuracy(null);setLocating(true);
+    const requiredAccuracy=Math.max(1,Number(form.maxAccuracyMeters)||35);
     try{
-      const fix=await captureBestLocation(22000,35,(accuracy)=>setLocationMessage(`Improving GPS accuracy… current best is ±${accuracy} m.`));
+      const fix=await captureBestLocation(45000,requiredAccuracy,(accuracy)=>setLocationMessage(`Improving GPS accuracy… best reading ±${accuracy} m; this workplace requires ±${requiredAccuracy} m or better.`));
+      if(fix.accuracy>requiredAccuracy){
+        throw new Error(`This device only achieved GPS accuracy of about ±${Math.round(fix.accuracy)} m; the configured limit is ±${requiredAccuracy} m. The workplace pin was not changed. Move outdoors and retry, or enter verified workplace coordinates manually.`);
+      }
       update("latitude",String(fix.latitude));
       update("longitude",String(fix.longitude));
       setLocationAccuracy(Math.round(fix.accuracy));
-      setLocationMessage(`Coordinates captured with estimated accuracy ±${Math.round(fix.accuracy)} m. Confirm the pin is at the actual workplace before saving.`);
+      setLocationMessage(`Coordinates captured with estimated accuracy ±${Math.round(fix.accuracy)} m. Verify the pin is exactly at the workplace before saving.`);
     }catch(err){
       setError(err instanceof Error?err.message:"Could not read this device's location.");
       setLocationMessage("");
