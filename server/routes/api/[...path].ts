@@ -244,6 +244,33 @@ export default defineHandler(async(event:any)=>{
    const isHoliday=Boolean(special||weekly.includes(weekdayName(day))),today=todayInZone(s?.timezone||"Asia/Kolkata");
    return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):isHoliday?"Holiday":leaveIds.has(r.employee_id)?"On leave":excusedIds.has(r.employee_id)?"Excused absence":day>today?"Future":day===today?"In progress":"Absent"}))});
   }
+  if(parts[0]==="attendance"&&parts.length===3&&parts[2]==="correct"&&method==="POST"){
+   requireAdmin(user);
+   const attendanceId=parts[1],body=await readJson<any>(req),reason=text(body.reason,500);
+   if(reason.length<12)throw new ApiError(400,"Enter a correction reason of at least 12 characters.");
+   const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=?").bind(attendanceId).first();
+   if(!existing)throw new ApiError(404,"Attendance record was not found.");
+   const hasIn=Object.prototype.hasOwnProperty.call(body,"checkInTime"),hasOut=Object.prototype.hasOwnProperty.call(body,"checkOutTime");
+   if(!hasIn&&!hasOut)throw new ApiError(400,"Change the check-in or check-out time.");
+   const toTimestamp=(value:unknown)=>{
+    if(typeof value!=="string"||value.length!==5||value[2]!==":"||![0,1,3,4].every(index=>value.charCodeAt(index)>=48&&value.charCodeAt(index)<=57)||Number(value.slice(0,2))>23||Number(value.slice(3,5))>59)throw new ApiError(400,"Enter a valid time in HH:MM format.");
+    return new Date(existing.work_date+"T"+value+":00+05:30").toISOString();
+   };
+   const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
+   const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
+   if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(checkInAt))throw new ApiError(400,"Check-out must be later than check-in.");
+   const s=await settings(db),now=new Date().toISOString(),state=statusForTime(new Date(checkInAt),s?.shift_start||"09:00",Number(s?.late_grace_minutes||0),s?.timezone||"Asia/Kolkata");
+   const before={checkInAt:existing.check_in_at,checkOutAt:existing.check_out_at,state:existing.state};
+   const after={checkInAt,checkOutAt,state};
+   const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
+   const results=await db.batch([
+    db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkInAt,state,checkOutAt,now,existing.id,existing.check_in_at,existing.check_out_at),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,existing.work_date,now,user.id,metadata,existing.id,now,checkInAt,checkOutAt),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,existing.id,now,checkInAt,checkOutAt)
+   ]);
+   if(results[0]?.meta?.changes!==1)throw new ApiError(409,"This attendance record changed during correction. Refresh and try again.");
+   return json({ok:true,attendanceId:existing.id,employeeCode:existing.employee_code,employeeName:existing.full_name,workDate:existing.work_date,before,after,correctedAt:now});
+  }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
    throw new ApiError(403,"Employees cannot submit their own attendance. Use the central face attendance scanner.");
   }
