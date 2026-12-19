@@ -283,15 +283,17 @@ export async function captureLiveFaceDescriptor(
     const blinkActive = gestures.includes("blink left eye") || gestures.includes("blink right eye");
     const facingCenter = gestures.includes("facing center");
     const lookingCenter = gestures.includes("looking center");
-    // The iris model can stop reporting "looking center" while the eyelids are
-    // closed. Permit that expected transition so the blink challenge can finish.
-    if (!facingCenter || (!lookingCenter && !blinkActive)) {
-      resetChallenge();
+    const isLookingAtCamera = facingCenter && lookingCenter;
+    const now = performance.now();
+
+    // Require a centred gaze before the challenge starts. Once the eyelids close,
+    // do not cancel the blink just because iris/centering gestures temporarily vanish.
+    if (!blinkPassed && blinkStartedAt === null && !isLookingAtCamera) {
       onProgress("Look directly at the camera and keep your face straight.");
       await sleep(60);
       continue;
     }
-    const now = performance.now();
+
     if (blinkActive) {
       if (blinkStartedAt === null) {
         blinkStartedAt = now;
@@ -306,9 +308,18 @@ export async function captureLiveFaceDescriptor(
       passingLivenessFrames = 0;
       onProgress(
         blinkPassed
-          ? "Blink transition detected. Checking the live camera signal…"
+          ? "Blink transition detected. Look straight at the camera again."
           : "Blink was not sampled clearly. Blink once, then open your eyes again.",
       );
+      if (!blinkPassed) resetChallenge();
+    }
+
+    // Once a blink is recorded, wait for the eyes to return to camera centre before
+    // running the more expensive descriptor and liveness models. Do not erase the blink.
+    if (blinkPassed && !isLookingAtCamera) {
+      onProgress("Blink detected. Look straight at the camera again.");
+      await sleep(60);
+      continue;
     }
 
     const antiSpoofScore = Number(face.real ?? 0);
