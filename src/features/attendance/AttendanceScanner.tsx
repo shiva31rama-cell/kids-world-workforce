@@ -181,7 +181,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
       const fix=await captureLocation(Number(rules.maxAccuracyMeters)||35,(accuracy)=>setLocationStatus(`Finding a precise GPS fix… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters)||35} m or better.`));
       setLocationStatus("");
       const response=await api<any>("operator/face-match",{method:"POST",body:jsonBody({...fix,descriptor,eventType:mode})});
-      if(!response.matched)throw new Error(response.reason||"No confident employee match was found. Try again or use the QR fallback.");
+      if(!response.matched){const score=typeof response.topSimilarity==="number"?` Closest reference score: ${(response.topSimilarity*100).toFixed(0)}%; separation from the next match: ${((response.margin||0)*100).toFixed(0)}%.`:"";throw new Error((response.reason||"No confident employee match was found.")+score+" Check the saved reference photo and face enrollment, improve lighting and framing, or use the QR fallback.");}
       setCandidate(response as Candidate);
       stop();
     }catch(e){setLocationStatus("");setError(e instanceof Error?e.message:"Face matching could not be completed.");}
