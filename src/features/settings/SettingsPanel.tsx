@@ -78,16 +78,16 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
     <div>
       <p className="text-xs font-bold uppercase tracking-widest text-blue-700">Workplace configuration</p>
       <h2 className="mt-1 text-xl font-extrabold text-slate-900">Attendance settings</h2>
-      <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500">Set the one workplace location used by the central Admin scanner, then define how close the Admin device must be and what GPS quality is acceptable.</p>
+      <p className="mt-1 text-sm text-slate-500">Workplace, GPS boundary, shift and weekly off days.</p>
     </div>
     {error&&<Notice tone="error" message={error}/>}
 
     <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-50 text-blue-700"><MapPin size={18}/></span>
-        <div><h3 className="font-bold text-slate-900">1. Workplace location</h3><p className="text-xs text-slate-500">Enter the actual workplace coordinates.</p></div>
+        <div><h3 className="font-bold text-slate-900">Workplace location</h3></div>
       </div>
-      <label className="mt-4 block text-sm font-semibold">Business / workplace name
+      <label className="mt-4 block text-sm font-semibold">Workplace name
         <input name="shopName" className={field+" mt-1"} value={form.shopName} onChange={e=>update("shopName",e.target.value)} required/>
       </label>
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -103,46 +103,44 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
         {locationAccuracy!==null&&<span className={locationAccuracy<=Number(form.maxAccuracyMeters)?"text-xs font-semibold text-emerald-700":"text-xs font-semibold text-amber-700"}>GPS estimate: ±{locationAccuracy} m</span>}
       </div>
       {locationMessage&&<p className="mt-2 text-xs leading-5 text-slate-600">{locationMessage}</p>}
-      <p className="mt-2 text-xs leading-5 text-slate-500">Stand at the workplace when capturing this point. The coordinates become the centre of the attendance geofence. GPS uncertainty (± metres) is different from distance to the workplace. Verify this pin on a map before saving; you can paste verified latitude and longitude when the phone cannot get a precise fix.</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500">Verify the saved coordinates on a map before attendance testing.</p>
     </section>
 
     <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <span className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-50 text-emerald-700"><ShieldCheck size={18}/></span>
-        <div><h3 className="font-bold text-slate-900">2. Attendance location rules</h3><p className="text-xs text-slate-500">These values control GPS acceptance.</p></div>
+        <div><h3 className="font-bold text-slate-900">GPS boundary</h3></div>
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <label className="text-sm font-semibold">Allowed workplace radius (metres)
+        <label className="text-sm font-semibold">Allowed radius (metres)
           <input name="radiusMeters" type="number" min="25" max="1000" className={field+" mt-1"} value={form.radiusMeters} onChange={e=>update("radiusMeters",Number(e.target.value))} required/>
-          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">How far from the saved workplace centre the Admin device may be. A larger radius is more permissive.</span>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Maximum distance from the workplace pin.</span>
         </label>
         <label className="text-sm font-semibold">Maximum GPS uncertainty (metres)
           <input name="maxAccuracyMeters" type="number" min="5" max="200" className={field+" mt-1"} value={form.maxAccuracyMeters} onChange={e=>update("maxAccuracyMeters",Number(e.target.value))} required/>
-          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">The phone must report this accuracy or better. Lower is stricter; higher accepts less precise GPS.</span>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Required GPS accuracy.</span>
         </label>
       </div>
-      <div className="mt-3 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-900">
-        <strong>Important:</strong> The maximum GPS uncertainty must be smaller than the workplace radius. Example: 200 m radius and 50 m uncertainty. Do not increase these values blindly; a larger radius weakens the location boundary.
-      </div>
+      <p className="mt-3 text-xs text-amber-700">The accuracy limit must be lower than the radius. Do not widen it just to bypass GPS failures.</p>
     </section>
 
     <section className="rounded-2xl border border-slate-200 p-4 sm:p-5">
       <div className="flex items-center gap-2">
         <span className="grid h-9 w-9 place-items-center rounded-xl bg-violet-50 text-violet-700"><Clock3 size={18}/></span>
-        <div><h3 className="font-bold text-slate-900">3. Shift and holidays</h3><p className="text-xs text-slate-500">Used for late status and monthly reports.</p></div>
+        <div><h3 className="font-bold text-slate-900">Shift and weekly off days</h3></div>
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <label className="text-sm font-semibold">Shift start time
           <input name="shiftStart" type="time" className={field+" mt-1"} value={form.shiftStart} onChange={e=>update("shiftStart",e.target.value)} required/>
-          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Check-ins after this time plus the grace period are marked late.</span>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Used to calculate late arrival.</span>
         </label>
         <label className="text-sm font-semibold">Late grace period (minutes)
           <input name="lateGraceMinutes" type="number" min="0" max="180" className={field+" mt-1"} value={form.lateGraceMinutes} onChange={e=>update("lateGraceMinutes",Number(e.target.value))} required/>
-          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Extra minutes allowed after shift start before a check-in is marked late.</span>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Minutes allowed after shift start.</span>
         </label>
       </div>
       <div className="mt-4">
-        <p className="flex items-center gap-2 text-sm font-semibold"><CalendarDays size={16}/> Weekly holidays</p>
+        <p className="flex items-center gap-2 text-sm font-semibold"><CalendarDays size={16}/> Weekly off days</p>
         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
           {days.map(day=><label key={day} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm">
             <input type="checkbox" checked={weekly.includes(day)} onChange={e=>setWeekly(old=>e.target.checked?[...old,day]:old.filter(x=>x!==day))}/>{day}
