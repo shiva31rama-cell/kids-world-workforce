@@ -39,7 +39,6 @@ async function location(db:any,b:any){
  const lat=Number(b.latitude),lng=Number(b.longitude),accuracy=Number(b.accuracy);
  if(!Number.isFinite(lat)||lat < -90||lat > 90||!Number.isFinite(lng)||lng < -180||lng > 180||!Number.isFinite(accuracy)||accuracy<0||accuracy>1000)throw new ApiError(400,"Valid GPS coordinates and accuracy are required.");
  const maxAccuracy=Number(s.max_accuracy_meters);
- if(accuracy>maxAccuracy)throw new ApiError(422,`GPS accuracy is ±${Math.round(accuracy)} m; this workplace requires ±${maxAccuracy} m or better. Move outdoors, wait for a better GPS fix, and retry.`);
  const distance=haversineMeters(lat,lng,Number(s.latitude),Number(s.longitude)),radius=Number(s.radius_meters);
  if(accuracy>maxAccuracy)throw new ApiError(422,`GPS fix reports about ±${Math.round(accuracy)} m accuracy; this workplace allows ±${maxAccuracy} m. The reported point is about ${Math.round(distance)} m from the saved workplace pin, with a configured radius of ${radius} m. Improve the GPS fix or verify the saved coordinates; attendance was not marked.`);
  if(distance-accuracy>radius)throw new ApiError(403,`The reported point is about ${Math.round(distance)} m from the saved workplace pin (GPS uncertainty ±${Math.round(accuracy)} m); the allowed radius is ${radius} m. Verify the pin and retry from the workplace.`);
