@@ -36,10 +36,10 @@ type ScanResult = {
 };
 
 const stages: { key: Stage; title: string; detail: string }[] = [
-  { key: "liveness", title: "Live face check", detail: "Face position, blink and anti-spoof signals" },
-  { key: "matching", title: "Employee match", detail: "Compare with encrypted reference templates" },
-  { key: "location", title: "Workplace check", detail: "Verify the scanner device geofence" },
-  { key: "saving", title: "Attendance record", detail: "Save the confirmed event to the database" },
+  { key: "liveness", title: "Live face check", detail: "Position, blink and anti-spoof signals" },
+  { key: "location", title: "Workplace check", detail: "Validate the scanner device location" },
+  { key: "matching", title: "Employee match", detail: "Compare against encrypted face references" },
+  { key: "saving", title: "Attendance record", detail: "Save the confirmed event" },
 ];
 
 export function AttendanceScanner({ onDone }: { onDone: () => void }) {
