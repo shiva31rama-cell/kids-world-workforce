@@ -8,9 +8,6 @@ async function hasOperatorAccess(_db:any,user:any){
  // Central attendance is restricted to existing Admin accounts. There is no Manager role.
  return user.role==="admin";
 }
-async function requireAttendanceOperator(db:any,user:any){
- if(!await hasOperatorAccess(db,user))throw new ApiError(403,"Attendance operator permission is required.");
-}
 async function makeEmployeeCode(db:any){
  const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,4) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB 'KW-[0-9]*'").first();
  return "KW-"+String(Number(row?.last_code||0)+1).padStart(4,"0");
@@ -80,7 +77,7 @@ export default defineHandler(async(event:any)=>{
  try{
   const env=getEnv(event),db=getDb(env);
   if(method==="GET"&&path==="health")return json({ok:true,service:"Kids World Workforce API",databaseConfigured:Boolean(env.DB),imageStorageConfigured:Boolean(env.MEDIA),checkedAt:new Date().toISOString()});
-  if(method==="GET"&&path==="setup/status"){const r=await db.prepare("SELECT COUNT(*) count FROM users WHERE role='admin'").first();return json({needsSetup:Number(r?.count||0)===0,bootstrapAvailable:Boolean(env.BOOTSTRAP_SECRET)});}
+  if(method==="GET"&&path==="setup/status"){const r=await db.prepare("SELECT COUNT(*) count FROM users WHERE role='admin'").first();return json({needsSetup:Number(r?.count||0)===0,bootstrapAvailable:Boolean(env.BOOTSTRAP_SECRET),faceEncryptionConfigured:Boolean(env.FACE_TEMPLATE_ENCRYPTION_KEY)});}
   if(method==="POST"&&path==="setup/bootstrap"){assertSameOrigin(req);
    const b=await readJson<any>(req);if(!env.BOOTSTRAP_SECRET)throw new ApiError(503,"Set BOOTSTRAP_SECRET before creating the first owner.");
    const supplied=text(b.bootstrapSecret,256);if(!supplied||await sha256Hex(supplied)!==await sha256Hex(env.BOOTSTRAP_SECRET))throw new ApiError(403,"The one-time setup secret is incorrect.");
@@ -166,6 +163,7 @@ export default defineHandler(async(event:any)=>{
    if(!employee||employee.status!=="active")throw new ApiError(404,"Active employee was not found.");
    if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
    if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
+   if(!env.FACE_TEMPLATE_ENCRYPTION_KEY)throw new ApiError(503,"Set FACE_TEMPLATE_ENCRYPTION_KEY in Cloudflare before enrolling face templates.");
    let encrypted:any;
    try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);}
    catch(error){throw new ApiError(400,error instanceof Error?error.message:"Face descriptor could not be secured.");}
@@ -222,7 +220,7 @@ export default defineHandler(async(event:any)=>{
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
    await location(db,body); // Validate the Admin device against the single configured workplace geofence.
-   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.profile_image_key IS NOT NULL").all();
+   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
    if(!templates.results?.length)throw new ApiError(409,"No active employee face templates are enrolled. Register a reference photo and consent first.");
    const ranked:any[]=[];
    for(const template of templates.results as any[]){
@@ -251,6 +249,10 @@ export default defineHandler(async(event:any)=>{
    const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status FROM employees WHERE id=?").bind(challenge.employee_id).first();
    if(!employee||employee.status!=="active")throw new ApiError(404,"The matched employee is no longer active.");
    const loc=await location(db,body),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
+   // Check the daily record before consuming the one-use ticket so a correctable attendance state does not waste the match.
+   const existingBefore=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
+   if(challenge.event_type==="check_in"&&existingBefore?.check_in_at)throw new ApiError(409,"This employee already has a check-in today.");
+   if(challenge.event_type==="check_out"&&(!existingBefore?.check_in_at||existingBefore?.check_out_at))throw new ApiError(409,!existingBefore?.check_in_at?"The employee has no check-in for today.":"This employee has already checked out today.");
    const consumed=await db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>?").bind(timestamp,challenge.id,user.id,timestamp).run();
    if(consumed.meta?.changes!==1)throw new ApiError(409,"This face match was already confirmed. Scan the employee again.");
    if(challenge.event_type==="check_in"){
@@ -326,7 +328,14 @@ export default defineHandler(async(event:any)=>{
    if(!valid)throw new ApiError(415,isDocument?"Use a valid PDF, JPEG, PNG or WebP document.":"Use a valid JPEG, PNG or WebP image.");
    const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":purpose==="attendance"?"attendance/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
    await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
-   if(purpose==="profile")await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,now,employeeId).run();
+   if(purpose==="profile"){
+    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
+    await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,now,employeeId).run();
+    if(previous?.profile_image_key&&previous.profile_image_key!==key){
+     await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId).run();
+     await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
+    }
+   }
    if(isDocument)await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now).run();
    await audit(db,user,isDocument?"Employee document uploaded":"Private image uploaded",isDocument?"employee_document":"file",key,{purpose,employeeId,bytes:file.size});
    return json({ok:true,key,purpose,sizeBytes:file.size},201);
