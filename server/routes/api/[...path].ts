@@ -355,7 +355,7 @@ export default defineHandler(async(event:any)=>{
    if(!file||typeof file.arrayBuffer!=="function"||file.size<1)throw new ApiError(400,"Select a valid file.");
    let employeeId=user.employee_id;
    if(purpose==="profile"||purpose==="employee-document"){requireAdmin(user);employeeId=target;}
-   else if(!["attendance","request-evidence"].includes(purpose)||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
+   else if(purpose!=="request-evidence"||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
    if(!employeeId||!await db.prepare("SELECT id FROM employees WHERE id=? AND status='active'").bind(employeeId).first())throw new ApiError(404,"Active employee was not found.");
    const isDocument=purpose==="employee-document",maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
    if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
@@ -364,9 +364,9 @@ export default defineHandler(async(event:any)=>{
    const png=file.type==="image/png"&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
    const webp=file.type==="image/webp"&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";
    const pdf=file.type==="application/pdf"&&String.fromCharCode(...bytes.slice(0,4))==="%PDF";
-   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="attendance"||purpose==="request-evidence")&&(jpeg||png||webp);
+   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="request-evidence")&&(jpeg||png||webp);
    if(!valid)throw new ApiError(415,isDocument?"Use a valid PDF, JPEG, PNG or WebP document.":"Use a valid JPEG, PNG or WebP image.");
-   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":purpose==="attendance"?"attendance/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
+   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
    await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
    if(purpose==="profile"){
     const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
