@@ -106,7 +106,16 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
                 else{await submitQr(value);return;}
               }
             }catch(error){
-              if(error instanceof Error&&error.message.includes("NotAllowed"))setError("Camera permission is unavailable. Allow camera access and retry.");
+              if(detector){
+                try{
+                  decoder=await loadJsQR();
+                  detector=null;
+                }catch(fallbackError){
+                  setError(fallbackError instanceof Error?fallbackError.message:"The native QR scanner failed and the fallback decoder could not load. Use manual QR entry.");
+                }
+              }else if(error instanceof Error&&error.message.includes("NotAllowed")){
+                setError("Camera permission is unavailable. Allow camera access and retry.");
+              }
             }finally{qrBusy.current=false;}
           }
           if(!cancelled)frame.current=requestAnimationFrame(scan);
