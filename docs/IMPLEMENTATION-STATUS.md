@@ -12,9 +12,9 @@ This file describes the current source in `feature/centralized-biometric-attenda
 | Authentication | HTTP-only sessions, PBKDF2-SHA-256 password hashing, forced initial password change |
 | Profile images/documents | Private R2 upload/read routes with type/signature and size validation |
 | Face enrolment | Browser generates a face descriptor; D1 stores AES-GCM encrypted descriptor and consent metadata |
-| Face attendance | Front/rear camera selection, browser live-frame processing, blink/anti-spoof/liveness signals, face descriptor match, 60-second one-use confirmation and Admin confirmation |
-| Location | Fresh browser GPS fix, server-side accuracy and Haversine geofence checks |
-| Attendance | One check-in and one check-out per employee per Asia/Kolkata date |
+| Face attendance | Front/rear camera selection, face-only model warmup, browser model caching, 720px live-frame preprocessing, blink plus two consecutive anti-spoof/liveness samples, face descriptor match, short-lived one-use confirmation and Admin visual confirmation |
+| Location | GPS collection runs in parallel with face analysis; a fix is reused only while fresh, otherwise recaptured. Server enforces a 60-second age limit, accuracy and Haversine geofence checks |
+| Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
 | Employee portal | Own profile, attendance, requests and monthly report |
 | Requests | Leave and absence-explanation submission and Admin review |
@@ -27,8 +27,9 @@ This file describes the current source in `feature/centralized-biometric-attenda
 ## Important limitations
 
 - Browser-side liveness signals are not a security boundary. A modified client or direct API caller with an authorized Admin session may bypass them.
-- The face model's matching thresholds have not been calibrated on a representative employee/device population.
-- The library's liveness/anti-spoof models are not certified presentation-attack detection.
+- The face model's matching thresholds have not been calibrated on a representative employee/device population. The 720px descriptor preprocessing is a new version; all previous face templates must be re-enrolled after deployment.
+- The library's liveness/anti-spoof models are not certified presentation-attack detection. Pre-warming and caching improve responsiveness only; they do not strengthen the security level of those models.
+- The database receipt proves that the API can read back the saved attendance event and its audit row. It does not prove that the camera feed was genuine or that GPS cannot be spoofed.
 - GPS can be spoofed on compromised devices and validates the scanner device location, not the employee's physical location.
 - No QR or employee self-punch fallback is offered.
 - No standalone manager role or dashboard exists.
