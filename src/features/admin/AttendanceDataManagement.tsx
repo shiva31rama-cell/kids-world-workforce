@@ -161,7 +161,6 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
         </table>
         {!history.length&&<p className="py-8 text-center text-sm text-slate-400">No attendance-data deletion records.</p>}
       </div>
-      </div>
     </section>
     <section className="flex gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm leading-6 text-emerald-900">
       <ShieldCheck className="mt-0.5 flex-none" size={19}/>
