@@ -282,16 +282,6 @@ export default defineHandler(async(event:any)=>{
    await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
    return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
   }
-   ranked.sort((a,b)=>b.similarity-a.similarity);
-   const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
-   if(best.similarity<0.62||margin<0.06){
-    return json({matched:false,reason:best.similarity<0.62?"No confident employee match was found.":"The closest employee matches are too similar to distinguish safely.",topSimilarity:best.similarity,margin});
-   }
-   const now=new Date(),expiresAt=new Date(now.getTime()+180000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
-   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
-   return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
-  }
   if(method==="POST"&&path==="operator/face-confirm"){
    requireAdmin(user);
    const body=await readJson<any>(req),ticket=text(body.confirmationToken,100);
