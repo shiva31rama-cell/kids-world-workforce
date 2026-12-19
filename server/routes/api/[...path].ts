@@ -133,7 +133,7 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="dashboard"){
    requireAdmin(user);const s=await settings(db),day=todayInZone(s?.timezone||"Asia/Kolkata"),rows=await attendanceRows(db,user,day);
    const leaves=await db.prepare("SELECT employee_id FROM absence_requests WHERE status='approved' AND request_type='leave' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((leaves.results||[]).map((x:any)=>x.employee_id));
-   const special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=?").bind(day).first(),weekly=parseWeekly(s?.weekly_holidays_json),holiday=Boolean(special||weekly.includes(weekdayName(day)));
+   const special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=? AND deleted_at IS NULL").bind(day).first(),weekly=parseWeekly(s?.weekly_holidays_json),holiday=Boolean(special||weekly.includes(weekdayName(day)));
    const activity=await db.prepare("SELECT id,actor_name,action,entity_type,created_at FROM audit_events ORDER BY created_at DESC LIMIT 8").all();
    const mapped=rows.map((r:any)=>({...r,status:holiday?"Holiday":leaveIds.has(r.employee_id)?"On leave":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):"Not checked in",profileImageUrl:r.profile_image_key?"/api/files?key="+encodeURIComponent(r.profile_image_key):null}));
    return json({date:day,shopName:s?.shop_name||"Kids World",configured:s?.latitude!==null&&s?.longitude!==null,metrics:{totalEmployees:rows.length,present:mapped.filter((r:any)=>["Present","Late","Checked out","Late · Checked out"].includes(r.status)).length,checkedOut:mapped.filter((r:any)=>r.check_out_at).length,onLeave:mapped.filter((r:any)=>r.status==="On leave").length,notCheckedIn:mapped.filter((r:any)=>r.status==="Not checked in").length,pendingRequests:Number((await db.prepare("SELECT COUNT(*) count FROM absence_requests WHERE status='pending'").first())?.count||0),holiday},attendance:mapped,activity:activity.results||[]});
@@ -385,13 +385,13 @@ export default defineHandler(async(event:any)=>{
    const rows=await db.prepare("SELECT id,original_name,mime_type,size_bytes,created_at,storage_key FROM employee_documents WHERE employee_id=? ORDER BY created_at DESC").bind(employeeId).all();
    return json({documents:(rows.results||[]).map((d:any)=>({...d,url:"/api/files?key="+encodeURIComponent(d.storage_key)}))});
   }
-  if(method==="GET"&&path==="holidays"){requireAdmin(user);const r=await db.prepare("SELECT id,holiday_date,name,created_at FROM holidays ORDER BY holiday_date DESC LIMIT 400").all();return json({holidays:r.results||[]});}
+  if(method==="GET"&&path==="holidays"){requireAdmin(user);const r=await db.prepare("SELECT id,holiday_date,name,created_at FROM holidays WHERE deleted_at IS NULL ORDER BY holiday_date DESC LIMIT 400").all();return json({holidays:r.results||[]});}
   if(method==="POST"&&path==="holidays"){
    requireAdmin(user);const b=await readJson<any>(req),date=text(b.date,10),name=text(b.name,120);if(!validDate(date)||name.length<2)throw new ApiError(400,"Enter a valid holiday date and name.");
    const id=randomId(),now=new Date().toISOString();await db.prepare("INSERT INTO holidays(id,holiday_date,name,created_by,created_at) VALUES(?,?,?,?,?)").bind(id,date,name,user.id,now).run();await audit(db,user,"Holiday added","holiday",id,{date,name});return json({ok:true,id},201);
   }
   if(parts[0]==="holidays"&&parts.length===2&&method==="DELETE"){
-   requireAdmin(user);const r=await db.prepare("DELETE FROM holidays WHERE id=?").bind(parts[1]).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found.");await audit(db,user,"Holiday removed","holiday",parts[1]);return json({ok:true});
+   requireAdmin(user);const now=new Date().toISOString(),r=await db.prepare("UPDATE holidays SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,parts[1]).run();if(r.meta?.changes!==1)throw new ApiError(404,"Active holiday was not found.");await audit(db,user,"Holiday moved to Trash","holiday",parts[1]);return json({ok:true,trashed:true});
   }
   if(method==="GET"&&path==="settings"){
    requireAdmin(user);const s=await settings(db);return json({shopName:s.shop_name,timezone:s.timezone,latitude:s.latitude,longitude:s.longitude,radiusMeters:s.radius_meters,maxAccuracyMeters:s.max_accuracy_meters,shiftStart:s.shift_start,lateGraceMinutes:s.late_grace_minutes,weeklyHolidays:parseWeekly(s.weekly_holidays_json),locationConfigured:s.latitude!==null&&s.longitude!==null});
@@ -404,7 +404,7 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="reports/monthly"){
    const month=text(url.searchParams.get("month"),7);if(!/^\d{4}-\d{2}$/.test(month))throw new ApiError(400,"Month must use YYYY-MM.");const y=Number(month.slice(0,4)),m=Number(month.slice(5,7));if(m<1||m>12)throw new ApiError(400,"Month is invalid.");
    const start=month+"-01",last=new Date(Date.UTC(y,m,0)).getUTCDate(),end=month+"-"+String(last).padStart(2,"0");
-   const s=await settings(db),today=todayInZone(s?.timezone||"Asia/Kolkata"),to=end>today?today:end,weekly=parseWeekly(s?.weekly_holidays_json),hol=await db.prepare("SELECT holiday_date,name FROM holidays WHERE holiday_date BETWEEN ? AND ?").bind(start,end).all(),holidaySet=new Set((hol.results||[]).map((x:any)=>x.holiday_date));
+   const s=await settings(db),today=todayInZone(s?.timezone||"Asia/Kolkata"),to=end>today?today:end,weekly=parseWeekly(s?.weekly_holidays_json),hol=await db.prepare("SELECT holiday_date,name FROM holidays WHERE deleted_at IS NULL AND holiday_date BETWEEN ? AND ?").bind(start,end).all(),holidaySet=new Set((hol.results||[]).map((x:any)=>x.holiday_date));
    const visibleDates=to>=start?dateList(start,to):[],elapsed=visibleDates.filter(d=>d<today),working=elapsed.filter(d=>!weekly.includes(weekdayName(d))&&!holidaySet.has(d));
    const es=user.role==="admin"?await db.prepare("SELECT id,employee_code,full_name,designation,joined_on FROM employees WHERE status='active' ORDER BY full_name").all():await db.prepare("SELECT id,employee_code,full_name,designation,joined_on FROM employees WHERE id=? AND status='active'").bind(user.employee_id).all();
    const ar=user.role==="admin"?await db.prepare("SELECT employee_id,work_date,state,check_in_at,check_out_at FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end).all():await db.prepare("SELECT employee_id,work_date,state,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date BETWEEN ? AND ?").bind(user.employee_id,start,end).all();
