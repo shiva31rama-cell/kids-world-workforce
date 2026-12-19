@@ -11,6 +11,7 @@ Employee management and face-based attendance for one workplace.
 - Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, profile photo and face-matching consent.
 - Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
 - Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
+- MiniFASNet-V2 ONNX runs one additional presentation-attack frame in non-blocking shadow mode after the existing Human check; its score is diagnostic only and does not gate attendance.
 - Front/rear camera switching, a pre-warmed and browser-cached face engine, 720px descriptor preprocessing, quality-gated 3–5-view face enrollment, blink/anti-spoof/liveness signals, per-stage scan diagnostics, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
 - Face capture and GPS collection run concurrently. A recent validated location is reused only for a quick Admin confirmation; otherwise a fresh GPS fix is required. The server enforces its own GPS age, accuracy and geofence limits.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
@@ -24,14 +25,14 @@ Employee management and face-based attendance for one workplace.
 - Cloudflare D1 for workforce and attendance records
 - Cloudflare R2 for private profile photographs and supporting documents
 - HTTP-only sessions, PBKDF2-SHA-256 password hashing
-- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals; reference images pass face-size, framing, brightness and blur heuristics; 3–5 sample descriptors are normalized and averaged into one stored template; only face models are warmed up and model weights are cached by the browser when supported
+- `@vladmandic/human` 3.3.6 in the browser for face detection, descriptors, gestures, blink, anti-spoof and liveness signals; one-frame MiniFASNet-V2 ONNX shadow scoring uses ONNX Runtime Web and never gates an attendance decision; reference images pass face-size, framing, brightness and blur heuristics; 3–5 sample descriptors are normalized and averaged into one stored template
 - AES-GCM encryption for stored face descriptors
 - Server-side Haversine distance and GPS-accuracy validation
 - SheetJS for Excel exports
 
 ## Face verification limitations
 
-The Human library is MIT-licensed, but verify the licence of any model weights or third-party assets included in a distribution before commercial use. The current implementation runs face capture and liveness signals in the browser. A browser is controlled by the device owner, so client-side liveness checks are not a security boundary and can be bypassed by a modified client or direct API call made with an authorized Admin session.
+The Human library is MIT-licensed, but verify the licence of any model weights or third-party assets included in a distribution before commercial use. The current implementation runs face capture and liveness signals in the browser. MiniFASNet-V2 is loaded lazily from pinned public CDN/model URLs, verifies its model checksum, and processes one face crop locally in shadow mode; only its diagnostic scores and timings are shown. A browser is controlled by the device owner, so client-side liveness checks are not a security boundary and can be bypassed by a modified client or direct API call made with an authorized Admin session.
 
 The library author describes its anti-spoof/liveness models as quick checks with room for improvement, not a certified liveness guarantee. Face similarity and GPS are signals, not proof of identity or physical presence. A printed photo, screen replay, recorded video, twins/lookalikes, lighting variation and device differences must be tested. Do not promise that the app is spoof-proof or use the current browser-only signals as the sole basis for payroll or disciplinary decisions.
 
