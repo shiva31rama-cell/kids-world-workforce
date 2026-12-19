@@ -147,13 +147,26 @@ export default defineHandler(async(event:any)=>{
    const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10);
    if(name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Enter a valid employee name, email and joining date.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
-   const code=requestedCode||await makeEmployeeCode(db);
-   const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
-   await db.batch([
-    db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'active',?,?)").bind(id,code,name,email,phone,designation,joined,now,now),
-    db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,1,1,?,?)").bind(uid,id,email,name,pass,now,now),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
+   const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
+    db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
+    db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
+    db.prepare("SELECT id FROM employees WHERE employee_code=? LIMIT 1").bind(code).first()
    ]);
+   if(existingEmployeeEmail||existingUserEmail)throw new ApiError(409,"This email address is already used by an employee or account. Open the existing employee record to edit it, or use a different email address.");
+   if(existingCode)throw new ApiError(409,"This employee ID is already in use. Refresh the employee list and try again.");
+   const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
+   try{
+    await db.batch([
+     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'active',?,?)").bind(id,code,name,email,phone,designation,joined,now,now),
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,1,1,?,?)").bind(uid,id,email,name,pass,now,now),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
+    ]);
+   }catch(error){
+    if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.(email|employee_code)/i.test(error.message)){
+     throw new ApiError(409,"An employee with this email address or employee ID already exists. Refresh the employee list and check the existing record.");
+    }
+    throw error;
+   }
    return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,status:"active",userId:uid},initialPasswordMustBeChanged:true},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
@@ -199,8 +212,25 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=?").bind(id).first();if(!e)throw new ApiError(404,"Employee was not found.");
    const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10);
-   if(name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Employee details are invalid.");const now=new Date().toISOString();
-   await db.batch([db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,updated_at=? WHERE id=?").bind(name,email,phone,job,joined,now,id),db.prepare("UPDATE users SET full_name=?,email=?,updated_at=? WHERE employee_id=?").bind(name,email,now,id),db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee updated','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job}),now)]);
+   if(name.length<2||!validEmail(email)||!validDate(joined))throw new ApiError(400,"Employee details are invalid.");
+   const [otherEmployee,otherUser]=await Promise.all([
+    db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) AND id<>? LIMIT 1").bind(email,id).first(),
+    db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) AND (employee_id IS NULL OR employee_id<>?) LIMIT 1").bind(email,id).first()
+   ]);
+   if(otherEmployee||otherUser)throw new ApiError(409,"This email address is already used by another employee or account. Use a different email address.");
+   const now=new Date().toISOString();
+   try{
+    await db.batch([
+     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,updated_at=? WHERE id=?").bind(name,email,phone,job,joined,now,id),
+     db.prepare("UPDATE users SET full_name=?,email=?,updated_at=? WHERE employee_id=?").bind(name,email,now,id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee updated','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job}),now)
+    ]);
+   }catch(error){
+    if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
+     throw new ApiError(409,"This email address is already used by another employee or account. Refresh the employee list and check the existing records.");
+    }
+    throw error;
+   }
    return json({ok:true});
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
