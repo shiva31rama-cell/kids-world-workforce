@@ -151,7 +151,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
           {open
             ? <video ref={video} autoPlay muted playsInline className="aspect-video w-full object-cover"/>
             : <div className="grid aspect-video place-items-center p-6 text-center text-slate-300">
-                <div>{method==="face"?<ScanFace size={42} className="mx-auto mb-3 text-slate-500"/>:<Camera size={42} className="mx-auto mb-3 text-slate-500}/>}<p className="font-semibold">{method==="face"?"Face camera is off":"QR camera is off"}</p><p className="mt-1 text-xs text-slate-500">{method==="face"?"Use the front camera and keep only one employee in frame.":"Use the rear camera to scan one employee QR badge at a time."}</p></div>
+                <div>{method==="face"?<ScanFace size={42} className="mx-auto mb-3 text-slate-500"/>:<Camera size={42} className="mx-auto mb-3 text-slate-500"/>}<p className="font-semibold">{method==="face"?"Face camera is off":"QR camera is off"}</p><p className="mt-1 text-xs text-slate-500">{method==="face"?"Use the front camera and keep only one employee in frame.":"Use the rear camera to scan one employee QR badge at a time."}</p></div>
               </div>}
         </div>
         <div className="flex flex-col justify-center gap-3">
@@ -179,7 +179,7 @@ export function AttendanceScanner({onDone}:{onDone:()=>void}) {
           <button type="button" className={button} onClick={confirmFace} disabled={busy}>{busy?"Saving attendance…":mode==="check_in"?"Confirm morning check-in":"Confirm afternoon check-out"}</button>
           <button type="button" className={outline} onClick={()=>{setCandidate(null);setError("");}}>Reject and rescan</button>
         </div>
-        <p className="mt-2 text-xs text-slate-500">This one-use match confirmation expires at {new Date(candidate.expiresAt).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",second:"2-digit"},"en-IN")}.</p>
+        <p className="mt-2 text-xs text-slate-500">This one-use match confirmation expires at {new Date(candidate.expiresAt).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",second:"2-digit"})}.</p>
       </div>}
 
       {result&&<div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
