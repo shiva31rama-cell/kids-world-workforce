@@ -41,8 +41,9 @@ async function location(db:any,b:any){
  const maxAccuracy=Number(s.max_accuracy_meters);
  if(accuracy>maxAccuracy)throw new ApiError(422,`GPS accuracy is ±${Math.round(accuracy)} m; this workplace requires ±${maxAccuracy} m or better. Move outdoors, wait for a better GPS fix, and retry.`);
  const distance=haversineMeters(lat,lng,Number(s.latitude),Number(s.longitude)),radius=Number(s.radius_meters);
- if(distance-accuracy>radius)throw new ApiError(403,"You are outside the configured shop geofence.");
- if(distance+accuracy>radius)throw new ApiError(422,"GPS uncertainty overlaps the geofence boundary. Improve accuracy and retry.");
+ if(accuracy>maxAccuracy)throw new ApiError(422,`GPS fix reports about ±${Math.round(accuracy)} m accuracy; this workplace allows ±${maxAccuracy} m. The reported point is about ${Math.round(distance)} m from the saved workplace pin, with a configured radius of ${radius} m. Improve the GPS fix or verify the saved coordinates; attendance was not marked.`);
+ if(distance-accuracy>radius)throw new ApiError(403,`The reported point is about ${Math.round(distance)} m from the saved workplace pin (GPS uncertainty ±${Math.round(accuracy)} m); the allowed radius is ${radius} m. Verify the pin and retry from the workplace.`);
+ if(distance+accuracy>radius)throw new ApiError(422,`The reported point is about ${Math.round(distance)} m from the saved workplace pin with ±${Math.round(accuracy)} m uncertainty. That uncertainty overlaps the ${radius} m geofence boundary. Get a more accurate fix or verify the workplace pin; attendance was not marked.`);
  return {s,lat,lng,accuracy,distance};
 }
 async function markAttendance(db:any,env:any,user:any,b:any,kind:"check_in"|"check_out"){
@@ -174,7 +175,7 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
    const employeeId=parts[1],body=await readJson<any>(req);
-   const employee=await db.prepare("SELECT id,status,profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
+   const employee=await db.prepare("SELECT id,status,profile_image_key,deleted_at FROM employees WHERE id=?").bind(employeeId).first();
    if(!employee||employee.status!=="active"||employee.deleted_at)throw new ApiError(404,"Active employee was not found.");
    if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
    if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
@@ -199,7 +200,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
-   const employeeId=parts[1],employee=await db.prepare("SELECT id,employee_code,status FROM employees WHERE id=?").bind(employeeId).first();
+   const employeeId=parts[1],employee=await db.prepare("SELECT id,employee_code,status,deleted_at FROM employees WHERE id=?").bind(employeeId).first();
    if(!employee||employee.status!=="active"||employee.deleted_at)throw new ApiError(404,"Active employee was not found.");
    const token=randomId()+randomId(),tokenHash=await sha256Hex(token),now=new Date().toISOString();
    await db.prepare("INSERT INTO employee_qr_credentials(employee_id,token_hash,issued_at,revoked_at) VALUES(?,?,?,NULL) ON CONFLICT(employee_id) DO UPDATE SET token_hash=excluded.token_hash,issued_at=excluded.issued_at,revoked_at=NULL").bind(employeeId,tokenHash,now).run();
@@ -251,7 +252,7 @@ export default defineHandler(async(event:any)=>{
    if(best.similarity<0.62||margin<0.06){
     return json({matched:false,reason:best.similarity<0.62?"No confident employee match was found.":"The closest employee matches are too similar to distinguish safely.",topSimilarity:best.similarity,margin});
    }
-   const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
+   const now=new Date(),expiresAt=new Date(now.getTime()+180000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
    await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
    return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
