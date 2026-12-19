@@ -58,7 +58,25 @@ DeepFace is an MIT-licensed Python framework that wraps multiple detection, reco
 
 Documentation: https://onnxruntime.ai/docs/tutorials/web/
 
-ONNX Runtime Web supports browser inference with WebAssembly and browser-specific GPU execution providers. Browser/device support is not uniform. Any candidate model must be benchmarked on the actual Android devices and browsers used by this workplace. The package and a model bundle are deliberately not added until we have a selected, legally cleared model and a reproducible preprocessing/output contract.
+ONNX Runtime Web supports browser inference with WebAssembly and browser-specific GPU execution providers. Browser/device support is not uniform. Any candidate model must be benchmarked on the actual Android devices and browsers used by this workplace. The first shadow adapter now uses ONNX Runtime Web 1.31.1 through its pinned browser script distribution and a pinned MiniFASNet-V2 ONNX artifact. It is deliberately isolated from the attendance decision path.
+
+### MiniFASNet-V2 shadow-only integration
+
+The app now has a non-blocking browser adapter in `src/lib/minifasnet-shadow.ts`.
+
+- Model: MiniFASNet-V2 ONNX, derived from the Silent-Face-Anti-Spoofing `2.7_80x80_MiniFASNetV2` checkpoint.
+- Artifact revision: `d29c87568ca9b5662da803b10f217c4db20b142b`.
+- Artifact size: 1,744,116 bytes.
+- SHA-256: `d7b3cd9ba8a7ceb13baa8c4720902e27ca3112eff52f926c08804af6b6eecc7b`; the browser verifies both size and checksum before model loading.
+- Runtime: ONNX Runtime Web 1.31.1, WASM execution provider, one thread. It is loaded lazily after the existing Human check passes.
+- Preprocessing: one captured frame; face-centred 2.7× context crop; resize to 80×80; BGR, NCHW, float32, values in [0, 1].
+- Output: three class scores in the order live, print attack, replay attack, as documented by the model card.
+- Data path: the frame crop is processed locally in browser memory. The browser downloads the public model artifact and runtime assets from their pinned hosts; it does not upload the camera frame or face crop.
+- Failure behavior: model/network/runtime errors are displayed as “unavailable” diagnostics. They do not block face matching, Admin review or attendance saving.
+
+This integration is intentionally **shadow-only**. It runs once on one captured frame, reports the class scores and timing, and does not apply a pass/fail threshold. These scores are not calibrated probabilities of identity, not certified presentation-attack detection and not proof that a person is physically present. A single-frame MiniFASNet result must not replace the existing blink flow or Admin visual confirmation. Do not use this feature on children or non-consenting people; validation should use consenting adults and a documented test protocol.
+
+The model card and its included LICENSE identify the converted artifact as Apache-2.0 and provide its provenance/checksum. Confirm upstream and distribution terms with the organization responsible for deployment before relying on it commercially.
 
 ## Why the production model has not been silently replaced
 
@@ -66,7 +84,7 @@ The current database stores descriptors from the Human model space. InsightFace/
 
 Likewise, an anti-spoof ONNX file cannot be safely plugged into the current flow without reproducing its expected face crop, resize, channel order, scaling and output interpretation. A wrong preprocessing pipeline can make a model appear to work while producing meaningless outputs.
 
-No InsightFace, DeepFace or Silent-Face model weights are bundled, downloaded at runtime or sent to a third party by this change.
+No InsightFace or DeepFace model weights are bundled or downloaded. MiniFASNet-V2 is the exception: its pinned public ONNX artifact and ONNX Runtime Web assets are fetched lazily by the browser for shadow diagnostics only; the camera frame itself remains on-device and is not uploaded by this adapter.
 
 ## Required gate before a model migration
 
