@@ -319,24 +319,38 @@ export default function Index() {
         {page==="Trash"&&admin&&payload&&<section className="space-y-5">
           <div className={card}>
             <h2 className="font-bold text-slate-900">Trash and restore</h2>
-            <p className="mt-1 text-sm text-slate-500">Restore an employee without losing their attendance history. Re-enrol face matching after restore.</p>
+            <p className="mt-1 text-sm leading-6 text-slate-600">Restore keeps the employee's last Active/Inactive status. Permanent deletion removes the employee's attendance history, requests, photos, documents and biometric data. A minimal admin deletion audit remains.</p>
+            <p className="mt-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-900">Permanent deletion cannot be undone. Before removing an employee, check any employment, payroll or statutory record-retention obligations that apply to this business.</p>
           </div>
           <div className={card}>
-            <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deleted employees</h3><p className="mt-1 text-xs text-slate-500">Restore an employee account and preserve their historical attendance.</p></div><span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-bold">{(payload.employees||[]).length}</span></div>
+            <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deleted employees</h3><p className="mt-1 text-xs text-slate-500">Restore records or permanently erase the employee and linked operational data.</p></div><span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-bold">{(payload.employees||[]).length}</span></div>
             <div className="mt-4 divide-y divide-slate-100">
-              {(payload.employees||[]).map((e:Row)=><div key={e.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
-                <div className="min-w-0"><p className="break-words font-semibold text-slate-800">{e.full_name} · {e.employee_code}</p><p className="mt-1 text-xs text-slate-500">{e.email} · {e.designation||"Employee"}</p><p className="mt-1 text-xs text-slate-400">Moved to Trash: {labelDate(String(e.deleted_at||"").slice(0,10))}</p></div>
-                <button className={outline} onClick={()=>restoreEmployee(e.id)}>Restore employee</button>
+              {(payload.employees||[]).map((e:Row)=><div key={e.id} className="flex flex-wrap items-start justify-between gap-3 py-4">
+                <div className="min-w-0 flex-1">
+                  <p className="break-words font-semibold text-slate-800">{e.full_name} · {e.employee_code}</p>
+                  <p className="mt-1 break-words text-xs text-slate-500">{e.email} · {e.designation||"Employee"}</p>
+                  <p className="mt-1 text-xs text-slate-500">Status before / in Trash: <strong className="capitalize">{e.status||"inactive"}</strong> · Moved: {labelDate(String(e.deleted_at||"").slice(0,10))}</p>
+                  <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-600">
+                    <span className="rounded-lg bg-slate-100 px-2 py-1">{e.attendance_days_count||0} attendance days</span>
+                    <span className="rounded-lg bg-slate-100 px-2 py-1">{e.attendance_events_count||0} events</span>
+                    <span className="rounded-lg bg-slate-100 px-2 py-1">{e.document_count||0} documents</span>
+                    <span className="rounded-lg bg-slate-100 px-2 py-1">{e.request_count||0} requests</span>
+                  </div>
+                </div>
+                <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+                  <button type="button" className={outline} onClick={()=>restoreEmployee(e.id)}>Restore</button>
+                  <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50" onClick={()=>void permanentlyDeleteEmployee(e)}><Trash2 size={14}/> Delete permanently</button>
+                </div>
               </div>)}
               {!(payload.employees||[]).length&&<p className="py-6 text-sm text-slate-400">No deleted employees.</p>}
             </div>
           </div>
           <div className={card}>
-            <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deleted holidays</h3><p className="mt-1 text-xs text-slate-500">Restore a special holiday to include it in attendance and reports again.</p></div><span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-bold">{(payload.holidays||[]).length}</span></div>
+            <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deleted holidays</h3><p className="mt-1 text-xs text-slate-500">Restore the holiday or permanently remove its record.</p></div><span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-bold">{(payload.holidays||[]).length}</span></div>
             <div className="mt-4 divide-y divide-slate-100">
               {(payload.holidays||[]).map((h:Row)=><div key={h.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div><p className="font-semibold text-slate-800">{h.name}</p><p className="mt-1 text-xs text-slate-500">{labelDate(h.holiday_date)}</p></div>
-                <button className={outline} onClick={()=>restoreHoliday(h.id)}>Restore holiday</button>
+                <div className="flex flex-wrap gap-2"><button type="button" className={outline} onClick={()=>restoreHoliday(h.id)}>Restore</button><button type="button" className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50" onClick={()=>void permanentlyDeleteHoliday(h)}><Trash2 size={14} className="mr-1 inline"/>Delete permanently</button></div>
               </div>)}
               {!(payload.holidays||[]).length&&<p className="py-6 text-sm text-slate-400">No deleted holidays.</p>}
             </div>
@@ -438,6 +452,13 @@ export default function Index() {
         <label className="text-sm font-semibold">Designation <span className="text-rose-600">*</span><input className={field+" mt-1"} value={employeeForm.designation} onChange={e=>setEmployeeForm({...employeeForm,designation:e.target.value})} required/></label>
         <label className="text-sm font-semibold">Joining date <span className="text-rose-600">*</span><input className={field+" mt-1"} type="date" value={employeeForm.joinedOn} onChange={e=>setEmployeeForm({...employeeForm,joinedOn:e.target.value})} required/></label>
         <label className="text-sm font-semibold">Fixed daily wage (₹) <span className="text-rose-600">*</span><input className={field+" mt-1"} type="number" min="0" max="10000000" step="0.01" inputMode="decimal" value={employeeForm.dailyWage} onChange={e=>setEmployeeForm({...employeeForm,dailyWage:e.target.value})} required/></label>
+        {editing&&<label className="text-sm font-semibold">Employment status
+          <select className={field+" mt-1"} value={employeeForm.status} onChange={e=>setEmployeeForm({...employeeForm,status:e.target.value})}>
+            <option value="active">Active — can sign in and appear in attendance</option>
+            <option value="inactive">Inactive — sign-in and attendance disabled</option>
+          </select>
+          <span className="mt-1 block text-xs font-normal text-slate-400">Save changes to apply the status and revoke existing sessions when it changes.</span>
+        </label>}
         {!editing&&<label className="text-sm font-semibold sm:col-span-2">Initial password <span className="text-rose-600">*</span><input className={field+" mt-1"} type="password" minLength={12} value={employeeForm.initialPassword} onChange={e=>setEmployeeForm({...employeeForm,initialPassword:e.target.value})} required/><span className="mt-1 block text-xs font-normal text-slate-400">12+ characters · changed at first login.</span></label>}
         <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
           <label className="block text-sm font-semibold">Employee profile photo <span className="text-rose-600">{editing?"(optional while editing)":"*"}</span> · JPEG, PNG or WebP · maximum 500 KB
@@ -475,7 +496,7 @@ export default function Index() {
         {editing&&<div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 sm:col-span-2">
           {editing.status==="active"&&<button type="button" className={outline} onClick={()=>void enrollFace(editing)} disabled={!editing.profile_image_key}>{editing.face_enrolled?"Re-enrol face":"Enrol face"}</button>}
           {editing.face_enrolled&&<button type="button" className={outline+" text-amber-700"} onClick={async()=>{if(!window.confirm("Remove this employee's stored face template?"))return;try{await api("employees/"+editing.id+"/face-template",{method:"DELETE"});showNotice("Face template removed.");setEmployeeModal(false);refresh();}catch(err){setFormError(err instanceof Error?err.message:"Face template could not be removed.");}}}>Remove face data</button>}
-          {editing.status==="active"&&<button type="button" className={outline+" text-rose-700"} onClick={()=>void deactivate(editing.id)}>Move to Trash</button>}
+          <button type="button" className={outline+" text-rose-700"} onClick={()=>void deactivate(editing.id)}>Move to Trash</button>
         </div>}
         <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end"><button type="button" className={outline+" w-full sm:w-auto"} onClick={()=>setEmployeeModal(false)}>Cancel</button><button className={button+" w-full sm:w-auto"} disabled={saving}>{saving?"Saving…":editing?"Save changes":"Create employee"}</button></div>
       </form>
