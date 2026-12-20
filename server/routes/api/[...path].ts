@@ -214,13 +214,14 @@ export default defineHandler(async(event:any)=>{
    ]);
    if(otherEmployee||otherUser)throw new ApiError(409,"This email address is already used by another employee or account. Use a different email address.");
    const now=new Date().toISOString(),isActive=status==="active"?1:0,statusChanged=status!==e.status;
+   let results:any[];
    try{
-    await db.batch([
+    results=await db.batch([
      db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(name,email,phone,job,joined,Math.round(dailyWage*100),status,now,id),
-     db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=?").bind(name,email,isActive,now,id),
-     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?<>?").bind(id,status,e.status),
-     db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive'").bind(now,id,status),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee updated','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged}),now)
+     db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(name,email,isActive,now,id,id,now),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND (?='inactive' OR ?<>?) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(id,status,status,e.status,id,now),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee updated','employee',?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged}),now,id,now)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
@@ -228,7 +229,8 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true,status,accountActive:Boolean(isActive),sessionsRevoked:statusChanged});
+   if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being updated. Refresh the employee list and try again.");
+   return json({ok:true,status,accountActive:Boolean(isActive),sessionsRevoked:statusChanged||status==="inactive"});
   }
    if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
     requireAdmin(user);
