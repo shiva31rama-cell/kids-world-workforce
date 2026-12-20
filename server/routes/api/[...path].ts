@@ -4,7 +4,7 @@ import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FA
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
- const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`requests/${employeeId}/`];
+ const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
  const keys=new Set<string>();
  for(const prefix of prefixes){
   let cursor:string|undefined;
