@@ -494,7 +494,7 @@ export default function Index() {
           <input className={field+" mt-1"} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={e=>setDocumentFile(e.target.files?.[0]||null)}/>
         </label>
         {editing&&<div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 sm:col-span-2">
-          {editing.status==="active"&&<button type="button" className={outline} onClick={()=>void enrollFace(editing)} disabled={!editing.profile_image_key}>{editing.face_enrolled?"Re-enrol face":"Enrol face"}</button>}
+          {employeeForm.status==="active"&&<button type="button" className={outline} onClick={()=>void enrollFace(editing)} disabled={!editing.profile_image_key}>{editing.face_enrolled?"Re-enrol face":"Enrol face"}</button>}
           {editing.face_enrolled&&<button type="button" className={outline+" text-amber-700"} onClick={async()=>{if(!window.confirm("Remove this employee's stored face template?"))return;try{await api("employees/"+editing.id+"/face-template",{method:"DELETE"});showNotice("Face template removed.");setEmployeeModal(false);refresh();}catch(err){setFormError(err instanceof Error?err.message:"Face template could not be removed.");}}}>Remove face data</button>}
           <button type="button" className={outline+" text-rose-700"} onClick={()=>void deactivate(editing.id)}>Move to Trash</button>
         </div>}
