@@ -458,7 +458,16 @@ export default function Index() {
         <label className="text-sm font-semibold">Joining date <span className="text-rose-600">*</span><input className={field+" mt-1"} type="date" value={employeeForm.joinedOn} onChange={e=>setEmployeeForm({...employeeForm,joinedOn:e.target.value})} required/></label>
         <label className="text-sm font-semibold">Fixed daily wage (₹) <span className="text-rose-600">*</span><input className={field+" mt-1"} type="number" min="0" max="10000000" step="0.01" inputMode="decimal" value={employeeForm.dailyWage} onChange={e=>setEmployeeForm({...employeeForm,dailyWage:e.target.value})} required/></label>
         {editing&&<label className="text-sm font-semibold">Employment status
-          <select className={field+" mt-1"} value={employeeForm.status} onChange={e=>setEmployeeForm({...employeeForm,status:e.target.value})}>
+          <select className={field+" mt-1"} value={employeeForm.status} onChange={e=>{
+            const status=e.target.value;
+            setEmployeeForm({...employeeForm,status});
+            if(status==="inactive"){
+              setFaceSampleFiles([]);
+              setFaceConsentConfirmed(false);
+              const samples=document.getElementById("employee-face-samples") as HTMLInputElement|null;
+              if(samples)samples.value="";
+            }
+          }}>
             <option value="active">Active — can sign in and appear in attendance</option>
             <option value="inactive">Inactive — sign-in and attendance disabled</option>
           </select>
