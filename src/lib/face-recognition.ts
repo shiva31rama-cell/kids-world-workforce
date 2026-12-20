@@ -387,6 +387,13 @@ export async function captureLiveFaceDescriptor(
   let maxInferenceMs = 0;
   let framesAnalysed = 0;
   let lastQuality: FaceImageQuality | null = null;
+  let noFaceFrames = 0;
+  let multipleFaceFrames = 0;
+  let qualityRejectedFrames = 0;
+  let lowConfidenceFrames = 0;
+  let blinkFrames = 0;
+  let livenessRejectedFrames = 0;
+  let lastBlocker = "No camera frame has been analysed yet.";
   const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
   const blinkCheckConfig = {
     face: {
@@ -427,12 +434,16 @@ export async function captureLiveFaceDescriptor(
 
     const faces = result.face || [];
     if (faces.length === 0) {
+      noFaceFrames += 1;
+      lastBlocker = "No face detected in the latest camera frames.";
       resetChallenge();
       onProgress("No face detected. Centre your face in the guide.");
       await sleep(60);
       continue;
     }
     if (faces.length !== 1) {
+      multipleFaceFrames += 1;
+      lastBlocker = "More than one face is visible. Keep only the employee inside the camera frame.";
       resetChallenge();
       onProgress("Only one person should be visible in the camera.");
       await sleep(60);
@@ -443,6 +454,8 @@ export async function captureLiveFaceDescriptor(
     const quality = assessFaceImageQuality(frame, face);
     lastQuality = quality;
     if (quality.issue) {
+      qualityRejectedFrames += 1;
+      lastBlocker = quality.issue;
       resetChallenge();
       firstQualifiedFaceAt = null;
       blinkCompletedAt = null;
@@ -451,10 +464,15 @@ export async function captureLiveFaceDescriptor(
       continue;
     }
     if (firstQualifiedFaceAt === null) firstQualifiedFaceAt = performance.now();
-    const faceConfidence = face.faceScore ?? face.boxScore ?? face.score ?? 0;
+    // Human reports faceScore (mesh confidence) separately from boxScore
+    // (detector confidence). A zero mesh score means "not available/invalid";
+    // do not let nullish coalescing suppress a valid detector score.
+    const faceConfidence = face.faceScore || face.boxScore || face.score || 0;
     if (faceConfidence < 0.6) {
+      lowConfidenceFrames += 1;
       resetChallenge();
-      onProgress("Move a little closer and improve the lighting.");
+      lastBlocker = `Face confidence is low (mesh ${Number(face.faceScore || 0).toFixed(2)}, detector ${Number(face.boxScore || 0).toFixed(2)}).`;
+      onProgress("Face found, but the detection confidence is low. Move a little closer and improve the lighting.");
       await sleep(60);
       continue;
     }
@@ -469,12 +487,15 @@ export async function captureLiveFaceDescriptor(
     // Require a centred gaze before the challenge starts. Once the eyelids close,
     // do not cancel the blink just because iris/centering gestures temporarily vanish.
     if (!blinkPassed && blinkStartedAt === null && !isLookingAtCamera) {
+      lastBlocker = "Face is detected, but the face direction and eye gaze are not both centred.";
       onProgress("Look directly at the camera and keep your face straight.");
       await sleep(60);
       continue;
     }
 
     if (blinkActive) {
+      blinkFrames += 1;
+      lastBlocker = "Waiting to detect the end of the blink. Open your eyes and look at the camera.";
       if (blinkStartedAt === null) {
         blinkStartedAt = now;
         blinkPassed = false;
@@ -498,6 +519,7 @@ export async function captureLiveFaceDescriptor(
     // Once a blink is recorded, wait for the eyes to return to camera centre before
     // running the more expensive descriptor and liveness models. Do not erase the blink.
     if (blinkPassed && !isLookingAtCamera) {
+      lastBlocker = "Blink was detected; waiting for the face and gaze to return to centre.";
       onProgress("Blink detected. Look straight at the camera again.");
       await sleep(60);
       continue;
@@ -535,6 +557,8 @@ export async function captureLiveFaceDescriptor(
       }
       onProgress("Live camera signal looks consistent. Confirming one more frame…");
     } else if (blinkPassed) {
+      livenessRejectedFrames += 1;
+      lastBlocker = `Blink was detected, but liveness scores did not pass (real ${antiSpoofScore.toFixed(2)}, live ${livenessScore.toFixed(2)}; both need 0.60).`;
       passingLivenessFrames = 0;
       onProgress("Blink detected. Running the live-signal and face-descriptor checks…");
     } else {
@@ -544,5 +568,14 @@ export async function captureLiveFaceDescriptor(
     await sleep(60);
   }
 
-  throw new Error("Live face verification timed out. Keep one face centred, look at the camera and blink slowly, then try again.");
+  const averageInferenceMs = framesAnalysed ? Math.round(totalInferenceMs / framesAnalysed) : 0;
+  const qualitySummary = lastQuality
+    ? ` Face crop ${lastQuality.faceWidthPx}×${lastQuality.faceHeightPx}px, brightness ${lastQuality.brightnessMean}, sharpness ${lastQuality.sharpnessVariance}.`
+    : "";
+  throw new Error(
+    `Live face verification timed out after ${Math.round(performance.now() - startedAt)} ms. Last blocker: ${lastBlocker} ` +
+    `Diagnostics: ${framesAnalysed} frames, average inference ${averageInferenceMs} ms, ` +
+    `no-face ${noFaceFrames}, multiple-face ${multipleFaceFrames}, quality-rejected ${qualityRejectedFrames}, ` +
+    `low-confidence ${lowConfidenceFrames}, blink frames ${blinkFrames}, liveness-rejected ${livenessRejectedFrames}.${qualitySummary}`,
+  );
 }
