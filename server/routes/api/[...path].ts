@@ -203,20 +203,24 @@ export default defineHandler(async(event:any)=>{
    throw new ApiError(410,"Central attendance scanning is available only through an Admin account.");
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
-   requireAdmin(user);const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();if(!e)throw new ApiError(404,"Employee was not found.");
-   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100));
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000)throw new ApiError(400,"Employee details are invalid.");
+   requireAdmin(user);
+   const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
+   if(!e)throw new ApiError(404,"Employee was not found.");
+   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100)),status=text(b.status??e.status,16);
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Employee details or Active/Inactive status are invalid.");
    const [otherEmployee,otherUser]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) AND id<>? LIMIT 1").bind(email,id).first(),
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) AND (employee_id IS NULL OR employee_id<>?) LIMIT 1").bind(email,id).first()
    ]);
    if(otherEmployee||otherUser)throw new ApiError(409,"This email address is already used by another employee or account. Use a different email address.");
-   const now=new Date().toISOString();
+   const now=new Date().toISOString(),isActive=status==="active"?1:0,statusChanged=status!==e.status;
    try{
     await db.batch([
-     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,daily_wage_paise=?,updated_at=? WHERE id=?").bind(name,email,phone,job,joined,Math.round(dailyWage*100),now,id),
-     db.prepare("UPDATE users SET full_name=?,email=?,updated_at=? WHERE employee_id=?").bind(name,email,now,id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee updated','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job}),now)
+     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(name,email,phone,job,joined,Math.round(dailyWage*100),status,now,id),
+     db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=?").bind(name,email,isActive,now,id),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?<>?").bind(id,status,e.status),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive'").bind(now,id,status),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee updated','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged}),now)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
@@ -224,18 +228,23 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true});
+   return json({ok:true,status,accountActive:Boolean(isActive),sessionsRevoked:statusChanged});
   }
    if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
-    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id).run();
-    if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found or is already in Trash.");
+    requireAdmin(user);
+    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
+    if(!employee)throw new ApiError(404,"Employee was not found or is already in Trash.");
+    const r=await db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id).run();
+    if(r.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
     await db.batch([
      db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1)").bind(id),
      db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL").bind(now,id),
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id)
     ]);
-    await audit(db,user,"Employee moved to Trash","employee",id,{faceTemplateRemoved:true,qrRevoked:true,historyRetained:true});return json({ok:true,trashed:true});
+    await audit(db,user,"Employee moved to Trash","employee",id,{previousStatus:employee.status,faceTemplateRemoved:true,qrRevoked:true,historyRetained:true});
+    return json({ok:true,trashed:true,preservedStatus:employee.status});
    }
   if(method==="GET"&&path==="attendance"){
    const s=await settings(db),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
@@ -491,13 +500,23 @@ export default defineHandler(async(event:any)=>{
    if(method==="GET"&&path==="trash"){
     requireAdmin(user);
     const [employees,holidays]=await Promise.all([
-     db.prepare("SELECT id,employee_code,full_name,email,designation,deleted_at FROM employees WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all(),
+     db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.designation,e.status,e.deleted_at,(SELECT COUNT(*) FROM attendance_days a WHERE a.employee_id=e.id) attendance_days_count,(SELECT COUNT(*) FROM attendance_events v WHERE v.employee_id=e.id) attendance_events_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count,(SELECT COUNT(*) FROM absence_requests r WHERE r.employee_id=e.id) request_count FROM employees e WHERE e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC").all(),
      db.prepare("SELECT id,holiday_date,name,deleted_at FROM holidays WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
     ]);
     return json({employees:employees.results||[],holidays:holidays.results||[]});
    }
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
-    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='active',deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found in Trash.");await db.prepare("UPDATE users SET is_active=1,updated_at=? WHERE employee_id=?").bind(now,id).run();await audit(db,user,"Employee restored from Trash","employee",id,{faceEnrollmentRequired:true});return json({ok:true,restored:true,faceEnrollmentRequired:true});
+    requireAdmin(user);
+    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+    if(!employee)throw new ApiError(404,"Employee was not found in Trash.");
+    const active=employee.status==="active"?1:0;
+    const results=await db.batch([
+     db.prepare("UPDATE employees SET deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id),
+     db.prepare("UPDATE users SET is_active=?,updated_at=? WHERE employee_id=?").bind(active,now,id)
+    ]);
+    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being restored. Refresh and try again.");
+    await audit(db,user,"Employee restored from Trash","employee",id,{restoredStatus:employee.status,faceEnrollmentRequired:true});
+    return json({ok:true,restored:true,status:employee.status,accountActive:Boolean(active),faceEnrollmentRequired:true});
    }
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});
