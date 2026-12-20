@@ -374,42 +374,50 @@ function detectWithTimeout(
   signal?: AbortSignal,
 ): Promise<FaceDetection> {
   return new Promise((resolve, reject) => {
-    let settled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    if (signal?.aborted) {
+      reject(new Error("Face verification was cancelled. Retry the scan."));
+      return;
+    }
+    if (timeoutMs <= 0) {
+      reject(new Error("The face scan reached its time limit before another frame could be analysed."));
+      return;
+    }
 
-    const finish = (callback: (value: any) => void, value: any) => {
+    let settled = false;
+    const timeoutError = new Error(
+      "The face engine did not return an analysed frame before the 20-second scan limit. Reopen the camera; if it happens again, try another supported browser or device.",
+    );
+    const timeoutId = setTimeout(() => {
       if (settled) return;
       settled = true;
-      if (timeoutId !== undefined) clearTimeout(timeoutId);
       signal?.removeEventListener("abort", onAbort);
-      callback(value);
-    };
+      reject(timeoutError);
+    }, timeoutMs);
 
-    const onAbort = () => finish(reject, new Error("Face verification was cancelled. Retry the scan."));
-    if (signal?.aborted) {
-      onAbort();
-      return;
+    function onAbort() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onAbort);
+      reject(new Error("Face verification was cancelled. Retry the scan."));
     }
 
     signal?.addEventListener("abort", onAbort, { once: true });
-    if (timeoutMs <= 0) {
-      finish(reject, new Error("The face scan reached its time limit before another frame could be analysed."));
-      return;
-    }
-
-    timeoutId = setTimeout(() => {
-      finish(
-        reject,
-        new Error("The face engine did not return an analysed frame before the 20-second scan limit. Reopen the camera; if it happens again, try another supported browser or device."),
-      );
-    }, timeoutMs);
-
     engine.detect(input, config).then(
-      (result) => finish(resolve, result),
-      (error) => finish(
-        reject,
-        new Error(`Face engine analysis failed: ${error instanceof Error ? error.message : "Unknown browser inference error."}`),
-      ),
+      (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        signal?.removeEventListener("abort", onAbort);
+        reject(new Error(`Face engine analysis failed: ${error instanceof Error ? error.message : "Unknown browser inference error."}`));
+      },
     );
   });
 }
