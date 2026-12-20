@@ -497,6 +497,87 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
   }
 
+   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
+    requireAdmin(user);
+    const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,24),reason=text(body.reason,500),now=new Date().toISOString();
+    const employee=await db.prepare("SELECT id,employee_code,profile_image_key FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+    if(!employee)throw new ApiError(404,"Only employees already in Trash can be permanently deleted.");
+    if(confirmation!==employee.employee_code)throw new ApiError(400,"Type the exact employee ID to confirm permanent deletion.");
+    if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
+
+    const [account,documents,requests,days,events,templates,challenges,qrCredentials,operatorGrants]=await Promise.all([
+     db.prepare("SELECT id FROM users WHERE employee_id=? LIMIT 1").bind(id).first(),
+     db.prepare("SELECT storage_key FROM employee_documents WHERE employee_id=?").bind(id).all(),
+     db.prepare("SELECT evidence_key FROM absence_requests WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
+     db.prepare("SELECT check_in_evidence_key,check_out_evidence_key FROM attendance_days WHERE employee_id=?").bind(id).all(),
+     db.prepare("SELECT evidence_key FROM attendance_events WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
+     db.prepare("SELECT COUNT(*) count FROM employee_face_templates WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM face_scan_challenges WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM employee_qr_credentials WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM attendance_operator_access WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1)").bind(id).first()
+    ]);
+
+    const mediaKeys=new Set<string>();
+    if(employee.profile_image_key)mediaKeys.add(String(employee.profile_image_key));
+    for(const row of documents.results||[])if(row.storage_key)mediaKeys.add(String(row.storage_key));
+    for(const row of requests.results||[])if(row.evidence_key)mediaKeys.add(String(row.evidence_key));
+    for(const row of days.results||[]){if(row.check_in_evidence_key)mediaKeys.add(String(row.check_in_evidence_key));if(row.check_out_evidence_key)mediaKeys.add(String(row.check_out_evidence_key));}
+    for(const row of events.results||[])if(row.evidence_key)mediaKeys.add(String(row.evidence_key));
+    if(mediaKeys.size&&!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable. No database records were permanently deleted; retry after R2 storage is restored.");
+    try{
+     for(const key of mediaKeys)await env.MEDIA.delete(key);
+    }catch{
+     throw new ApiError(503,"Some private files could not be removed. The employee remains in Trash; retry permanent deletion to finish cleanup.");
+    }
+
+    const accountId=account?.id||null;
+    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
+    const statements=[
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
+    ];
+    if(accountId){
+     const deadEmail="removed-"+randomId()+"@invalid.local";
+     const deadPassword=await hashPassword(randomId()+randomId()+randomId());
+     statements.push(
+      db.prepare("DELETE FROM face_scan_challenges WHERE actor_user_id=?").bind(accountId),
+      db.prepare("DELETE FROM attendance_operator_access WHERE user_id=?").bind(accountId),
+      db.prepare("DELETE FROM sessions WHERE user_id=?").bind(accountId),
+      db.prepare("UPDATE audit_events SET actor_name='Removed account',details_json='{"accountPermanentlyDeleted":true}' WHERE actor_user_id=?").bind(accountId),
+      db.prepare("UPDATE attendance_data_deletion_logs SET actor_name='Removed account' WHERE actor_user_id=?").bind(accountId),
+      db.prepare("UPDATE users SET employee_id=NULL,email=?,full_name='Removed employee account',password_hash=?,is_active=0,must_change_password=1,updated_at=? WHERE id=?").bind(deadEmail,deadPassword,now,accountId)
+     );
+    }
+    statements.push(
+     db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{"recordPermanentlyDeleted":true}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
+     db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now)
+    );
+    const results=await db.batch(statements);
+    const employeeDelete=results[results.length-2];
+    if(employeeDelete?.meta?.changes!==1)throw new ApiError(409,"The employee record changed during deletion. Refresh Trash and retry.");
+    return json({ok:true,permanentlyDeleted:true,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,accountAnonymised:Boolean(accountId),message:"Employee and linked operational data were permanently removed. A minimal deletion audit was retained."});
+   }
+
+   if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
+    requireAdmin(user);
+    const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500),holiday=await db.prepare("SELECT id,holiday_date FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+    if(!holiday)throw new ApiError(404,"Only holidays already in Trash can be permanently deleted.");
+    if(confirmation!=="DELETE HOLIDAY")throw new ApiError(400,"Type DELETE HOLIDAY exactly to confirm.");
+    if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
+    const now=new Date().toISOString();
+    await db.batch([
+     db.prepare("DELETE FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now)
+    ]);
+    return json({ok:true,permanentlyDeleted:true,message:"Holiday was permanently deleted. The deletion audit was retained."});
+   }
+
    if(method==="GET"&&path==="trash"){
     requireAdmin(user);
     const [employees,holidays]=await Promise.all([
