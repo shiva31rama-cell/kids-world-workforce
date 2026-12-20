@@ -3,6 +3,20 @@ import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,ge
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
+async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
+ const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`requests/${employeeId}/`];
+ const keys=new Set<string>();
+ for(const prefix of prefixes){
+  let cursor:string|undefined;
+  do{
+   const page=await bucket.list({prefix,limit:1000,...(cursor?{cursor}:{})});
+   for(const object of page.objects||[])if(object.key)keys.add(String(object.key));
+   cursor=page.truncated&&page.cursor?String(page.cursor):undefined;
+  }while(cursor);
+ }
+ return Array.from(keys);
+}
+
 
 async function makeEmployeeCode(db:any){
  const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,4) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB 'KW-[0-9]*'").first();
@@ -525,11 +539,14 @@ export default defineHandler(async(event:any)=>{
     for(const row of requests.results||[])if(row.evidence_key)mediaKeys.add(String(row.evidence_key));
     for(const row of days.results||[]){if(row.check_in_evidence_key)mediaKeys.add(String(row.check_in_evidence_key));if(row.check_out_evidence_key)mediaKeys.add(String(row.check_out_evidence_key));}
     for(const row of events.results||[])if(row.evidence_key)mediaKeys.add(String(row.evidence_key));
-    if(mediaKeys.size&&!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable. No database records were permanently deleted; retry after R2 storage is restored.");
+    if(!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable. No database records were permanently deleted; retry after R2 storage is restored.");
     try{
+     // Enumerate employee-scoped prefixes as well as D1 references so older
+     // profile photos replaced during editing cannot remain orphaned in R2.
+     for(const key of await listEmployeeMediaKeys(env.MEDIA,id))mediaKeys.add(key);
      for(const key of mediaKeys)await env.MEDIA.delete(key);
     }catch{
-     throw new ApiError(503,"Some private files could not be removed. The employee remains in Trash; retry permanent deletion to finish cleanup.");
+     throw new ApiError(503,"Private file cleanup could not be completed. The employee remains in Trash; retry permanent deletion to finish cleanup.");
     }
 
     const accountId=account?.id||null;
