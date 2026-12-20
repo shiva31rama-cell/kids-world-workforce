@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation, type LocationFix } from "@/lib/location";
-import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics } from "@/lib/face-recognition";
+import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -75,7 +75,17 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<Stage>("ready");
-  const [faceProgressMessage, setFaceProgressMessage] = useState("Position one face inside the guide.");
+  const initialFaceProgress: LiveFaceProgressUpdate = {
+    message: "Position one face inside the guide.",
+    elapsedMs: 0,
+    timeoutMs: 20000,
+    framesAnalysed: 0,
+    detectedFaces: 0,
+    inferenceMs: 0,
+    averageInferenceMs: 0,
+  };
+  const [faceProgress, setFaceProgress] = useState<LiveFaceProgressUpdate>(initialFaceProgress);
+  const faceScanStartedAt = useRef<number | null>(null);
   const [scanDiagnostics, setScanDiagnostics] = useState<ScanDiagnostics | null>(null);
   const [locationStatus, setLocationStatus] = useState("");
   const [error, setError] = useState("");
@@ -146,6 +156,20 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     void video.current.play().catch(() => setError("The camera preview could not start. Check camera permission and retry."));
   }, [open, cameraFacing]);
 
+  // Keep elapsed time moving even when the device takes several seconds to analyse a frame.
+  useEffect(() => {
+    if (stage !== "liveness" || !busy || faceScanStartedAt.current === null) return;
+    const timer = window.setInterval(() => {
+      const startedAt = faceScanStartedAt.current;
+      if (startedAt === null) return;
+      setFaceProgress((current) => ({
+        ...current,
+        elapsedMs: Math.min(current.timeoutMs, Math.round(performance.now() - startedAt)),
+      }));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [stage, busy]);
+
   const start = async (facing: "user" | "environment" = cameraFacing) => {
     setError("");
     setCandidate(null);
@@ -153,7 +177,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setScanDiagnostics(null);
     setLocationStatus("");
     locationFix.current = null;
-    setFaceProgressMessage("Position one face inside the guide.");
+    setFaceProgress(initialFaceProgress);
     setStage("camera");
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access is unavailable in this browser. Open the application in a supported mobile browser over HTTPS.");
@@ -202,9 +226,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       // Both checks run at the same time. The backend still validates the GPS fix
       // before returning a match and again before writing the attendance event.
       const rules = await loadSettings();
+      faceScanStartedAt.current = performance.now();
       const faceCapturePromise = captureLiveFaceDescriptor(
         activeVideo,
-        (message) => setFaceProgressMessage(message),
+        (progress) => setFaceProgress(progress),
         20000,
         controller.signal,
       );
@@ -254,6 +279,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       setError(cause instanceof Error ? cause.message : "Live face verification could not be completed.");
     } finally {
       if (scanAbort.current === controller) scanAbort.current = null;
+      faceScanStartedAt.current = null;
       setBusy(false);
     }
   };
@@ -326,7 +352,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     setResult(null);
     setError("");
     setLocationStatus("");
-    setFaceProgressMessage("Position one face inside the guide.");
+    setFaceProgress(initialFaceProgress);
     setScanDiagnostics(null);
     setStage("ready");
   };
@@ -334,6 +360,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const stageIndex: Record<Stage, number> = {
     ready: -1, camera: 0, liveness: 0, location: 1, matching: 2, review: 2, saving: 3, success: 4,
   };
+  const scanWindowPercent = Math.min(
+    100,
+    Math.round((faceProgress.elapsedMs / Math.max(1, faceProgress.timeoutMs)) * 100),
+  );
 
   return (
     <section className={card + " overflow-hidden !p-0"}>
@@ -367,7 +397,14 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
           <div className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-950">
             {open ? (
               <div className="relative">
-                <video ref={video} autoPlay muted playsInline className="aspect-[4/3] max-h-[620px] min-h-[230px] w-full object-cover sm:min-h-[320px]"/>
+                <video
+                  ref={video}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="aspect-[4/3] max-h-[620px] min-h-[230px] w-full object-cover sm:min-h-[320px]"
+                  style={{ transform: cameraFacing === "user" ? "scaleX(-1)" : undefined }}
+                />
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
                   <div className="relative h-[min(58vw,250px)] w-[min(58vw,250px)] rounded-[46%] border-[3px] border-cyan-300/90 shadow-[0_0_0_999px_rgba(2,6,23,.28)]">
                     <span className="absolute -left-1 -top-1 h-6 w-6 rounded-tl-xl border-l-4 border-t-4 border-white"/>
@@ -396,6 +433,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
             {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy}><Camera size={16}/> Open face camera</button>}
             {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy || !modelReady}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Verifying face + GPS…</> : !modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Capture & verify face</>}</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
+            {open && busy && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
             {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm attendance"}</button>}
             {(candidate || result || error) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>New scan</button>}
             {!open && !candidate && !result && error && <button type="button" className={outline + " min-h-11"} onClick={() => void start("user")}>Retry camera</button>}
@@ -403,9 +441,24 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
           {open && stage === "liveness" && (
             <div className="rounded-2xl border border-cyan-200 bg-cyan-50 p-4">
-              <div className="flex items-center gap-2 text-sm font-bold text-cyan-950"><LoaderCircle size={15} className="animate-spin"/> Live verification in progress</div>
-              <p className="mt-2 text-sm text-cyan-950">{faceProgressMessage}</p>
-              <p className="mt-2 text-[11px] leading-4 text-cyan-800">This is a live status message, not a match-confidence percentage. Keep one face centred and follow the instruction.</p>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-cyan-950"><LoaderCircle size={15} className="animate-spin"/> Live verification in progress</div>
+                <span className="rounded-full bg-white px-2.5 py-1 text-xs font-bold text-cyan-900">{faceProgress.framesAnalysed} frames</span>
+              </div>
+              <p className="mt-2 text-sm text-cyan-950">{faceProgress.message}</p>
+              <div className="mt-3 flex items-center justify-between text-[11px] font-semibold text-cyan-900">
+                <span>Time window used</span>
+                <span>{(faceProgress.elapsedMs / 1000).toFixed(1)}s / {(faceProgress.timeoutMs / 1000).toFixed(0)}s · {scanWindowPercent}%</span>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-cyan-100" role="progressbar" aria-label="Face scan time window used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={scanWindowPercent}>
+                <div className="h-full rounded-full bg-cyan-700 transition-[width] duration-200" style={{ width: `${scanWindowPercent}%` }}/>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-cyan-900 sm:grid-cols-3">
+                <p>Faces in latest frame: <strong>{faceProgress.detectedFaces}</strong></p>
+                <p>Latest analysis: <strong>{faceProgress.inferenceMs} ms</strong></p>
+                <p>Average analysis: <strong>{faceProgress.averageInferenceMs} ms</strong></p>
+              </div>
+              <p className="mt-2 text-[11px] leading-4 text-cyan-800">The bar shows time used, not recognition accuracy. Scanning can finish before the 20-second limit as soon as all checks pass.</p>
             </div>
           )}
           {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2"><LoaderCircle size={15} className="animate-spin"/>{locationStatus}</span></div>}
