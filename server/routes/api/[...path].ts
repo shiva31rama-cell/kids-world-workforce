@@ -254,6 +254,7 @@ export default defineHandler(async(event:any)=>{
      db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id),
      db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
      db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
      db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
@@ -569,6 +570,7 @@ export default defineHandler(async(event:any)=>{
       db.prepare("DELETE FROM sessions WHERE user_id=?").bind(accountId),
       db.prepare("UPDATE audit_events SET actor_name='Removed account',details_json='{}' WHERE actor_user_id=?").bind(accountId),
       db.prepare("UPDATE attendance_data_deletion_logs SET actor_name='Removed account' WHERE actor_user_id=?").bind(accountId),
+      db.prepare("UPDATE absence_requests SET reviewed_by=NULL,review_note=NULL WHERE reviewed_by=?").bind(accountId),
       db.prepare("UPDATE users SET employee_id=NULL,email=?,full_name='Removed employee account',password_hash=?,is_active=0,must_change_password=1,updated_at=? WHERE id=?").bind(deadEmail,deadPassword,now,accountId)
      );
     }
