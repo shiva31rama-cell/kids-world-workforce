@@ -390,7 +390,12 @@ export default defineHandler(async(event:any)=>{
    let employeeId=user.employee_id;
    if(purpose==="profile"||purpose==="employee-document"){requireAdmin(user);employeeId=target;}
    else if(purpose!=="request-evidence"||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
-   if(!employeeId||!await db.prepare("SELECT id FROM employees WHERE id=? AND status='active'").bind(employeeId).first())throw new ApiError(404,"Active employee was not found.");
+   const targetEmployee=employeeId
+    ?user.role==="admin"
+      ?await db.prepare("SELECT id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first()
+      :await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+    :null;
+   if(!targetEmployee)throw new ApiError(404,"Employee was not found or is in Trash.");
    const isDocument=purpose==="employee-document",maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
    if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
    const bytes=new Uint8Array(await file.arrayBuffer());
