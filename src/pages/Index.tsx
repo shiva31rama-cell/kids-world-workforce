@@ -51,7 +51,8 @@ export default function Index() {
   const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
     if(!editing&&!profileFile)throw new Error("Select the employee's profile photo.");
-    const wantsFaceEnrollment=Boolean(profileFile||faceSampleFiles.length);
+    if(editing&&employeeForm.status==="inactive"&&faceSampleFiles.length)throw new Error("Face samples cannot be enrolled while the employee is Inactive. Set their status to Active before enrolling face matching.");
+    const wantsFaceEnrollment=employeeForm.status==="active"&&Boolean(profileFile||faceSampleFiles.length);
     if(!editing&&faceSampleFiles.length<2)throw new Error("For face enrollment, add two more clear face samples: one slightly turned left and one slightly turned right.");
     if(wantsFaceEnrollment&&!faceConsentConfirmed)throw new Error("Confirm the employee's face-matching consent before enrollment.");
     if(faceSampleFiles.length>4)throw new Error("Select no more than four additional face samples.");
@@ -88,7 +89,11 @@ export default function Index() {
       refresh();return;
     }
     setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
-    showNotice(faceDescriptor?"Employee saved and face reference enrolled.":editing?"Employee details and files saved.":"Employee registered.");
+    showNotice(faceDescriptor
+      ?"Employee saved and face reference enrolled."
+      :editing&&employeeForm.status==="inactive"&&profileFile
+        ?"Employee details and photo saved. Face enrollment remains disabled until the employee is Active."
+        :editing?"Employee details and files saved.":"Employee registered.");
     refresh();
   }catch(err){setFormError(err instanceof Error?err.message:"Employee could not be saved.");}finally{setSaving(false);}};
   const enrollFace=(employee:Row)=>{
@@ -481,13 +486,13 @@ export default function Index() {
         </div>
         <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-white p-4">
           <label className="block text-sm font-semibold" htmlFor="employee-face-samples">Additional face samples <span className="text-rose-600">{!editing?"(required for enrollment)":"(select when enrolling or re-enrolling)"}</span>
-            <input id="employee-face-samples" className={field+" mt-2"} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>setFaceSampleFiles(Array.from(e.target.files||[]).slice(0,4))}/>
+            <input id="employee-face-samples" className={field+" mt-2"} type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={Boolean(editing&&employeeForm.status==="inactive")} onChange={e=>setFaceSampleFiles(Array.from(e.target.files||[]).slice(0,4))}/>
           </label>
-          <p className="mt-2 text-xs leading-5 text-slate-500">Select 2–4 different clear photos of the same employee: one slightly turned left and one slightly turned right, with the full face visible and similar lighting. The profile photo counts as sample 1. All additional photos are processed on this device and are not uploaded; only the combined encrypted face descriptor is stored.</p>
+          <p className="mt-2 text-xs leading-5 text-slate-500">{editing&&employeeForm.status==="inactive"?"Face enrollment is disabled while this employee is Inactive. You can update their profile photo, then set them Active and enroll face matching when they return.":"Select 2–4 different clear photos of the same employee: one slightly turned left and one slightly turned right, with the full face visible and similar lighting. The profile photo counts as sample 1. All additional photos are processed on this device and are not uploaded; only the combined encrypted face descriptor is stored."}</p>
           <p className="mt-2 text-xs font-semibold text-slate-700">{faceSampleFiles.length} additional sample{faceSampleFiles.length===1?"":"s"} selected · {profileFile||editing?.profile_image_key?1+faceSampleFiles.length:faceSampleFiles.length} total possible samples</p>
         </div>
         <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
-          <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
+          <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} disabled={Boolean(editing&&employeeForm.status==="inactive")} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
           <span><span className="font-semibold text-slate-800">I confirm the employee has agreed to face-based attendance *</span><span className="mt-1 block text-xs font-normal text-slate-600">Consent is time-stamped with the Admin account.</span></span>
         </label>
         <label className="text-sm font-semibold sm:col-span-2">Supporting document (optional)
