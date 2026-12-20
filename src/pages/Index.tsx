@@ -20,7 +20,7 @@ export default function Index() {
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
   const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
-  const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",initialPassword:""});
+  const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});
   const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
   useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
   useEffect(()=>{let active=true;(async()=>{try{const status=await api<any>("setup/status");if(!active)return;setSetup(status);try{const result=await api<any>("auth/me");if(active)setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");}catch{ /* No existing session: show sign-in. */ } }catch(e){if(active)setBackendError(e instanceof Error?e.message:"Backend could not be reached.");}finally{if(active)setBooting(false);}})();return()=>{active=false;};},[]);
@@ -48,7 +48,7 @@ export default function Index() {
   const bootstrap=async(value:any)=>{const result=await api<any>("setup/bootstrap",{method:"POST",body:jsonBody(value)});setUser(result.user);setPage("Overview");};
   const logout=async()=>{try{await api("auth/logout",{method:"POST",body:"{}"});}catch{}setUser(null);setPayload(null);setPage("Overview");};
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
-  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
+  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
     if(!editing&&!profileFile)throw new Error("Select the employee's profile photo.");
     const wantsFaceEnrollment=Boolean(profileFile||faceSampleFiles.length);
@@ -98,14 +98,43 @@ export default function Index() {
     document.getElementById("employee-face-samples")?.focus();
   };
   const restoreEmployee=async(id:string)=>{
-    try{await api("employees/"+id+"/restore",{method:"POST",body:"{}"});showNotice("Employee restored. Re-enrol their face reference before using attendance.");refresh();}
-    catch(e){setPageError(e instanceof Error?e.message:"Could not restore employee.");}
+    try{
+      const result=await api<any>("employees/"+id+"/restore",{method:"POST",body:"{}"});
+      showNotice(result.status==="inactive"
+        ?"Employee restored as inactive. Set the status to Active in Edit when they return."
+        :"Employee restored. Re-enrol their face reference before using attendance.");
+      refresh();
+    }catch(e){setPageError(e instanceof Error?e.message:"Could not restore employee.");}
   };
   const restoreHoliday=async(id:string)=>{
     try{await api("holidays/"+id+"/restore",{method:"POST",body:"{}"});showNotice("Holiday restored.");refresh();}
     catch(e){setPageError(e instanceof Error?e.message:"Could not restore holiday.");}
   };
-  const deactivate=async(id:string)=>{if(!window.confirm("Move this employee to Trash? Their login will be disabled and attendance history retained."))return;try{await api("employees/"+id,{method:"DELETE"});setEmployeeModal(false);setSelectedEmployee(null);showNotice("Employee moved to Trash.");refresh();}catch(e){setPageError(e instanceof Error?e.message:"Unable to move employee to Trash.");}}; 
+  const deactivate=async(id:string)=>{if(!window.confirm("Move this employee to Trash? Login and face attendance will be disabled, but attendance history will be retained until permanent deletion."))return;try{await api("employees/"+id,{method:"DELETE"});setEmployeeModal(false);setSelectedEmployee(null);showNotice("Employee moved to Trash. Their previous Active/Inactive status is preserved.");refresh();}catch(e){setPageError(e instanceof Error?e.message:"Unable to move employee to Trash.");}};
+  const permanentlyDeleteEmployee=async(employee:Row)=>{
+    const typedCode=window.prompt("This permanently removes the employee, their attendance history, leave requests, documents, profile photo and biometric data. Type the employee ID exactly to continue: "+employee.employee_code);
+    if(typedCode!==employee.employee_code)return;
+    const reason=window.prompt("Enter the reason for permanent deletion (at least 12 characters).")||"";
+    if(reason.trim().length<12){setPageError("Permanent deletion cancelled: enter a reason of at least 12 characters.");return;}
+    if(!window.confirm("Final confirmation: permanently delete "+employee.full_name+" ("+employee.employee_code+") and all linked records? This cannot be undone."))return;
+    try{
+      const result=await api<any>("employees/"+employee.id+"/permanent",{method:"DELETE",body:jsonBody({confirmation:typedCode,reason:reason.trim()})});
+      showNotice("Employee permanently deleted. "+result.relatedRecordsDeleted+" linked database record(s) and "+result.mediaObjectsDeleted+" private file(s) were removed. The deletion audit was retained.");
+      refresh();
+    }catch(e){setPageError(e instanceof Error?e.message:"Employee could not be permanently deleted.");}
+  };
+  const permanentlyDeleteHoliday=async(holiday:Row)=>{
+    const confirmation=window.prompt("Permanently delete holiday "+holiday.name+" ("+holiday.holiday_date+")? Type DELETE HOLIDAY to continue.");
+    if(confirmation!=="DELETE HOLIDAY")return;
+    const reason=window.prompt("Enter the reason for permanent deletion (at least 12 characters).")||"";
+    if(reason.trim().length<12){setPageError("Permanent deletion cancelled: enter a reason of at least 12 characters.");return;}
+    if(!window.confirm("Final confirmation: permanently delete this holiday record?"))return;
+    try{
+      await api("holidays/"+holiday.id+"/permanent",{method:"DELETE",body:jsonBody({confirmation,reason:reason.trim()})});
+      showNotice("Holiday permanently deleted. The deletion audit was retained.");
+      refresh();
+    }catch(e){setPageError(e instanceof Error?e.message:"Holiday could not be permanently deleted.");}
+  };
   const openCorrection=(row:Row)=>{
     const localClock=(value:string|null)=>value?new Date(value).toLocaleTimeString("en-GB",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}):"";
     setCorrectionTarget(row);setCorrectionCheckIn(localClock(row.check_in_at));setCorrectionCheckOut(localClock(row.check_out_at));setCorrectionReason("");
