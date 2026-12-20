@@ -334,7 +334,17 @@ export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Pr
   }
 }
 
-export type LiveFaceProgress = (message: string) => void;
+export type LiveFaceProgressUpdate = {
+  message: string;
+  elapsedMs: number;
+  timeoutMs: number;
+  framesAnalysed: number;
+  detectedFaces: number;
+  inferenceMs: number;
+  averageInferenceMs: number;
+};
+
+export type LiveFaceProgress = (progress: LiveFaceProgressUpdate) => void;
 
 export type FaceCaptureDiagnostics = {
   totalMs: number;
@@ -351,6 +361,58 @@ export type LiveFaceCapture = {
   descriptor: number[];
   diagnostics: FaceCaptureDiagnostics;
 };
+
+/**
+ * Bound a model call to the remaining scan time and allow the UI's cancel action
+ * to release the scanner even if WebGL inference stops responding.
+ */
+function detectWithTimeout(
+  engine: FaceEngine,
+  input: HTMLCanvasElement,
+  config: Record<string, unknown>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<FaceDetection> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (callback: (value: any) => void, value: any) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onAbort);
+      callback(value);
+    };
+
+    const onAbort = () => finish(reject, new Error("Face verification was cancelled. Retry the scan."));
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (timeoutMs <= 0) {
+      finish(reject, new Error("The face scan reached its time limit before another frame could be analysed."));
+      return;
+    }
+
+    timeoutId = setTimeout(() => {
+      finish(
+        reject,
+        new Error("The face engine did not return an analysed frame before the 20-second scan limit. Reopen the camera; if it happens again, try another supported browser or device."),
+      );
+    }, timeoutMs);
+
+    engine.detect(input, config).then(
+      (result) => finish(resolve, result),
+      (error) => finish(
+        reject,
+        new Error(`Face engine analysis failed: ${error instanceof Error ? error.message : "Unknown browser inference error."}`),
+      ),
+    );
+  });
+}
 
 /**
  * Performs a quality-first capture, a blink challenge and two consecutive
@@ -394,7 +456,24 @@ export async function captureLiveFaceDescriptor(
   let blinkFrames = 0;
   let livenessRejectedFrames = 0;
   let lastBlocker = "No camera frame has been analysed yet.";
+  let lastDetectedFaces = 0;
+  let lastInferenceMs = 0;
   const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+  const report = (
+    message: string,
+    detectedFaces = lastDetectedFaces,
+    inferenceMs = lastInferenceMs,
+  ) => {
+    onProgress({
+      message,
+      elapsedMs: Math.min(timeoutMs, Math.max(0, Math.round(performance.now() - startedAt))),
+      timeoutMs,
+      framesAnalysed,
+      detectedFaces,
+      inferenceMs,
+      averageInferenceMs: framesAnalysed ? Math.round(totalInferenceMs / framesAnalysed) : 0,
+    });
+  };
   const blinkCheckConfig = {
     face: {
       description: { enabled: false },
@@ -415,7 +494,7 @@ export async function captureLiveFaceDescriptor(
     passingLivenessFrames = 0;
   };
 
-  onProgress("Looking for one clear face. Centre your face in the guide.");
+  report("Looking for one clear face. Centre your face in the guide.", 0, 0);
 
   while (performance.now() - startedAt < timeoutMs) {
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
@@ -423,21 +502,31 @@ export async function captureLiveFaceDescriptor(
     const frame = drawOptimizedFrame(video, canvas, context);
     const inferenceStartedAt = performance.now();
     // Avoid expensive descriptor/liveness inference until the blink challenge is complete.
-    const result = await engine.detect(frame, blinkPassed ? fullCheckConfig : blinkCheckConfig);
+    const remainingMs = timeoutMs - (performance.now() - startedAt);
+    const result = await detectWithTimeout(
+      engine,
+      frame,
+      blinkPassed ? fullCheckConfig : blinkCheckConfig,
+      remainingMs,
+      signal,
+    );
     const inferenceMs = Math.round(performance.now() - inferenceStartedAt);
     framesAnalysed += 1;
     totalInferenceMs += inferenceMs;
     maxInferenceMs = Math.max(maxInferenceMs, inferenceMs);
+    lastInferenceMs = inferenceMs;
     if (blinkPassed) postBlinkAnalysisMs += inferenceMs;
     else preBlinkAnalysisMs += inferenceMs;
     if (signal?.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
 
     const faces = result.face || [];
+    lastDetectedFaces = faces.length;
+    report("Analysing camera frame…", faces.length, inferenceMs);
     if (faces.length === 0) {
       noFaceFrames += 1;
       lastBlocker = "No face detected in the latest camera frames.";
       resetChallenge();
-      onProgress("No face detected. Centre your face in the guide.");
+      report("No face detected. Centre your face in the guide.", 0, inferenceMs);
       await sleep(60);
       continue;
     }
@@ -445,7 +534,7 @@ export async function captureLiveFaceDescriptor(
       multipleFaceFrames += 1;
       lastBlocker = "More than one face is visible. Keep only the employee inside the camera frame.";
       resetChallenge();
-      onProgress("Only one person should be visible in the camera.");
+      report("Only one person should be visible in the camera.", faces.length, inferenceMs);
       await sleep(60);
       continue;
     }
@@ -459,7 +548,7 @@ export async function captureLiveFaceDescriptor(
       resetChallenge();
       firstQualifiedFaceAt = null;
       blinkCompletedAt = null;
-      onProgress(quality.issue);
+      report(quality.issue, 1, inferenceMs);
       await sleep(60);
       continue;
     }
@@ -472,7 +561,7 @@ export async function captureLiveFaceDescriptor(
       lowConfidenceFrames += 1;
       resetChallenge();
       lastBlocker = `Face confidence is low (mesh ${Number(face.faceScore || 0).toFixed(2)}, detector ${Number(face.boxScore || 0).toFixed(2)}).`;
-      onProgress("Face found, but the detection confidence is low. Move a little closer and improve the lighting.");
+      report("Face found, but the detection confidence is low. Move a little closer and improve the lighting.", 1, inferenceMs);
       await sleep(60);
       continue;
     }
@@ -488,7 +577,7 @@ export async function captureLiveFaceDescriptor(
     // do not cancel the blink just because iris/centering gestures temporarily vanish.
     if (!blinkPassed && blinkStartedAt === null && !isLookingAtCamera) {
       lastBlocker = "Face is detected, but the face direction and eye gaze are not both centred.";
-      onProgress("Look directly at the camera and keep your face straight.");
+      report("Look directly at the camera and keep your face straight.", 1, inferenceMs);
       await sleep(60);
       continue;
     }
@@ -501,17 +590,19 @@ export async function captureLiveFaceDescriptor(
         blinkPassed = false;
         passingLivenessFrames = 0;
       }
-      onProgress("Eye closure detected. Open your eyes.");
+      report("Eye closure detected. Open your eyes.", 1, inferenceMs);
     } else if (blinkStartedAt !== null) {
       const blinkDuration = now - blinkStartedAt;
       blinkStartedAt = null;
       blinkPassed = blinkDuration >= 10 && blinkDuration <= maxBlinkSampleGapMs;
       if (blinkPassed) blinkCompletedAt = performance.now();
       passingLivenessFrames = 0;
-      onProgress(
+      report(
         blinkPassed
           ? "Blink transition detected. Look straight at the camera again."
           : "Blink was not sampled clearly. Blink once, then open your eyes again.",
+        1,
+        inferenceMs,
       );
       if (!blinkPassed) resetChallenge();
     }
@@ -520,7 +611,7 @@ export async function captureLiveFaceDescriptor(
     // running the more expensive descriptor and liveness models. Do not erase the blink.
     if (blinkPassed && !isLookingAtCamera) {
       lastBlocker = "Blink was detected; waiting for the face and gaze to return to centre.";
-      onProgress("Blink detected. Look straight at the camera again.");
+      report("Blink detected. Look straight at the camera again.", 1, inferenceMs);
       await sleep(60);
       continue;
     }
@@ -532,7 +623,7 @@ export async function captureLiveFaceDescriptor(
       if (passingLivenessFrames >= 2) {
         const descriptor = readDescriptor(face.embedding, "Live face recognition");
         const completedAt = performance.now();
-        onProgress("Face checks passed. Matching the employee reference…");
+        report("Face checks passed. Matching the employee reference…", 1, inferenceMs);
         const finalQuality = lastQuality || {
           faceWidthPx: 0, faceHeightPx: 0, brightnessMean: 0, sharpnessVariance: 0, issue: null,
         };
@@ -555,19 +646,20 @@ export async function captureLiveFaceDescriptor(
           },
         };
       }
-      onProgress("Live camera signal looks consistent. Confirming one more frame…");
+      report("Live camera signal looks consistent. Confirming one more frame…", 1, inferenceMs);
     } else if (blinkPassed) {
       livenessRejectedFrames += 1;
       lastBlocker = `Blink was detected, but liveness scores did not pass (real ${antiSpoofScore.toFixed(2)}, live ${livenessScore.toFixed(2)}; both need 0.60).`;
       passingLivenessFrames = 0;
-      onProgress("Blink detected. Running the live-signal and face-descriptor checks…");
+      report("Blink detected. Running the live-signal and face-descriptor checks…", 1, inferenceMs);
     } else {
-      onProgress(`Face centred. Blink once, then reopen your eyes. Camera analysis: ${inferenceMs} ms per frame.`);
+      report(`Face centred. Blink once, then reopen your eyes. Camera analysis: ${inferenceMs} ms per frame.`, 1, inferenceMs);
     }
 
     await sleep(60);
   }
 
+  report(lastBlocker);
   const averageInferenceMs = framesAnalysed ? Math.round(totalInferenceMs / framesAnalysed) : 0;
   const qualitySummary = lastQuality
     ? ` Face crop ${lastQuality.faceWidthPx}×${lastQuality.faceHeightPx}px, brightness ${lastQuality.brightnessMean}, sharpness ${lastQuality.sharpnessVariance}.`
