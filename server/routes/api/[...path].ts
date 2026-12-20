@@ -234,16 +234,16 @@ export default defineHandler(async(event:any)=>{
     requireAdmin(user);
     const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
     if(!employee)throw new ApiError(404,"Employee was not found or is already in Trash.");
-    const r=await db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id).run();
-    if(r.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
-    await db.batch([
-     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id),
-     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1)").bind(id),
-     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL").bind(now,id),
-     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
-     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id)
+    const results=await db.batch([
+     db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id),
+     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,qrRevoked:true,historyRetained:true}),now,id)
     ]);
-    await audit(db,user,"Employee moved to Trash","employee",id,{previousStatus:employee.status,faceTemplateRemoved:true,qrRevoked:true,historyRetained:true});
+    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
     return json({ok:true,trashed:true,preservedStatus:employee.status});
    }
   if(method==="GET"&&path==="attendance"){
@@ -556,7 +556,7 @@ export default defineHandler(async(event:any)=>{
     statements.push(
      db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
      db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now)
     );
     const results=await db.batch(statements);
     const employeeDelete=results[results.length-2];
@@ -571,10 +571,11 @@ export default defineHandler(async(event:any)=>{
     if(confirmation!=="DELETE HOLIDAY")throw new ApiError(400,"Type DELETE HOLIDAY exactly to confirm.");
     if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
     const now=new Date().toISOString();
-    await db.batch([
+    const results=await db.batch([
      db.prepare("DELETE FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now)
     ]);
+    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Holiday changed while being deleted. Refresh Trash and try again.");
     return json({ok:true,permanentlyDeleted:true,message:"Holiday was permanently deleted. The deletion audit was retained."});
    }
 
@@ -593,7 +594,7 @@ export default defineHandler(async(event:any)=>{
     const active=employee.status==="active"?1:0;
     const results=await db.batch([
      db.prepare("UPDATE employees SET deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id),
-     db.prepare("UPDATE users SET is_active=?,updated_at=? WHERE employee_id=?").bind(active,now,id)
+     db.prepare("UPDATE users SET is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL)").bind(active,now,id,id)
     ]);
     if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being restored. Refresh and try again.");
     await audit(db,user,"Employee restored from Trash","employee",id,{restoredStatus:employee.status,faceEnrollmentRequired:true});
