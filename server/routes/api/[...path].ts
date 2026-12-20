@@ -548,13 +548,13 @@ export default defineHandler(async(event:any)=>{
       db.prepare("DELETE FROM face_scan_challenges WHERE actor_user_id=?").bind(accountId),
       db.prepare("DELETE FROM attendance_operator_access WHERE user_id=?").bind(accountId),
       db.prepare("DELETE FROM sessions WHERE user_id=?").bind(accountId),
-      db.prepare("UPDATE audit_events SET actor_name='Removed account',details_json='{"accountPermanentlyDeleted":true}' WHERE actor_user_id=?").bind(accountId),
+      db.prepare("UPDATE audit_events SET actor_name='Removed account',details_json='{}' WHERE actor_user_id=?").bind(accountId),
       db.prepare("UPDATE attendance_data_deletion_logs SET actor_name='Removed account' WHERE actor_user_id=?").bind(accountId),
       db.prepare("UPDATE users SET employee_id=NULL,email=?,full_name='Removed employee account',password_hash=?,is_active=0,must_change_password=1,updated_at=? WHERE id=?").bind(deadEmail,deadPassword,now,accountId)
      );
     }
     statements.push(
-     db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{"recordPermanentlyDeleted":true}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
+     db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
      db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now)
     );
