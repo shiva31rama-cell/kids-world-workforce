@@ -87,6 +87,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [faceProgress, setFaceProgress] = useState<LiveFaceProgressUpdate>(initialFaceProgress);
   const faceScanStartedAt = useRef<number | null>(null);
   const [scanDiagnostics, setScanDiagnostics] = useState<ScanDiagnostics | null>(null);
+  const [faceScanClockActive, setFaceScanClockActive] = useState(false);
   const [locationStatus, setLocationStatus] = useState("");
   const [error, setError] = useState("");
   const [candidate, setCandidate] = useState<Candidate | null>(null);
@@ -158,7 +159,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
   // Keep elapsed time moving even when the device takes several seconds to analyse a frame.
   useEffect(() => {
-    if (stage !== "liveness" || !busy || faceScanStartedAt.current === null) return;
+    if (stage !== "liveness" || !busy || !faceScanClockActive || faceScanStartedAt.current === null) return;
     const timer = window.setInterval(() => {
       const startedAt = faceScanStartedAt.current;
       if (startedAt === null) return;
@@ -168,7 +169,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       }));
     }, 200);
     return () => window.clearInterval(timer);
-  }, [stage, busy]);
+  }, [stage, busy, faceScanClockActive]);
 
   const start = async (facing: "user" | "environment" = cameraFacing) => {
     setError("");
@@ -226,7 +227,9 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       // Both checks run at the same time. The backend still validates the GPS fix
       // before returning a match and again before writing the attendance event.
       const rules = await loadSettings();
+      if (controller.signal.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
       faceScanStartedAt.current = performance.now();
+      setFaceScanClockActive(true);
       const faceCapturePromise = captureLiveFaceDescriptor(
         activeVideo,
         (progress) => setFaceProgress(progress),
@@ -272,14 +275,16 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       setStage("review");
       setLocationStatus("");
     } catch (cause) {
+      const wasCancelled = controller.signal.aborted;
       controller.abort();
       locationFix.current = null;
       setLocationStatus("");
       setStage("ready");
-      setError(cause instanceof Error ? cause.message : "Live face verification could not be completed.");
+      if (!wasCancelled) setError(cause instanceof Error ? cause.message : "Live face verification could not be completed.");
     } finally {
       if (scanAbort.current === controller) scanAbort.current = null;
       faceScanStartedAt.current = null;
+      setFaceScanClockActive(false);
       setBusy(false);
     }
   };
@@ -346,6 +351,8 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const reset = () => {
     scanAbort.current?.abort();
     scanAbort.current = null;
+    faceScanStartedAt.current = null;
+    setFaceScanClockActive(false);
     locationFix.current = null;
     stop();
     setCandidate(null);
