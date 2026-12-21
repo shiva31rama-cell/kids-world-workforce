@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity, ArrowDownToLine, CalendarDays, Check, CheckCircle2, Clock3, Database, ScanLine,
   FileBarChart, LayoutDashboard, LogOut, MapPin, Menu, Plus, Search, Settings,
@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { api, jsonBody } from "@/lib/api";
-import { extractFaceDescriptorFromSamples } from "@/lib/face-recognition";
+import { extractFaceDescriptorsFromSamples } from "@/lib/face-recognition";
 import { Gate, ChangePassword } from "@/features/auth/AuthScreens";
 import { EmployeeRequestForm } from "@/features/attendance/AttendanceActions";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
@@ -19,10 +19,26 @@ export default function Index() {
   const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState<any>(null),[booting,setBooting]=useState(true),[backendError,setBackendError]=useState("");
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
-  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
+  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
+  const [employeeMedia,setEmployeeMedia]=useState<{samples:Row[];documents:Row[]}>({samples:[],documents:[]}),[employeeMediaLoading,setEmployeeMediaLoading]=useState(false),[showFaceSamples,setShowFaceSamples]=useState(false);
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});
-  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
+  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceSamplePreviewUrls,setFaceSamplePreviewUrls]=useState<string[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
+  const profileUploadInput=useRef<HTMLInputElement>(null),profileCameraInput=useRef<HTMLInputElement>(null),faceSamplesUploadInput=useRef<HTMLInputElement>(null),faceSampleCameraInput=useRef<HTMLInputElement>(null),documentUploadInput=useRef<HTMLInputElement>(null),documentCameraInput=useRef<HTMLInputElement>(null);
   useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
+  useEffect(()=>{const urls=faceSampleFiles.map(file=>URL.createObjectURL(file));setFaceSamplePreviewUrls(urls);return()=>urls.forEach(url=>URL.revokeObjectURL(url));},[faceSampleFiles]);
+  useEffect(()=>{
+    if(!selectedEmployee){setEmployeeMedia({samples:[],documents:[]});setEmployeeMediaLoading(false);setShowFaceSamples(false);return;}
+    let active=true;setEmployeeMediaLoading(true);setShowFaceSamples(false);
+    Promise.all([
+      api<any>("employees/"+selectedEmployee.id+"/face-samples"),
+      api<any>("employees/"+selectedEmployee.id+"/documents")
+    ]).then(([sampleResult,documentResult])=>{
+      if(active)setEmployeeMedia({samples:sampleResult.samples||[],documents:documentResult.documents||[]});
+    }).catch(error=>{
+      if(active)setPageError(error instanceof Error?error.message:"Employee images and documents could not be loaded.");
+    }).finally(()=>{if(active)setEmployeeMediaLoading(false);});
+    return()=>{active=false;};
+  },[selectedEmployee?.id,reload]);
   useEffect(()=>{let active=true;(async()=>{try{const status=await api<any>("setup/status");if(!active)return;setSetup(status);try{const result=await api<any>("auth/me");if(active)setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");}catch{ /* No existing session: show sign-in. */ } }catch(e){if(active)setBackendError(e instanceof Error?e.message:"Backend could not be reached.");}finally{if(active)setBooting(false);}})();return()=>{active=false;};},[]);
   useEffect(()=>{if(!user||user.mustChangePassword)return;let active=true;setLoading(true);setPayload(null);setPageError("");
     const run=async()=>{try{
@@ -50,14 +66,14 @@ export default function Index() {
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
   const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
-    if(!editing&&!profileFile)throw new Error("Select the employee's profile photo.");
+    if(!editing&&!profileFile)throw new Error("Select the employee's profile photo using Upload a file or Take a photo.");
     if(editing&&employeeForm.status==="inactive"&&faceSampleFiles.length)throw new Error("Face samples cannot be enrolled while the employee is Inactive. Set their status to Active before enrolling face matching.");
     const wantsFaceEnrollment=employeeForm.status==="active"&&Boolean(profileFile||faceSampleFiles.length);
-    if(!editing&&faceSampleFiles.length<2)throw new Error("For face enrollment, add two more clear face samples: one slightly turned left and one slightly turned right.");
+    if((!editing||wantsFaceEnrollment)&&faceSampleFiles.length<2)throw new Error("Face enrollment needs at least two additional photos: one turned slightly left and one turned slightly right.");
     if(wantsFaceEnrollment&&!faceConsentConfirmed)throw new Error("Confirm the employee's face-matching consent before enrollment.");
     if(faceSampleFiles.length>4)throw new Error("Select no more than four additional face samples.");
     if(faceSampleFiles.some(file=>file.size>5*1024*1024))throw new Error("Each additional face sample must be 5 MB or smaller.");
-    let faceDescriptor:number[]|null=null;
+    let faceDescriptors:number[][]=[];
     if(wantsFaceEnrollment){
       let primarySample:Blob;
       if(profileFile)primarySample=profileFile;
@@ -67,8 +83,8 @@ export default function Index() {
         primarySample=await response.blob();
       }else throw new Error("Upload or select an employee profile photo before enrolling face matching.");
       const allSamples=[primarySample,...faceSampleFiles];
-      if(allSamples.length<3)throw new Error("Three face samples are required: the profile photo plus at least two additional views.");
-      faceDescriptor=await extractFaceDescriptorFromSamples(allSamples);
+      if(allSamples.length<3)throw new Error("Three face samples are required: the front profile image plus left and right views.");
+      faceDescriptors=await extractFaceDescriptorsFromSamples(allSamples);
     }
     let employeeId=editing?.id;
     if(editing){await api("employees/"+editing.id,{method:"PATCH",body:jsonBody({...employeeForm})});}
@@ -78,9 +94,15 @@ export default function Index() {
         const form=new FormData();form.append("purpose","profile");form.append("employeeId",employeeId);form.append("file",profileFile);
         await api("files",{method:"POST",body:form});
       }
-      // Only the pooled descriptor is sent. The additional source images stay on this device.
-      if(faceDescriptor&&employeeId){
-        await api("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptor,consentConfirmed:true})});
+      if(faceDescriptors.length&&employeeId){
+        const additionalSamples:{storageKey:string;viewType:string;descriptor:number[]}[]=[];
+        for(let index=0;index<faceSampleFiles.length;index+=1){
+          const viewType=index===0?"left":index===1?"right":"other";
+          const upload=new FormData();upload.append("purpose","face-sample");upload.append("employeeId",employeeId);upload.append("viewType",viewType);upload.append("file",faceSampleFiles[index]);
+          const uploaded=await api<any>("files",{method:"POST",body:upload});
+          additionalSamples.push({storageKey:uploaded.key,viewType,descriptor:faceDescriptors[index+1]});
+        }
+        await api("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptors[0],samples:additionalSamples,consentConfirmed:true})});
       }
       if(documentFile&&employeeId){const form=new FormData();form.append("purpose","employee-document");form.append("employeeId",employeeId);form.append("file",documentFile);await api("files",{method:"POST",body:form});}
     }catch(uploadError){
@@ -89,8 +111,8 @@ export default function Index() {
       refresh();return;
     }
     setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
-    showNotice(faceDescriptor
-      ?"Employee saved and face reference enrolled."
+    showNotice(faceDescriptors.length
+      ?"Employee saved with front, left and right face references."
       :editing&&employeeForm.status==="inactive"&&profileFile
         ?"Employee details and photo saved. Face enrollment remains disabled until the employee is Active."
         :editing?"Employee details and files saved.":"Employee registered.");
