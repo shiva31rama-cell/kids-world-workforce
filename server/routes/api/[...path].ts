@@ -379,6 +379,7 @@ export default defineHandler(async(event:any)=>{
     db.prepare("SELECT descriptor_ciphertext,descriptor_iv,view_type FROM employee_face_samples WHERE employee_id=? AND model_version=? ORDER BY view_type,created_at").bind(employeeId,FACE_MODEL_VERSION).all()
    ]);
    if(!front)throw new ApiError(409,"This employee has no compatible front-view face reference. Open their profile, edit the face references and enrol again.");
+   if((sideViews.results||[]).length<2)throw new ApiError(409,"This employee must be re-enrolled with a front photo plus left and right face views before attendance can be taken.");
    const storedViews:any[]=[front,...(sideViews.results||[])];
    let bestSimilarity=0;
    for(const view of storedViews){
@@ -454,7 +455,7 @@ export default defineHandler(async(event:any)=>{
         :await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
     :null;
    if(!targetEmployee)throw new ApiError(404,"Employee was not found, is Inactive, or is in Trash.");
-   const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument||isFaceSample?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
    if(isFaceSample&&!["left","right","other"].includes(viewType))throw new ApiError(400,"Choose a left, right or additional face view.");
    if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
    const bytes=new Uint8Array(await file.arrayBuffer());
