@@ -207,6 +207,9 @@ export default defineHandler(async(event:any)=>{
      preparedSamples.push({id:randomId(),storageKey,viewType,...encryptedSample});
     }catch(error){throw new ApiError(400,error instanceof Error?error.message:"A face sample descriptor could not be secured.");}
    }
+   if(!preparedSamples.some(sample=>sample.viewType==="left")||!preparedSamples.some(sample=>sample.viewType==="right")){
+    throw new ApiError(400,"At least one left-angle and one right-angle image are required for multi-view face enrollment.");
+   }
 
    let encrypted:any;
    try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);}
