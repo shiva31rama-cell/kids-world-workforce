@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, ArrowDownToLine, CalendarDays, Check, CheckCircle2, Clock3, Database, ScanLine,
+  Activity, ArrowDownToLine, CalendarDays, Camera, Check, CheckCircle2, Clock3, Database, ScanLine,
   FileBarChart, LayoutDashboard, LogOut, MapPin, Menu, Plus, Search, Settings,
   ShieldCheck, Trash2, UserRound, Users, X, XCircle
 } from "lucide-react";
