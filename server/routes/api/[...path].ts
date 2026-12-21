@@ -4,7 +4,7 @@ import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FA
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
- const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
+ const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
  const keys=new Set<string>();
  for(const prefix of prefixes){
   let cursor:string|undefined;
@@ -150,7 +150,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
-   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION).all();
+   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION).all();
    return json({employees:r.results||[]});
   }
   if(method==="POST"&&path==="employees"){
@@ -189,23 +189,64 @@ export default defineHandler(async(event:any)=>{
    if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
    if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
    if(!env.FACE_TEMPLATE_ENCRYPTION_KEY)throw new ApiError(503,"Set FACE_TEMPLATE_ENCRYPTION_KEY in Cloudflare before enrolling face templates.");
+
+   const samples=Array.isArray(body.samples)?body.samples:[];
+   if(samples.length<2||samples.length>4)throw new ApiError(400,"Store two to four additional face views (left and right at minimum).");
+   const acceptedViews=new Set(["left","right","other"]);
+   const preparedSamples:any[]=[];
+   const seenKeys=new Set<string>();
+   for(const sample of samples){
+    const storageKey=text(sample?.storageKey,500),viewType=text(sample?.viewType,12),descriptor=sample?.descriptor;
+    if(!acceptedViews.has(viewType)||!storageKey.startsWith(`face-samples/${employeeId}/`)||storageKey.includes("..")||seenKeys.has(storageKey))throw new ApiError(400,"A face sample upload reference or view type is invalid.");
+    seenKeys.add(storageKey);
+    await verifyEvidence(env,storageKey,employeeId,"face-sample");
+    const object=await env.MEDIA.head(storageKey);
+    if(object?.customMetadata?.viewType!==viewType)throw new ApiError(400,"The uploaded face sample view does not match its registration.");
+    try{
+     const encryptedSample=await encryptFaceDescriptor(descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     preparedSamples.push({id:randomId(),storageKey,viewType,...encryptedSample});
+    }catch(error){throw new ApiError(400,error instanceof Error?error.message:"A face sample descriptor could not be secured.");}
+   }
+
    let encrypted:any;
    try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);}
-   catch(error){throw new ApiError(400,error instanceof Error?error.message:"Face descriptor could not be secured.");}
+   catch(error){throw new ApiError(400,error instanceof Error?error.message:"The front-view face descriptor could not be secured.");}
+   const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
    const now=new Date().toISOString();
-   await db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now).run();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
-   await audit(db,user,"Employee face template enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true});
-   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,updatedAt:now},201);
+   const statements=[
+    db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now),
+    db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
+    ...preparedSamples.map(sample=>db.prepare("INSERT INTO employee_face_samples(id,employee_id,storage_key,view_type,descriptor_ciphertext,descriptor_iv,model_version,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(sample.id,employeeId,sample.storageKey,sample.viewType,sample.descriptorCiphertext,sample.descriptorIv,FACE_MODEL_VERSION,now)),
+    db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
+   ];
+   await db.batch(statements);
+   for(const old of oldSamples.results||[]){
+    if(old.storage_key&&!seenKeys.has(String(old.storage_key))){
+     try{await env.MEDIA.delete(String(old.storage_key));}catch(error){console.error("Old face sample cleanup failed",old.storage_key,error);}
+    }
+   }
+   await audit(db,user,"Employee face views enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true,additionalViews:preparedSamples.length});
+   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,additionalViews:preparedSamples.length,updatedAt:now},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="DELETE"){
    requireAdmin(user);
    const employeeId=parts[1],existing=await db.prepare("SELECT employee_id FROM employee_face_templates WHERE employee_id=?").bind(employeeId).first();
    if(!existing)throw new ApiError(404,"This employee has no enrolled face template.");
-   await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId).run();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
+   const samples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
+   await db.batch([
+    db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
+    db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
+    db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
+   ]);
+   for(const sample of samples.results||[])if(sample.storage_key){try{await env.MEDIA?.delete(String(sample.storage_key));}catch(error){console.error("Face sample cleanup failed",sample.storage_key,error);}}
    await audit(db,user,"Employee face template removed","employee_face_template",employeeId,{reason:"Reference photo changed or biometric enrollment withdrawn"});
    return json({ok:true,employeeId,enrolled:false});
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-samples"&&method==="GET"){
+   const employeeId=parts[1];
+   if(user.role!=="admin"&&user.employee_id!==employeeId)throw new ApiError(403,"You cannot view another employee's face references.");
+   const rows=await db.prepare("SELECT id,storage_key,view_type,created_at FROM employee_face_samples WHERE employee_id=? ORDER BY CASE view_type WHEN 'left' THEN 1 WHEN 'right' THEN 2 ELSE 3 END,created_at").bind(employeeId).all();
+   return json({samples:(rows.results||[]).map((sample:any)=>({...sample,url:"/api/files?key="+encodeURIComponent(sample.storage_key)}))});
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
