@@ -371,7 +371,7 @@ export function AttendanceScanner({
         receipt.attendanceId === saved.attendanceId &&
         receipt.eventId === saved.eventId,
       );
-      setResult({ ...saved, receipt, receiptVerified, receiptError, gps: candidate.gps });
+      setResult({ ...saved, receipt, receiptVerified, receiptError, gps: saved.gps || candidate.gps });
       setCandidate(null);
       locationFix.current = null;
       setStage("success");
