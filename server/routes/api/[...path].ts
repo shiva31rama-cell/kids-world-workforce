@@ -155,8 +155,8 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
-   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0);
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000)throw new ApiError(400,"Enter valid employee details and a daily wage between ₹0 and ₹10,000,000.");
+   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16);
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
    const code=requestedCode||await makeEmployeeCode(db),dailyWagePaise=Math.round(dailyWage*100);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
@@ -169,8 +169,8 @@ export default defineHandler(async(event:any)=>{
    const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
    try{
     await db.batch([
-     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,daily_wage_paise,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'active',?,?)").bind(id,code,name,email,phone,designation,joined,dailyWagePaise,now,now),
-     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,1,1,?,?)").bind(uid,id,email,name,pass,now,now),
+     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,daily_wage_paise,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,designation,joined,dailyWagePaise,status,now,now),
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,1,?,?)").bind(uid,id,email,name,pass,status==="active"?1:0,now,now),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
     ]);
    }catch(error){
@@ -179,7 +179,7 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,dailyWagePaise,status:"active",userId:uid},initialPasswordMustBeChanged:true},201);
+   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,dailyWagePaise,status,userId:uid},initialPasswordMustBeChanged:true},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
