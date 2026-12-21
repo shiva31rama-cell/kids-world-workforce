@@ -3,6 +3,20 @@ import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,ge
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
+async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
+ const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
+ const keys=new Set<string>();
+ for(const prefix of prefixes){
+  let cursor:string|undefined;
+  do{
+   const page=await bucket.list({prefix,limit:1000,...(cursor?{cursor}:{})});
+   for(const object of page.objects||[])if(object.key)keys.add(String(object.key));
+   cursor=page.truncated&&page.cursor?String(page.cursor):undefined;
+  }while(cursor);
+ }
+ return Array.from(keys);
+}
+
 
 async function makeEmployeeCode(db:any){
  const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,4) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB 'KW-[0-9]*'").first();
@@ -136,13 +150,13 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
-   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION).all();
+   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION).all();
    return json({employees:r.results||[]});
   }
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
-   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0);
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000)throw new ApiError(400,"Enter valid employee details and a daily wage between ₹0 and ₹10,000,000.");
+   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16);
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
    const code=requestedCode||await makeEmployeeCode(db),dailyWagePaise=Math.round(dailyWage*100);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
@@ -155,8 +169,8 @@ export default defineHandler(async(event:any)=>{
    const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
    try{
     await db.batch([
-     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,daily_wage_paise,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'active',?,?)").bind(id,code,name,email,phone,designation,joined,dailyWagePaise,now,now),
-     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,1,1,?,?)").bind(uid,id,email,name,pass,now,now),
+     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,daily_wage_paise,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,designation,joined,dailyWagePaise,status,now,now),
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,1,?,?)").bind(uid,id,email,name,pass,status==="active"?1:0,now,now),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
     ]);
    }catch(error){
@@ -165,7 +179,7 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,dailyWagePaise,status:"active",userId:uid},initialPasswordMustBeChanged:true},201);
+   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,dailyWagePaise,status,userId:uid},initialPasswordMustBeChanged:true},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
@@ -175,23 +189,67 @@ export default defineHandler(async(event:any)=>{
    if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
    if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
    if(!env.FACE_TEMPLATE_ENCRYPTION_KEY)throw new ApiError(503,"Set FACE_TEMPLATE_ENCRYPTION_KEY in Cloudflare before enrolling face templates.");
+
+   const samples=Array.isArray(body.samples)?body.samples:[];
+   if(samples.length<2||samples.length>4)throw new ApiError(400,"Store two to four additional face views (left and right at minimum).");
+   const acceptedViews=new Set(["left","right","other"]);
+   const preparedSamples:any[]=[];
+   const seenKeys=new Set<string>();
+   for(const sample of samples){
+    const storageKey=text(sample?.storageKey,500),viewType=text(sample?.viewType,12),descriptor=sample?.descriptor;
+    if(!acceptedViews.has(viewType)||!storageKey.startsWith(`face-samples/${employeeId}/`)||storageKey.includes("..")||seenKeys.has(storageKey))throw new ApiError(400,"A face sample upload reference or view type is invalid.");
+    seenKeys.add(storageKey);
+    await verifyEvidence(env,storageKey,employeeId,"face-sample");
+    const object=await env.MEDIA.head(storageKey);
+    if(object?.customMetadata?.viewType!==viewType)throw new ApiError(400,"The uploaded face sample view does not match its registration.");
+    try{
+     const encryptedSample=await encryptFaceDescriptor(descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     preparedSamples.push({id:randomId(),storageKey,viewType,...encryptedSample});
+    }catch(error){throw new ApiError(400,error instanceof Error?error.message:"A face sample descriptor could not be secured.");}
+   }
+   if(!preparedSamples.some(sample=>sample.viewType==="left")||!preparedSamples.some(sample=>sample.viewType==="right")){
+    throw new ApiError(400,"At least one left-angle and one right-angle image are required for multi-view face enrollment.");
+   }
+
    let encrypted:any;
    try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);}
-   catch(error){throw new ApiError(400,error instanceof Error?error.message:"Face descriptor could not be secured.");}
+   catch(error){throw new ApiError(400,error instanceof Error?error.message:"The front-view face descriptor could not be secured.");}
+   const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
    const now=new Date().toISOString();
-   await db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now).run();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
-   await audit(db,user,"Employee face template enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true});
-   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,updatedAt:now},201);
+   const statements=[
+    db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now),
+    db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
+    ...preparedSamples.map(sample=>db.prepare("INSERT INTO employee_face_samples(id,employee_id,storage_key,view_type,descriptor_ciphertext,descriptor_iv,model_version,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(sample.id,employeeId,sample.storageKey,sample.viewType,sample.descriptorCiphertext,sample.descriptorIv,FACE_MODEL_VERSION,now)),
+    db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
+   ];
+   await db.batch(statements);
+   for(const old of oldSamples.results||[]){
+    if(old.storage_key&&!seenKeys.has(String(old.storage_key))){
+     try{await env.MEDIA.delete(String(old.storage_key));}catch(error){console.error("Old face sample cleanup failed",old.storage_key,error);}
+    }
+   }
+   await audit(db,user,"Employee face views enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true,additionalViews:preparedSamples.length});
+   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,additionalViews:preparedSamples.length,updatedAt:now},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="DELETE"){
    requireAdmin(user);
    const employeeId=parts[1],existing=await db.prepare("SELECT employee_id FROM employee_face_templates WHERE employee_id=?").bind(employeeId).first();
    if(!existing)throw new ApiError(404,"This employee has no enrolled face template.");
-   await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId).run();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
+   const samples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
+   await db.batch([
+    db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
+    db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
+    db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
+   ]);
+   for(const sample of samples.results||[])if(sample.storage_key){try{await env.MEDIA?.delete(String(sample.storage_key));}catch(error){console.error("Face sample cleanup failed",sample.storage_key,error);}}
    await audit(db,user,"Employee face template removed","employee_face_template",employeeId,{reason:"Reference photo changed or biometric enrollment withdrawn"});
    return json({ok:true,employeeId,enrolled:false});
+  }
+  if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-samples"&&method==="GET"){
+   const employeeId=parts[1];
+   if(user.role!=="admin"&&user.employee_id!==employeeId)throw new ApiError(403,"You cannot view another employee's face references.");
+   const rows=await db.prepare("SELECT id,storage_key,view_type,created_at FROM employee_face_samples WHERE employee_id=? ORDER BY CASE view_type WHEN 'left' THEN 1 WHEN 'right' THEN 2 ELSE 3 END,created_at").bind(employeeId).all();
+   return json({samples:(rows.results||[]).map((sample:any)=>({...sample,url:"/api/files?key="+encodeURIComponent(sample.storage_key)}))});
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
@@ -203,20 +261,26 @@ export default defineHandler(async(event:any)=>{
    throw new ApiError(410,"Central attendance scanning is available only through an Admin account.");
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
-   requireAdmin(user);const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();if(!e)throw new ApiError(404,"Employee was not found.");
-   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100));
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000)throw new ApiError(400,"Employee details are invalid.");
+   requireAdmin(user);
+   const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
+   if(!e)throw new ApiError(404,"Employee was not found.");
+   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100)),status=text(b.status??e.status,16);
+   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Employee details or Active/Inactive status are invalid.");
    const [otherEmployee,otherUser]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) AND id<>? LIMIT 1").bind(email,id).first(),
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) AND (employee_id IS NULL OR employee_id<>?) LIMIT 1").bind(email,id).first()
    ]);
    if(otherEmployee||otherUser)throw new ApiError(409,"This email address is already used by another employee or account. Use a different email address.");
-   const now=new Date().toISOString();
+   const now=new Date().toISOString(),isActive=status==="active"?1:0,statusChanged=status!==e.status;
+   let results:any[];
    try{
-    await db.batch([
-     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,daily_wage_paise=?,updated_at=? WHERE id=?").bind(name,email,phone,job,joined,Math.round(dailyWage*100),now,id),
-     db.prepare("UPDATE users SET full_name=?,email=?,updated_at=? WHERE employee_id=?").bind(name,email,now,id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee updated','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job}),now)
+    results=await db.batch([
+     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(name,email,phone,job,joined,Math.round(dailyWage*100),status,now,id),
+     db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(name,email,isActive,now,id,id,now),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND (?='inactive' OR ?<>?) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(id,status,status,e.status,id,now),
+     db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee updated','employee',?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged}),now,id,now)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
@@ -224,18 +288,31 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true});
+   if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being updated. Refresh the employee list and try again.");
+   return json({ok:true,status,accountActive:Boolean(isActive),sessionsRevoked:statusChanged||status==="inactive"});
   }
    if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
-    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='inactive',deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id).run();
-    if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found or is already in Trash.");
-    await db.batch([
-     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=?").bind(now,id),
-     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL").bind(now,id),
-     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
-     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id)
+    requireAdmin(user);
+    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
+    if(!employee)throw new ApiError(404,"Employee was not found or is already in Trash.");
+    const faceSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(id).all();
+    if((faceSamples.results||[]).length&&!env.MEDIA)throw new ApiError(503,"Private image storage is unavailable. The employee was not moved to Trash.");
+    try{
+     for(const sample of faceSamples.results||[])if(sample.storage_key)await env.MEDIA.delete(String(sample.storage_key));
+    }catch(error){console.error("Could not remove employee face-angle images before Trash",id,error);throw new ApiError(503,"Some face-angle images could not be removed. The employee was not moved to Trash; retry after storage is available.");}
+    const results=await db.batch([
+     db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id),
+     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesRemoved:Number((faceSamples.results||[]).length),qrRevoked:true,historyRetained:true}),now,id)
     ]);
-    await audit(db,user,"Employee moved to Trash","employee",id,{faceTemplateRemoved:true,qrRevoked:true,historyRetained:true});return json({ok:true,trashed:true});
+    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
+    return json({ok:true,trashed:true,preservedStatus:employee.status});
    }
   if(method==="GET"&&path==="attendance"){
    const s=await settings(db),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
@@ -291,27 +368,36 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="operator/face-match"){
    requireAdmin(user);
    const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
-   if(!kind)throw new ApiError(400,"Select morning check-in or afternoon check-out.");
+   const employeeId=text(body.employeeId,80);
+   if(!kind)throw new ApiError(400,"Select check-in or check-out.");
+   if(!employeeId)throw new ApiError(400,"Select an employee before starting attendance verification.");
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
-   await location(db,body); // Validate the Admin device against the single configured workplace geofence.
-   const templates=await db.prepare("SELECT ft.employee_id,ft.descriptor_ciphertext,ft.descriptor_iv,e.employee_code,e.full_name,e.designation,e.profile_image_key FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE e.status='active' AND e.deleted_at IS NULL AND e.profile_image_key IS NOT NULL AND ft.model_version=?").bind(FACE_MODEL_VERSION).all();
-   if(!templates.results?.length)throw new ApiError(409,"No compatible face templates are enrolled for the current recognition version. Re-enrol each employee from Employees; an existing profile photo alone is not enough.");
-   const ranked:any[]=await Promise.all((templates.results as any[]).map(async(template)=>{
+   const loc=await location(db,body);
+   const gps={latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true};
+   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,profile_image_key FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first();
+   if(!employee)throw new ApiError(404,"The selected employee is no longer Active or was moved to Trash.");
+   const [front,sideViews]=await Promise.all([
+    db.prepare("SELECT descriptor_ciphertext,descriptor_iv FROM employee_face_templates WHERE employee_id=? AND model_version=?").bind(employeeId,FACE_MODEL_VERSION).first(),
+    db.prepare("SELECT descriptor_ciphertext,descriptor_iv,view_type FROM employee_face_samples WHERE employee_id=? AND model_version=? ORDER BY view_type,created_at").bind(employeeId,FACE_MODEL_VERSION).all()
+   ]);
+   if(!front)throw new ApiError(409,"This employee has no compatible front-view face reference. Open their profile, edit the face references and enrol again.");
+   if(!(sideViews.results||[]).some((view:any)=>view.view_type==="left")||!(sideViews.results||[]).some((view:any)=>view.view_type==="right"))throw new ApiError(409,"This employee must be re-enrolled with a front photo plus left and right face views before attendance can be taken.");
+   const storedViews:any[]=[front,...(sideViews.results||[])];
+   let bestSimilarity=0;
+   for(const view of storedViews){
     try{
-     const stored=await decryptFaceDescriptor(template.descriptor_ciphertext,template.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
-     return {employeeId:template.employee_id,employeeCode:template.employee_code,fullName:template.full_name,designation:template.designation,profileImageUrl:template.profile_image_key?"/api/files?key="+encodeURIComponent(template.profile_image_key):null,similarity:faceDescriptorSimilarity(descriptor,stored)};
-    }catch(error){console.error("Face template could not be decrypted",template.employee_id,error);throw new ApiError(503,"A stored face template could not be read. Check the face encryption secret; no attendance was recorded.");}
-   }));
-   ranked.sort((a,b)=>b.similarity-a.similarity);
-   const best=ranked[0],second=ranked[1]?.similarity??0,margin=best.similarity-second;
-   if(best.similarity<0.62||margin<0.06){
-    return json({matched:false,reason:best.similarity<0.62?"No confident employee match was found.":"The closest employee matches are too similar to distinguish safely.",topSimilarity:best.similarity,margin});
+     const stored=await decryptFaceDescriptor(view.descriptor_ciphertext,view.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     bestSimilarity=Math.max(bestSimilarity,faceDescriptorSimilarity(descriptor,stored));
+    }catch(error){console.error("Employee face view could not be decrypted",employeeId,error);throw new ApiError(503,"A stored face view could not be read. Check the face encryption secret; no attendance was recorded.");}
+   }
+   if(bestSimilarity<0.62){
+    return json({matched:false,reason:"The live face did not match the selected employee's enrolled views. Check the selected profile, lighting and camera framing.",topSimilarity:bestSimilarity,sampleCount:storedViews.length,gps});
    }
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
-   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employeeId,user.id,kind,best.similarity,expiresAt,now.toISOString()).run();
-   return json({matched:true,employee:{id:best.employeeId,employeeCode:best.employeeCode,fullName:best.fullName,designation:best.designation,profileImageUrl:best.profileImageUrl},similarity:best.similarity,margin,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true});
+   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,employeeId,user.id,kind,bestSimilarity,expiresAt,now.toISOString()).run();
+   return json({matched:true,employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation,profileImageUrl:employee.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null},similarity:bestSimilarity,sampleCount:storedViews.length,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
   if(method==="POST"&&path==="operator/face-confirm"){
    requireAdmin(user);
@@ -339,7 +425,7 @@ export default defineHandler(async(event:any)=>{
       db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Admin confirmed face-matched check-in','attendance',?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp)
      ]);
     }catch(error){const message=String(error);if(message.includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has a check-in today.");throw error;}
-    return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+    return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
    }
    const existing=existingBefore;
    if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
@@ -350,7 +436,7 @@ export default defineHandler(async(event:any)=>{
     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?, 'Admin confirmed face-matched check-out','attendance',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_out_at=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp,existing.id,timestamp)
    ]);
    if(updated[0]?.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Scan again.");
-   return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+   return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
   }
   if(method==="POST"&&path==="operator/scan"){
    requireAdmin(user);
@@ -362,26 +448,39 @@ export default defineHandler(async(event:any)=>{
    const form=await req.formData(),file=form.get("file") as File|null,purpose=text(form.get("purpose"),30),target=text(form.get("employeeId"),80);
    if(!file||typeof file.arrayBuffer!=="function"||file.size<1)throw new ApiError(400,"Select a valid file.");
    let employeeId=user.employee_id;
-   if(purpose==="profile"||purpose==="employee-document"){requireAdmin(user);employeeId=target;}
+   if(purpose==="profile"||purpose==="employee-document"||purpose==="face-sample"){requireAdmin(user);employeeId=target;}
    else if(purpose!=="request-evidence"||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
-   if(!employeeId||!await db.prepare("SELECT id FROM employees WHERE id=? AND status='active'").bind(employeeId).first())throw new ApiError(404,"Active employee was not found.");
-   const isDocument=purpose==="employee-document",maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   const targetEmployee=employeeId
+    ?purpose==="face-sample"
+      ?await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+      :user.role==="admin"
+        ?await db.prepare("SELECT id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first()
+        :await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+    :null;
+   if(!targetEmployee)throw new ApiError(404,"Employee was not found, is Inactive, or is in Trash.");
+   const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument||isFaceSample?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   if(isFaceSample&&!["left","right","other"].includes(viewType))throw new ApiError(400,"Choose a left, right or additional face view.");
    if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
    const bytes=new Uint8Array(await file.arrayBuffer());
    const jpeg=file.type==="image/jpeg"&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
    const png=file.type==="image/png"&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
    const webp=file.type==="image/webp"&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";
    const pdf=file.type==="application/pdf"&&String.fromCharCode(...bytes.slice(0,4))==="%PDF";
-   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="request-evidence")&&(jpeg||png||webp);
+   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="request-evidence"||isFaceSample)&&(jpeg||png||webp);
    if(!valid)throw new ApiError(415,isDocument?"Use a valid PDF, JPEG, PNG or WebP document.":"Use a valid JPEG, PNG or WebP image.");
-   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
-   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
+   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":isFaceSample?"face-samples/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
+   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,...(isFaceSample?{viewType}:{}),uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
    if(purpose==="profile"){
     const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
     await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,now,employeeId).run();
     if(previous?.profile_image_key&&previous.profile_image_key!==key){
-     await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId).run();
-     await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
+     const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
+     await db.batch([
+      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
+      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
+      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
+     ]);
+     for(const sample of oldSamples.results||[])if(sample.storage_key){try{await env.MEDIA.delete(String(sample.storage_key));}catch(error){console.error("Replaced profile face sample cleanup failed",sample.storage_key,error);}}
     }
    }
    if(isDocument)await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now).run();
@@ -488,16 +587,114 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
   }
 
+   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
+    requireAdmin(user);
+    const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,24),reason=text(body.reason,500),now=new Date().toISOString();
+    const employee=await db.prepare("SELECT id,employee_code,profile_image_key FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+    if(!employee)throw new ApiError(404,"Only employees already in Trash can be permanently deleted.");
+    if(confirmation!==employee.employee_code)throw new ApiError(400,"Type the exact employee ID to confirm permanent deletion.");
+    if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
+
+    const [account,documents,requests,days,events,templates,faceSamples,challenges,qrCredentials,operatorGrants]=await Promise.all([
+     db.prepare("SELECT id FROM users WHERE employee_id=? LIMIT 1").bind(id).first(),
+     db.prepare("SELECT storage_key FROM employee_documents WHERE employee_id=?").bind(id).all(),
+     db.prepare("SELECT evidence_key FROM absence_requests WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
+     db.prepare("SELECT check_in_evidence_key,check_out_evidence_key FROM attendance_days WHERE employee_id=?").bind(id).all(),
+     db.prepare("SELECT evidence_key FROM attendance_events WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
+     db.prepare("SELECT COUNT(*) count FROM employee_face_templates WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM employee_face_samples WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM face_scan_challenges WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM employee_qr_credentials WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM attendance_operator_access WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1)").bind(id).first()
+    ]);
+
+    const mediaKeys=new Set<string>();
+    if(employee.profile_image_key)mediaKeys.add(String(employee.profile_image_key));
+    for(const row of documents.results||[])if(row.storage_key)mediaKeys.add(String(row.storage_key));
+    for(const row of requests.results||[])if(row.evidence_key)mediaKeys.add(String(row.evidence_key));
+    for(const row of days.results||[]){if(row.check_in_evidence_key)mediaKeys.add(String(row.check_in_evidence_key));if(row.check_out_evidence_key)mediaKeys.add(String(row.check_out_evidence_key));}
+    for(const row of events.results||[])if(row.evidence_key)mediaKeys.add(String(row.evidence_key));
+    if(!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable. No database records were permanently deleted; retry after R2 storage is restored.");
+    try{
+     // Enumerate employee-scoped prefixes as well as D1 references so older
+     // profile photos replaced during editing cannot remain orphaned in R2.
+     for(const key of await listEmployeeMediaKeys(env.MEDIA,id))mediaKeys.add(key);
+     for(const key of mediaKeys)await env.MEDIA.delete(key);
+    }catch{
+     throw new ApiError(503,"Private file cleanup could not be completed. The employee remains in Trash; retry permanent deletion to finish cleanup.");
+    }
+
+    const accountId=account?.id||null;
+    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
+    const statements=[
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
+    ];
+    if(accountId){
+     const deadEmail="removed-"+randomId()+"@invalid.local";
+     const deadPassword=await hashPassword(randomId()+randomId()+randomId());
+     statements.push(
+      db.prepare("DELETE FROM face_scan_challenges WHERE actor_user_id=?").bind(accountId),
+      db.prepare("DELETE FROM attendance_operator_access WHERE user_id=?").bind(accountId),
+      db.prepare("DELETE FROM sessions WHERE user_id=?").bind(accountId),
+      db.prepare("UPDATE audit_events SET actor_name='Removed account',details_json='{}' WHERE actor_user_id=?").bind(accountId),
+      db.prepare("UPDATE attendance_data_deletion_logs SET actor_name='Removed account' WHERE actor_user_id=?").bind(accountId),
+      db.prepare("UPDATE absence_requests SET reviewed_by=NULL,review_note=NULL WHERE reviewed_by=?").bind(accountId),
+      db.prepare("UPDATE users SET employee_id=NULL,email=?,full_name='Removed employee account',password_hash=?,is_active=0,must_change_password=1,updated_at=? WHERE id=?").bind(deadEmail,deadPassword,now,accountId)
+     );
+    }
+    statements.push(
+     db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
+     db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now)
+    );
+    const results=await db.batch(statements);
+    const employeeDelete=results[results.length-2];
+    if(employeeDelete?.meta?.changes!==1)throw new ApiError(409,"The employee record changed during deletion. Refresh Trash and retry.");
+    return json({ok:true,permanentlyDeleted:true,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,accountAnonymised:Boolean(accountId),message:"Employee and linked operational data were permanently removed. A minimal deletion audit was retained."});
+   }
+
+   if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
+    requireAdmin(user);
+    const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500),holiday=await db.prepare("SELECT id,holiday_date FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+    if(!holiday)throw new ApiError(404,"Only holidays already in Trash can be permanently deleted.");
+    if(confirmation!=="DELETE HOLIDAY")throw new ApiError(400,"Type DELETE HOLIDAY exactly to confirm.");
+    if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
+    const now=new Date().toISOString();
+    const results=await db.batch([
+     db.prepare("DELETE FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now)
+    ]);
+    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Holiday changed while being deleted. Refresh Trash and try again.");
+    return json({ok:true,permanentlyDeleted:true,message:"Holiday was permanently deleted. The deletion audit was retained."});
+   }
+
    if(method==="GET"&&path==="trash"){
     requireAdmin(user);
     const [employees,holidays]=await Promise.all([
-     db.prepare("SELECT id,employee_code,full_name,email,designation,deleted_at FROM employees WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all(),
+     db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.designation,e.status,e.deleted_at,(SELECT COUNT(*) FROM attendance_days a WHERE a.employee_id=e.id) attendance_days_count,(SELECT COUNT(*) FROM attendance_events v WHERE v.employee_id=e.id) attendance_events_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count,(SELECT COUNT(*) FROM absence_requests r WHERE r.employee_id=e.id) request_count FROM employees e WHERE e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC").all(),
      db.prepare("SELECT id,holiday_date,name,deleted_at FROM holidays WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
     ]);
     return json({employees:employees.results||[],holidays:holidays.results||[]});
    }
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
-    requireAdmin(user);const id=parts[1],now=new Date().toISOString(),r=await db.prepare("UPDATE employees SET status='active',deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Employee was not found in Trash.");await db.prepare("UPDATE users SET is_active=1,updated_at=? WHERE employee_id=?").bind(now,id).run();await audit(db,user,"Employee restored from Trash","employee",id,{faceEnrollmentRequired:true});return json({ok:true,restored:true,faceEnrollmentRequired:true});
+    requireAdmin(user);
+    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+    if(!employee)throw new ApiError(404,"Employee was not found in Trash.");
+    const active=employee.status==="active"?1:0;
+    const results=await db.batch([
+     db.prepare("UPDATE employees SET deleted_at=NULL,deleted_by=NULL,updated_at=? WHERE id=? AND deleted_at IS NOT NULL").bind(now,id),
+     db.prepare("UPDATE users SET is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL)").bind(active,now,id,id)
+    ]);
+    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being restored. Refresh and try again.");
+    await audit(db,user,"Employee restored from Trash","employee",id,{restoredStatus:employee.status,faceEnrollmentRequired:true});
+    return json({ok:true,restored:true,status:employee.status,accountActive:Boolean(active),faceEnrollmentRequired:true});
    }
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});

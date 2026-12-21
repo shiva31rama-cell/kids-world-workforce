@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation, type LocationFix } from "@/lib/location";
-import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics } from "@/lib/face-recognition";
+import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -17,10 +17,21 @@ type EmployeeMatch = {
   designation: string;
   profileImageUrl?: string | null;
 };
+type GpsValidation = {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  distanceMeters: number;
+  radiusMeters: number;
+  maxAccuracyMeters: number;
+  withinGeofence: boolean;
+};
+
 type Candidate = {
   employee: EmployeeMatch;
   similarity: number;
-  margin: number;
+  sampleCount: number;
+  gps: GpsValidation;
   confirmationToken: string;
   expiresAt: string;
 };
@@ -58,16 +69,25 @@ type ScanResult = {
   receipt?: AttendanceReceipt | null;
   receiptVerified?: boolean;
   receiptError?: string;
+  gps?: GpsValidation;
 };
 
 const stages: { key: Stage; title: string; detail: string }[] = [
   { key: "liveness", title: "Live face check", detail: "Position, blink and anti-spoof signals" },
   { key: "location", title: "Workplace check", detail: "Validate the scanner device location" },
-  { key: "matching", title: "Employee match", detail: "Compare against encrypted face references" },
+  { key: "matching", title: "Selected employee match", detail: "Compare only this employee's enrolled face views" },
   { key: "saving", title: "Attendance record", detail: "Save the confirmed event" },
 ];
 
-export function AttendanceScanner({ onDone }: { onDone: () => void }) {
+export function AttendanceScanner({
+  employee,
+  onDone,
+  onCancel,
+}: {
+  employee: EmployeeMatch;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const [cameraFacing, setCameraFacing] = useState<"user" | "environment">("user");
@@ -75,9 +95,21 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<Stage>("ready");
-  const [faceProgressMessage, setFaceProgressMessage] = useState("Position one face inside the guide.");
+  const initialFaceProgress: LiveFaceProgressUpdate = {
+    message: "Position one face inside the guide.",
+    elapsedMs: 0,
+    timeoutMs: 20000,
+    framesAnalysed: 0,
+    detectedFaces: 0,
+    inferenceMs: 0,
+    averageInferenceMs: 0,
+  };
+  const [faceProgress, setFaceProgress] = useState<LiveFaceProgressUpdate>(initialFaceProgress);
+  const faceScanStartedAt = useRef<number | null>(null);
   const [scanDiagnostics, setScanDiagnostics] = useState<ScanDiagnostics | null>(null);
+  const [faceScanClockActive, setFaceScanClockActive] = useState(false);
   const [locationStatus, setLocationStatus] = useState("");
+  const [gpsValidation, setGpsValidation] = useState<GpsValidation | null>(null);
   const [error, setError] = useState("");
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
@@ -146,14 +178,30 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
     void video.current.play().catch(() => setError("The camera preview could not start. Check camera permission and retry."));
   }, [open, cameraFacing]);
 
+  // Keep elapsed time moving even when the device takes several seconds to analyse a frame.
+  useEffect(() => {
+    if (stage !== "liveness" || !busy || !faceScanClockActive || faceScanStartedAt.current === null) return;
+    const timer = window.setInterval(() => {
+      const startedAt = faceScanStartedAt.current;
+      if (startedAt === null) return;
+      setFaceProgress((current) => ({
+        ...current,
+        elapsedMs: Math.min(current.timeoutMs, Math.round(performance.now() - startedAt)),
+      }));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [stage, busy, faceScanClockActive]);
+
   const start = async (facing: "user" | "environment" = cameraFacing) => {
     setError("");
     setCandidate(null);
     setResult(null);
     setScanDiagnostics(null);
     setLocationStatus("");
+    setGpsValidation(null);
     locationFix.current = null;
-    setFaceProgressMessage("Position one face inside the guide.");
+    setGpsValidation(null);
+    setFaceProgress(initialFaceProgress);
     setStage("camera");
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access is unavailable in this browser. Open the application in a supported mobile browser over HTTPS.");
@@ -202,22 +250,37 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       // Both checks run at the same time. The backend still validates the GPS fix
       // before returning a match and again before writing the attendance event.
       const rules = await loadSettings();
+      if (controller.signal.aborted) throw new Error("Face verification was cancelled. Retry the scan.");
+      faceScanStartedAt.current = performance.now();
+      setFaceScanClockActive(true);
       const faceCapturePromise = captureLiveFaceDescriptor(
         activeVideo,
-        (message) => setFaceProgressMessage(message),
+        (progress) => setFaceProgress(progress),
         20000,
         controller.signal,
       );
       const gpsStartedAt = performance.now();
       const locationPromise = captureLocation(
         Number(rules.maxAccuracyMeters) || 35,
-        (accuracy) => setLocationStatus(`Improving GPS accuracy in parallel… current best ±${accuracy} m.`),
+        (accuracy) => {
+        setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m. Required: ±${Number(rules.maxAccuracyMeters) || 35} m or better.`);
+        setGpsValidation((current) => current ? { ...current, accuracyMeters: accuracy, withinGeofence: false } : null);
+      },
         25000,
         controller.signal,
       ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
       const [faceCapture, locationResult] = await Promise.all([faceCapturePromise, locationPromise]);
       const { fix, gpsMs } = locationResult;
       locationFix.current = fix;
+      setGpsValidation({
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        accuracyMeters: fix.accuracy,
+        distanceMeters: 0,
+        radiusMeters: Number(rules.radiusMeters) || 100,
+        maxAccuracyMeters: Number(rules.maxAccuracyMeters) || 35,
+        withinGeofence: false,
+      });
       setScanDiagnostics({
         ...faceCapture.diagnostics,
         gpsMs,
@@ -226,16 +289,18 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       stop();
 
       setStage("matching");
-      setLocationStatus("Comparing the live descriptor with enrolled employee references…");
+      setLocationStatus("Verifying this device is inside the saved workplace boundary and comparing only the selected employee…");
       const matchingStartedAt = performance.now();
       const response = await api<any>("operator/face-match", {
         method: "POST",
-        body: jsonBody({ ...fix, descriptor: faceCapture.descriptor, eventType: mode }),
+        body: jsonBody({ ...fix, employeeId: employee.id, descriptor: faceCapture.descriptor, eventType: mode }),
       });
+      if (response.gps) setGpsValidation(response.gps as GpsValidation);
       setScanDiagnostics((current) => current
         ? { ...current, serverMatchMs: Math.round(performance.now() - matchingStartedAt) }
         : current);
       if (!response.matched) {
+        if (response.gps) setLocationStatus(`GPS verified: ±${Math.round(response.gps.accuracyMeters)} m accuracy, ${Math.round(response.gps.distanceMeters)} m from workplace pin (radius ${Math.round(response.gps.radiusMeters)} m).`);
         locationFix.current = null;
         const score = typeof response.topSimilarity === "number"
           ? ` Closest match score: ${Math.round(response.topSimilarity * 100)}% (a comparison score, not a probability).`
@@ -245,15 +310,18 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       setCandidate(response as Candidate);
       setMatchedAt(new Date().toISOString());
       setStage("review");
-      setLocationStatus("");
+      setLocationStatus(`GPS verified: ±${Math.round(response.gps.accuracyMeters)} m accuracy, ${Math.round(response.gps.distanceMeters)} m from workplace pin (radius ${Math.round(response.gps.radiusMeters)} m).`);
     } catch (cause) {
+      const wasCancelled = controller.signal.aborted;
       controller.abort();
       locationFix.current = null;
       setLocationStatus("");
       setStage("ready");
-      setError(cause instanceof Error ? cause.message : "Live face verification could not be completed.");
+      if (!wasCancelled) setError(cause instanceof Error ? cause.message : "Live face verification could not be completed.");
     } finally {
       if (scanAbort.current === controller) scanAbort.current = null;
+      faceScanStartedAt.current = null;
+      setFaceScanClockActive(false);
       setBusy(false);
     }
   };
@@ -303,7 +371,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
         receipt.attendanceId === saved.attendanceId &&
         receipt.eventId === saved.eventId,
       );
-      setResult({ ...saved, receipt, receiptVerified, receiptError });
+      setResult({ ...saved, receipt, receiptVerified, receiptError, gps: saved.gps || candidate.gps });
       setCandidate(null);
       locationFix.current = null;
       setStage("success");
@@ -320,13 +388,15 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const reset = () => {
     scanAbort.current?.abort();
     scanAbort.current = null;
+    faceScanStartedAt.current = null;
+    setFaceScanClockActive(false);
     locationFix.current = null;
     stop();
     setCandidate(null);
     setResult(null);
     setError("");
     setLocationStatus("");
-    setFaceProgressMessage("Position one face inside the guide.");
+    setFaceProgress(initialFaceProgress);
     setScanDiagnostics(null);
     setStage("ready");
   };
@@ -334,6 +404,10 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
   const stageIndex: Record<Stage, number> = {
     ready: -1, camera: 0, liveness: 0, location: 1, matching: 2, review: 2, saving: 3, success: 4,
   };
+  const scanWindowPercent = Math.min(
+    100,
+    Math.round((faceProgress.elapsedMs / Math.max(1, faceProgress.timeoutMs)) * 100),
+  );
 
   return (
     <section className={card + " overflow-hidden !p-0"}>
@@ -342,7 +416,8 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
           <div>
             <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-cyan-300">KIDS WORLD · IDENTITY DESK</p>
             <h2 className="mt-2 text-xl font-extrabold tracking-tight sm:text-2xl">Face attendance</h2>
-            <p className="mt-1 max-w-xl text-sm leading-5 text-slate-300">Live face verification for employee check-in and check-out.</p>
+            <p className="mt-1 max-w-xl text-sm leading-5 text-slate-300">Live face verification for the selected employee only.</p>
+            <p className="mt-2 text-sm font-bold text-white">{employee.fullName} · {employee.employeeCode}</p>
           </div>
           <div className="grid h-12 w-12 place-items-center rounded-2xl border border-white/15 bg-white/10 text-cyan-200">
             <ScanFace size={25}/>
@@ -367,7 +442,14 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
           <div className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-950">
             {open ? (
               <div className="relative">
-                <video ref={video} autoPlay muted playsInline className="aspect-[4/3] max-h-[620px] min-h-[230px] w-full object-cover sm:min-h-[320px]"/>
+                <video
+                  ref={video}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="aspect-[4/3] max-h-[620px] min-h-[230px] w-full object-cover sm:min-h-[320px]"
+                  style={{ transform: cameraFacing === "user" ? "scaleX(-1)" : undefined }}
+                />
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
                   <div className="relative h-[min(58vw,250px)] w-[min(58vw,250px)] rounded-[46%] border-[3px] border-cyan-300/90 shadow-[0_0_0_999px_rgba(2,6,23,.28)]">
                     <span className="absolute -left-1 -top-1 h-6 w-6 rounded-tl-xl border-l-4 border-t-4 border-white"/>
@@ -396,6 +478,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
             {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy}><Camera size={16}/> Open face camera</button>}
             {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy || !modelReady}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Verifying face + GPS…</> : !modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Capture & verify face</>}</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
+            {open && busy && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
             {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm attendance"}</button>}
             {(candidate || result || error) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>New scan</button>}
             {!open && !candidate && !result && error && <button type="button" className={outline + " min-h-11"} onClick={() => void start("user")}>Retry camera</button>}
@@ -403,9 +486,24 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
           {open && stage === "liveness" && (
             <div className="rounded-2xl border border-cyan-200 bg-cyan-50 p-4">
-              <div className="flex items-center gap-2 text-sm font-bold text-cyan-950"><LoaderCircle size={15} className="animate-spin"/> Live verification in progress</div>
-              <p className="mt-2 text-sm text-cyan-950">{faceProgressMessage}</p>
-              <p className="mt-2 text-[11px] leading-4 text-cyan-800">This is a live status message, not a match-confidence percentage. Keep one face centred and follow the instruction.</p>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-cyan-950"><LoaderCircle size={15} className="animate-spin"/> Live verification in progress</div>
+                <span className="rounded-full bg-white px-2.5 py-1 text-xs font-bold text-cyan-900">{faceProgress.framesAnalysed} frames</span>
+              </div>
+              <p className="mt-2 text-sm text-cyan-950">{faceProgress.message}</p>
+              <div className="mt-3 flex items-center justify-between text-[11px] font-semibold text-cyan-900">
+                <span>Time window used</span>
+                <span>{(faceProgress.elapsedMs / 1000).toFixed(1)}s / {(faceProgress.timeoutMs / 1000).toFixed(0)}s · {scanWindowPercent}%</span>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-cyan-100" role="progressbar" aria-label="Face scan time window used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={scanWindowPercent}>
+                <div className="h-full rounded-full bg-cyan-700 transition-[width] duration-200" style={{ width: `${scanWindowPercent}%` }}/>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-cyan-900 sm:grid-cols-3">
+                <p>Faces in latest frame: <strong>{faceProgress.detectedFaces}</strong></p>
+                <p>Latest analysis: <strong>{faceProgress.inferenceMs} ms</strong></p>
+                <p>Average analysis: <strong>{faceProgress.averageInferenceMs} ms</strong></p>
+              </div>
+              <p className="mt-2 text-[11px] leading-4 text-cyan-800">The bar shows time used, not recognition accuracy. Scanning can finish before the 20-second limit as soon as all checks pass.</p>
             </div>
           )}
           {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2"><LoaderCircle size={15} className="animate-spin"/>{locationStatus}</span></div>}
@@ -415,8 +513,17 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
 
         <aside className="space-y-3">
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900"><MapPin size={17} className="text-blue-700"/> Workplace validation</div>
-            <p className="mt-1 text-xs leading-5 text-slate-500">The scanner device must pass the saved workplace geofence before attendance is recorded.</p>
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900"><MapPin size={17} className="text-blue-700"/> Workplace GPS check</div>
+            <p className="mt-1 text-xs leading-5 text-slate-500">The server checks the live GPS point, its uncertainty and the saved workplace geofence. Attendance is not recorded if any check fails.</p>
+            {gpsValidation && (
+              <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                <p className={gpsValidation.withinGeofence ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>{gpsValidation.withinGeofence ? "GPS accepted by server" : "GPS fix captured — server check pending"}</p>
+                <p className="mt-2 text-slate-700">Accuracy: <strong>±{Math.round(gpsValidation.accuracyMeters)} m</strong> · Required: <strong>±{Math.round(gpsValidation.maxAccuracyMeters)} m or better</strong></p>
+                {gpsValidation.withinGeofence && <p className="mt-1 text-slate-700">Workplace distance: <strong>{Math.round(gpsValidation.distanceMeters)} m</strong> · Allowed radius: <strong>{Math.round(gpsValidation.radiusMeters)} m</strong></p>}
+                <p className="mt-1 break-all text-[10px] text-slate-500">{gpsValidation.latitude.toFixed(6)}, {gpsValidation.longitude.toFixed(6)}</p>
+                <a className="mt-2 inline-block font-semibold text-blue-700 underline" href={`https://www.google.com/maps?q=${gpsValidation.latitude},${gpsValidation.longitude}`} target="_blank" rel="noreferrer">View reported GPS point in Maps</a>
+              </div>
+            )}
           </div>
           <div className="rounded-2xl border border-slate-200 p-4">
             <h3 className="text-sm font-bold text-slate-900">Verification progress</h3>
@@ -493,6 +600,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
             <p><span className="text-xs text-slate-500">GPS uncertainty</span><br/><strong>±{Math.round(result.accuracyMeters)} m</strong></p>
           </div>
           <div className="mt-4 rounded-xl border border-emerald-200 bg-white p-3">
+            {result.gps && <div className="mb-3 rounded-lg bg-emerald-50 p-2 text-xs text-emerald-900"><strong>GPS verified:</strong> ±{Math.round(result.gps.accuracyMeters)} m accuracy · {Math.round(result.gps.distanceMeters)} m from workplace pin · {Math.round(result.gps.radiusMeters)} m allowed radius. <a className="ml-1 underline" href={`https://www.google.com/maps?q=${result.gps.latitude},${result.gps.longitude}`} target="_blank" rel="noreferrer">View map</a></div>}
             <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">Server record receipt</p>
             <p className="mt-2 text-[11px] text-slate-500">Attendance record ID</p>
             <p className="break-all font-mono text-xs font-semibold text-slate-800">{result.attendanceId}</p>
@@ -505,6 +613,7 @@ export function AttendanceScanner({ onDone }: { onDone: () => void }) {
       )}
 
       <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
+        <div className="mb-3 flex justify-end"><button type="button" className={outline + " min-h-9"} onClick={onCancel} disabled={busy}>Back to employee list</button></div>
         <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> The live camera frame is processed on this device and is not uploaded or saved as a photo/video; a numeric face descriptor is sent to the server for matching. Blink and anti-spoof/liveness signals are browser-side checks, not certified liveness detection or proof against a modified browser. The server writes a timestamped attendance event with GPS and an Admin audit row, then the scanner reads that record back. Test printed images, screen replay, recorded video and real devices before relying on attendance for payroll or disciplinary decisions.</p>
       </div>
     </section>

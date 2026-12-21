@@ -8,7 +8,8 @@ Employee management and face-based attendance for one workplace.
 ## Product scope
 
 - One Admin workspace and employee accounts. The only stored account roles are `admin` and `employee`; employee role is assigned by the server during registration.
-- Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, profile photo and face-matching consent.
+- Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, Active/Inactive account status, profile photo and face-matching consent. Status changes enable/disable the linked login and revoke existing sessions.
+- Employee and holiday Trash: move records to Trash, restore employee records with their preserved Active/Inactive status, or permanently purge trashed records. Employee purge removes linked attendance rows/events, leave requests, supporting documents, profile images, evidence files, face templates, scan challenges and QR credentials; a minimal admin deletion audit is retained. The linked login row is anonymised and disabled only where needed to preserve historical foreign-key attribution.
 - Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
 - Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
 - Front/rear camera switching, a pre-warmed and browser-cached face engine, 720px descriptor preprocessing, quality-gated 3–5-view face enrollment, blink/anti-spoof/liveness signals, per-stage scan diagnostics, server-side descriptor comparison, short-lived confirmation and workplace geofence validation.
@@ -16,6 +17,7 @@ Employee management and face-based attendance for one workplace.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
 - Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
+- Permanent employee deletion requires the exact employee ID plus an audit reason; permanent holiday deletion requires an explicit phrase and audit reason. Only records already in Trash can be permanently removed. This is irreversible and must be used in line with applicable employment/payroll record-retention rules.
 
 ## Technology
 
@@ -101,12 +103,12 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 - Evaluate InsightFace, Silent-Face-Anti-Spoofing and DeepFace only after exact model-weight provenance, model licences, inference preprocessing and target-device runtime are verified. See [BIOMETRIC-MODEL-DECISION.md](docs/BIOMETRIC-MODEL-DECISION.md).
 - Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
 - Attendance correction workflow and safe recovery if a scan fails or is recorded incorrectly.
-- Permanent data-erasure design that accounts for D1 foreign keys, R2 objects, exports and Cloudflare Time Travel.
+- Confirm retention and recovery handling for exported files and Cloudflare Time Travel snapshots; application-level employee/holiday deletion now removes linked D1 rows and tracked R2 objects while retaining a minimal audit.
 - Storage measurement/monitoring for D1 and R2.
 - Written data retention, consent and offboarding policies.
 - Backup and restore drill.
 - Updated operator and employee onboarding instructions.
 
-See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) and [docs/CLIENT-PREREQUISITES.md](docs/CLIENT-PREREQUISITES.md).
+See [docs/EMPLOYEE-RECORD-LIFECYCLE.md](docs/EMPLOYEE-RECORD-LIFECYCLE.md), [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) and [docs/CLIENT-PREREQUISITES.md](docs/CLIENT-PREREQUISITES.md).
 
 Never commit employee records, photos, descriptors, passwords, tokens or secrets.
