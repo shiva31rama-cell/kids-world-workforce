@@ -252,9 +252,13 @@ function assessFaceImageQuality(
  * evaluated independently; only the normalized mean descriptor is sent/stored.
  * Source images remain in browser memory and are not uploaded by this helper.
  */
-export async function extractFaceDescriptorFromSamples(samples: Blob[]): Promise<number[]> {
+/**
+ * Keep each camera angle as its own descriptor. Averaging front and side
+ * descriptors can blur their differences and make matching less reliable.
+ */
+export async function extractFaceDescriptorsFromSamples(samples: Blob[]): Promise<number[][]> {
   if (samples.length < 3 || samples.length > 5) {
-    throw new Error("Select 3–5 clear photos of the same employee: one straight-on and two slightly turned views.");
+    throw new Error("Select 3–5 clear photos of the same employee: one straight-on and two to four side views.");
   }
 
   const descriptors: number[][] = [];
@@ -266,7 +270,12 @@ export async function extractFaceDescriptorFromSamples(samples: Blob[]): Promise
       throw new Error(`Face sample ${index + 1} of ${samples.length}: ${detail}`);
     }
   }
+  return descriptors;
+}
 
+/** Backwards-compatible helper for older callers that need a single pooled vector. */
+export async function extractFaceDescriptorFromSamples(samples: Blob[]): Promise<number[]> {
+  const descriptors = await extractFaceDescriptorsFromSamples(samples);
   const length = descriptors[0]?.length || 0;
   if (!length || descriptors.some((descriptor) => descriptor.length !== length)) {
     throw new Error("The face samples produced incompatible descriptors. Retake all samples.");
