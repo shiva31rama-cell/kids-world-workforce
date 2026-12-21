@@ -430,31 +430,39 @@ export default defineHandler(async(event:any)=>{
    const form=await req.formData(),file=form.get("file") as File|null,purpose=text(form.get("purpose"),30),target=text(form.get("employeeId"),80);
    if(!file||typeof file.arrayBuffer!=="function"||file.size<1)throw new ApiError(400,"Select a valid file.");
    let employeeId=user.employee_id;
-   if(purpose==="profile"||purpose==="employee-document"){requireAdmin(user);employeeId=target;}
+   if(purpose==="profile"||purpose==="employee-document"||purpose==="face-sample"){requireAdmin(user);employeeId=target;}
    else if(purpose!=="request-evidence"||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
    const targetEmployee=employeeId
-    ?user.role==="admin"
-      ?await db.prepare("SELECT id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first()
-      :await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+    ?purpose==="face-sample"
+      ?await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+      :user.role==="admin"
+        ?await db.prepare("SELECT id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first()
+        :await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
     :null;
-   if(!targetEmployee)throw new ApiError(404,"Employee was not found or is in Trash.");
-   const isDocument=purpose==="employee-document",maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   if(!targetEmployee)throw new ApiError(404,"Employee was not found, is Inactive, or is in Trash.");
+   const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   if(isFaceSample&&!["left","right","other"].includes(viewType))throw new ApiError(400,"Choose a left, right or additional face view.");
    if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
    const bytes=new Uint8Array(await file.arrayBuffer());
    const jpeg=file.type==="image/jpeg"&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
    const png=file.type==="image/png"&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
    const webp=file.type==="image/webp"&&String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP";
    const pdf=file.type==="application/pdf"&&String.fromCharCode(...bytes.slice(0,4))==="%PDF";
-   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="request-evidence")&&(jpeg||png||webp);
+   const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="request-evidence"||isFaceSample)&&(jpeg||png||webp);
    if(!valid)throw new ApiError(415,isDocument?"Use a valid PDF, JPEG, PNG or WebP document.":"Use a valid JPEG, PNG or WebP image.");
-   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
-   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
+   const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":isFaceSample?"face-samples/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
+   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,...(isFaceSample?{viewType}:{}),uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
    if(purpose==="profile"){
     const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
     await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,now,employeeId).run();
     if(previous?.profile_image_key&&previous.profile_image_key!==key){
-     await db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId).run();
-     await db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId).run();
+     const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
+     await db.batch([
+      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
+      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
+      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
+     ]);
+     for(const sample of oldSamples.results||[])if(sample.storage_key){try{await env.MEDIA.delete(String(sample.storage_key));}catch(error){console.error("Replaced profile face sample cleanup failed",sample.storage_key,error);}}
     }
    }
    if(isDocument)await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now).run();
@@ -569,13 +577,14 @@ export default defineHandler(async(event:any)=>{
     if(confirmation!==employee.employee_code)throw new ApiError(400,"Type the exact employee ID to confirm permanent deletion.");
     if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
 
-    const [account,documents,requests,days,events,templates,challenges,qrCredentials,operatorGrants]=await Promise.all([
+    const [account,documents,requests,days,events,templates,faceSamples,challenges,qrCredentials,operatorGrants]=await Promise.all([
      db.prepare("SELECT id FROM users WHERE employee_id=? LIMIT 1").bind(id).first(),
      db.prepare("SELECT storage_key FROM employee_documents WHERE employee_id=?").bind(id).all(),
      db.prepare("SELECT evidence_key FROM absence_requests WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
      db.prepare("SELECT check_in_evidence_key,check_out_evidence_key FROM attendance_days WHERE employee_id=?").bind(id).all(),
      db.prepare("SELECT evidence_key FROM attendance_events WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
      db.prepare("SELECT COUNT(*) count FROM employee_face_templates WHERE employee_id=?").bind(id).first(),
+     db.prepare("SELECT COUNT(*) count FROM employee_face_samples WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM face_scan_challenges WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM employee_qr_credentials WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM attendance_operator_access WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1)").bind(id).first()
@@ -598,9 +607,10 @@ export default defineHandler(async(event:any)=>{
     }
 
     const accountId=account?.id||null;
-    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
+    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
     const statements=[
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
