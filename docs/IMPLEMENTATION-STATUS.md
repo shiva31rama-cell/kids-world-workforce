@@ -12,8 +12,8 @@ This file describes the current source in `feature/centralized-biometric-attenda
 | Authentication | HTTP-only sessions, PBKDF2-SHA-256 password hashing, forced initial password change |
 | Profile images/documents | Private R2 upload/read routes with type/signature and size validation |
 | Face enrolment | Browser quality-checks 3–5 distinct face samples (profile photo plus 2–4 additional views), generates descriptors and stores only a normalized pooled descriptor; D1 stores it with AES-GCM encryption and consent metadata. Additional sample images are not uploaded by the enrollment helper. |
-| Face attendance | Front/rear camera selection, face-only model warmup, browser model caching, 720px live-frame preprocessing, face framing/size/brightness/blur gates, blink plus two consecutive anti-spoof/liveness samples, face descriptor match, short-lived one-use confirmation and Admin visual confirmation. Face, blink, GPS and server-match timings are shown as device diagnostics. |
-| Location | GPS collection runs in parallel with face analysis; a fix is reused only while fresh, otherwise recaptured. Server enforces a 60-second age limit, accuracy and Haversine geofence checks |
+| Face attendance | Front/rear camera selection, face-only model warmup, browser model caching, 720px live-frame preprocessing, face framing/size/brightness/blur gates, two completed blinks, two consecutive anti-spoof/liveness samples and face descriptor matching. Continuous mode waits for the employee to leave the frame before accepting the next person. A bounded in-memory queue runs up to two authenticated server match/confirm jobs concurrently; the server identifies across all enrolled employees, infers check-in/check-out from that employee's daily record, automatically saves a unique match, and the scanner reads the receipt back from D1. A single-scan operator-review path remains. Face, GPS and server timings remain diagnostic values. |
+| Location | A fresh GPS fix is acquired alongside each continuous face capture. Server enforces a 60-second age limit, configured accuracy and Haversine geofence checks. A failed GPS fix prevents that job from being marked. |
 | Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
 | Employee portal | Own profile, attendance, requests and monthly report |
@@ -29,6 +29,11 @@ This file describes the current source in `feature/centralized-biometric-attenda
 - Browser-side liveness signals are not a security boundary. A modified client or direct API caller with an authorized Admin session may bypass them.
 - The face model's matching thresholds and new image-quality heuristics have not been calibrated on a representative employee/device population. The descriptor space remains `human-3.3.6-faceres-720-v1`; multi-sample enrollment pools 3–5 descriptors but retains the existing 1024-value descriptor format.
 - The library's liveness/anti-spoof models are not certified presentation-attack detection. Pre-warming and caching improve responsiveness only; they do not strengthen the security level of those models.
+- Continuous mode is an in-memory browser queue, not a durable Cloudflare Queue. The browser keeps up to two server jobs active, limits the pending workload, and pauses camera capture when the tab is hidden. Page close/reload can interrupt work that has not been submitted. There is no durable retry queue or guaranteed background processing.
+- A normal browser page cannot continue camera capture/GPS while the user switches to another application or backgrounds/closes the browser. The screen wake lock only prevents screen dimming while the page remains visible. Always-on background scanning requires a native Android app with a correctly implemented foreground service.
+- Raw live frames are processed in browser memory and are not stored as temporary screenshots or uploaded to R2. Only a live face descriptor is sent to the authenticated Worker for comparison. Unknown/ambiguous results retain a status and reason, not a retained image.
+- Continuous mode auto-saves a unique match after the backend returns a one-use challenge; this removes the per-person operator confirmation step. The current similarity thresholds are still uncalibrated. This mode is not approved for unsupervised payroll or disciplinary use until an onsite pilot measures false accepts/rejects and confirms the operator's exception workflow.
+- The 100 employee / 10 minute target has not been benchmarked. Camera capture is sequential; two backend jobs are processed concurrently. Actual throughput depends on phone inference latency, GPS acquisition, how quickly employees move through the frame and network/server response times.
 - The database receipt proves that the API can read back the saved attendance event and its audit row. It does not prove that the camera feed was genuine or that GPS cannot be spoofed.
 - GPS can be spoofed on compromised devices and validates the scanner device location, not the employee's physical location.
 - No QR or employee self-punch fallback is offered.
@@ -58,7 +63,9 @@ This file describes the current source in `feature/centralized-biometric-attenda
 1. Review and approve employee privacy notice, informed consent, retention and deletion policy.
 2. Review the exact licence of the library and every model/weight used.
 3. Build automated tests for authentication, role restrictions, attendance transitions, reports, GPS, leave, file access and face confirmation.
-4. Test actual Android phones and browsers, including print, screen replay and recorded-video presentation attempts.
+4. Test actual Android phones and browsers, including print, screen replay and recorded-video presentation attempts. Run a controlled 10-, 50- and 100-person continuous-session timing test and record capture, GPS, match, confirmation and receipt latencies.
+5. Test check-in and check-out inference with mixed states: no check-in, check-in/no checkout, already completed, inactive, trashed, ambiguous and unknown people. Verify duplicate attempts cannot create a second event.
+6. Keep the browser in the foreground during the web scanner pilot. Build a separate native Android foreground-service app only if background camera/GPS is a hard requirement.
 5. Verify employee photo privacy and D1/R2 deletion behaviour.
 6. Add an attendance correction and recovery path.
 7. Export and restore a test database and R2 objects.
