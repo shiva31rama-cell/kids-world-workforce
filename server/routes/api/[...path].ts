@@ -375,36 +375,82 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="operator/face-match"){
    requireAdmin(user);
    const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
-   const employeeId=text(body.employeeId,80);
    if(!kind)throw new ApiError(400,"Select check-in or check-out.");
-   if(!employeeId)throw new ApiError(400,"Select an employee before starting attendance verification.");
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
    const loc=await location(db,body);
    const gps={latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true};
-   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,profile_image_key FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first();
-   if(!employee)throw new ApiError(404,"The selected employee is no longer Active or was moved to Trash.");
-   const [front,sideViews]=await Promise.all([
-    db.prepare("SELECT descriptor_ciphertext,descriptor_iv FROM employee_face_templates WHERE employee_id=? AND model_version=?").bind(employeeId,FACE_MODEL_VERSION).first(),
-    db.prepare("SELECT descriptor_ciphertext,descriptor_iv,view_type FROM employee_face_samples WHERE employee_id=? AND model_version=? ORDER BY view_type,created_at").bind(employeeId,FACE_MODEL_VERSION).all()
-   ]);
-   if(!front)throw new ApiError(409,"This employee has no compatible front-view face reference. Open their profile, edit the face references and enrol again.");
-   if(!(sideViews.results||[]).some((view:any)=>view.view_type==="left")||!(sideViews.results||[]).some((view:any)=>view.view_type==="right"))throw new ApiError(409,"This employee must be re-enrolled with a front photo plus left and right face views before attendance can be taken.");
-   const storedViews:any[]=[front,...(sideViews.results||[])];
-   let bestSimilarity=0;
-   for(const view of storedViews){
+
+   // Identify the person against every active employee with a current-version,
+   // complete front + left + right template. Never trust a client-selected ID.
+   const enrolledRows=await db.prepare(`
+    SELECT e.id employee_id,e.employee_code,e.full_name,e.designation,e.profile_image_key,
+     'front' view_type,ft.descriptor_ciphertext,ft.descriptor_iv
+    FROM employees e
+    JOIN employee_face_templates ft ON ft.employee_id=e.id AND ft.model_version=?
+    WHERE e.status='active' AND e.deleted_at IS NULL
+    UNION ALL
+    SELECT e.id employee_id,e.employee_code,e.full_name,e.designation,e.profile_image_key,
+     fs.view_type,fs.descriptor_ciphertext,fs.descriptor_iv
+    FROM employees e
+    JOIN employee_face_samples fs ON fs.employee_id=e.id AND fs.model_version=?
+    WHERE e.status='active' AND e.deleted_at IS NULL AND fs.view_type IN ('left','right')
+    ORDER BY employee_id,view_type
+   `).bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION).all();
+   const rows:any[]=enrolledRows.results||[];
+   if(!rows.length)return json({matched:false,reason:"No active employees have a current-version face template. Complete face enrollment before taking attendance.",gps});
+
+   // Decrypt in parallel to avoid a serial D1/crypto round-trip for every person.
+   // A damaged record is skipped; if every record fails, report a key/configuration error.
+   let decryptFailures=0;
+   const decoded=await Promise.all(rows.map(async(row:any)=>{
     try{
-     const stored=await decryptFaceDescriptor(view.descriptor_ciphertext,view.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
-     bestSimilarity=Math.max(bestSimilarity,faceDescriptorSimilarity(descriptor,stored));
-    }catch(error){console.error("Employee face view could not be decrypted",employeeId,error);throw new ApiError(503,"A stored face view could not be read. Check the face encryption secret; no attendance was recorded.");}
+     const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     return {row,face};
+    }catch(error){
+     decryptFailures+=1;
+     console.error("Employee face reference could not be decrypted",row.employee_id,error);
+     return null;
+    }
+   }));
+   const usable=decoded.filter(Boolean) as Array<{row:any;face:number[]}>;
+   if(!usable.length&&decryptFailures)throw new ApiError(503,"Face references could not be decrypted. Check the configured face-template encryption key; no attendance was recorded.");
+
+   const grouped=new Map<string,any>();
+   for(const item of usable){
+    const row=item.row;
+    let candidate=grouped.get(row.employee_id);
+    if(!candidate){
+     candidate={
+      employee:{id:row.employee_id,employeeCode:row.employee_code,fullName:row.full_name,designation:row.designation,profileImageUrl:row.profile_image_key?"/api/files?key="+encodeURIComponent(row.profile_image_key):null},
+      bestSimilarity:0,sampleCount:0,views:new Set<string>()
+     };
+     grouped.set(row.employee_id,candidate);
+    }
+    candidate.sampleCount+=1;
+    candidate.views.add(row.view_type);
+    candidate.bestSimilarity=Math.max(candidate.bestSimilarity,faceDescriptorSimilarity(descriptor,item.face));
    }
-   if(bestSimilarity<0.62){
-    return json({matched:false,reason:"The live face did not match the selected employee's enrolled views. Check the selected profile, lighting and camera framing.",topSimilarity:bestSimilarity,sampleCount:storedViews.length,gps});
+   const ranked=Array.from(grouped.values())
+    .filter((candidate:any)=>candidate.views.has("front")&&candidate.views.has("left")&&candidate.views.has("right"))
+    .sort((a:any,b:any)=>b.bestSimilarity-a.bestSimilarity);
+   if(!ranked.length)return json({matched:false,reason:"No active employee has a complete front, left and right face enrollment. Complete the missing face references first.",gps});
+
+   const best=ranked[0],second=ranked[1]||null;
+   const minSimilarity=0.62;
+   const minMargin=0.08;
+   const margin=best.bestSimilarity-(second?.bestSimilarity||0);
+   if(best.bestSimilarity<minSimilarity){
+    return json({matched:false,reason:"No employee passed the current face-match threshold. Improve the reference photos and lighting, then scan again.",topSimilarity:best.bestSimilarity,sampleCount:best.sampleCount,gps});
    }
+   if(second&&margin<minMargin){
+    return json({matched:false,reason:"The two closest employee matches are too similar to identify safely. Do not record attendance; move other people out of the camera view and retry.",topSimilarity:best.bestSimilarity,secondSimilarity:second.bestSimilarity,matchMargin:margin,gps});
+   }
+
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
-   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,employeeId,user.id,kind,bestSimilarity,expiresAt,now.toISOString()).run();
-   return json({matched:true,employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation,profileImageUrl:employee.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null},similarity:bestSimilarity,sampleCount:storedViews.length,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
+   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employee.id,user.id,kind,best.bestSimilarity,expiresAt,now.toISOString()).run();
+   return json({matched:true,employee:best.employee,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
   if(method==="POST"&&path==="operator/face-confirm"){
    requireAdmin(user);
