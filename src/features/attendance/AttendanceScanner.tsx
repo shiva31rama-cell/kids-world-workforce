@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Camera, CheckCircle2, Clock3, LoaderCircle, MapPin, RotateCcw,
+  Camera, CheckCircle2, LoaderCircle, MapPin, RotateCcw,
   ScanFace, ShieldCheck, UserRoundCheck
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
@@ -29,6 +29,7 @@ type GpsValidation = {
 
 type Candidate = {
   employee: EmployeeMatch;
+  eventType: ScanEvent;
   similarity: number;
   sampleCount: number;
   gps: GpsValidation;
@@ -73,7 +74,7 @@ type ScanResult = {
 };
 
 const stages: { key: Stage; title: string; detail: string }[] = [
-  { key: "liveness", title: "Live face check", detail: "Position, blink and anti-spoof signals" },
+  { key: "liveness", title: "Live face check", detail: "Position, two blinks and anti-spoof signals" },
   { key: "location", title: "Workplace check", detail: "Validate the scanner device location" },
   { key: "matching", title: "Identify employee", detail: "Compare against all active, enrolled employees" },
   { key: "saving", title: "Attendance record", detail: "Save the confirmed event" },
@@ -91,12 +92,11 @@ export function AttendanceScanner({
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const [cameraFacing, setCameraFacing] = useState<"user" | "environment">("user");
-  const [mode, setMode] = useState<ScanEvent>("check_in");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<Stage>("ready");
   const initialFaceProgress: LiveFaceProgressUpdate = {
-    message: "Position one face inside the guide.",
+    message: "Position one face inside the guide, then blink twice.",
     elapsedMs: 0,
     timeoutMs: 20000,
     framesAnalysed: 0,
@@ -293,7 +293,7 @@ export function AttendanceScanner({
       const matchingStartedAt = performance.now();
       const response = await api<any>("operator/face-match", {
         method: "POST",
-        body: jsonBody({ ...fix, descriptor: faceCapture.descriptor, eventType: mode }),
+        body: jsonBody({ ...fix, descriptor: faceCapture.descriptor }),
       });
       if (response.gps) setGpsValidation(response.gps as GpsValidation);
       setScanDiagnostics((current) => current
@@ -424,13 +424,8 @@ export function AttendanceScanner({
             <ScanFace size={25}/>
           </div>
         </div>
-        <div className="mt-5 flex w-full max-w-sm rounded-xl border border-white/15 bg-white/10 p-1 sm:inline-flex">
-          <button type="button" onClick={() => { setMode("check_in"); reset(); }} className={"min-w-0 flex-1 rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm " + (mode === "check_in" ? "bg-white text-slate-950 shadow" : "text-slate-200 hover:bg-white/10")}>
-            <span className="inline-flex items-center gap-2"><CheckCircle2 size={15}/> Check in</span>
-          </button>
-          <button type="button" onClick={() => { setMode("check_out"); reset(); }} className={"min-w-0 flex-1 rounded-lg px-2 py-2 text-xs font-bold transition sm:px-4 sm:text-sm " + (mode === "check_out" ? "bg-white text-slate-950 shadow" : "text-slate-200 hover:bg-white/10")}>
-            <span className="inline-flex items-center gap-2"><Clock3 size={15}/> Check out</span>
-          </button>
+        <div className="mt-5 max-w-2xl rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs leading-5 text-slate-200">
+          Automatic attendance action: employees without today's check-in are marked as check-in; employees with a check-in but no check-out are marked as check-out. Employees who already completed both are rejected. The operator still reviews each match before saving.
         </div>
       </div>
 
@@ -480,7 +475,7 @@ export function AttendanceScanner({
             {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy || !modelReady}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Verifying face + GPS…</> : !modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Capture & verify face</>}</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
             {open && busy && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
-            {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm & save attendance"}</button>}
+            {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : `Confirm ${candidate.eventType === "check_in" ? "check-in" : "check-out"} & save`}</button>}
             {result && !employee && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => { reset(); void start("user"); }} disabled={busy}><Camera size={15}/> Scan next employee</button>}
             {(candidate || error || (result && employee)) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>{result && employee ? "Scan again" : "New scan"}</button>}
             {!open && !candidate && !result && error && <button type="button" className={outline + " min-h-11"} onClick={() => void start("user")}>Retry camera</button>}
@@ -571,7 +566,7 @@ export function AttendanceScanner({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <span className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-100 text-emerald-700"><UserRoundCheck size={20}/></span>
-              <div><p className="text-sm font-extrabold text-emerald-950">Employee match found</p><p className="text-xs text-emerald-800">Review the person and profile photo before confirming.</p></div>
+              <div><p className="text-sm font-extrabold text-emerald-950">Employee match found</p><p className="text-xs text-emerald-800">Suggested action: {candidate.eventType === "check_in" ? "Check-in" : "Check-out"}. Review the person and profile photo before confirming.</p></div>
             </div>
             <span className="rounded-full bg-white px-3 py-1.5 text-xs font-bold text-emerald-800">Match pending confirmation</span>
           </div>
