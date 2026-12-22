@@ -776,13 +776,13 @@ return json({month,branchId,elapsedThrough:
 
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
     requireAdmin(user);
-    const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500),holiday=await db.prepare("SELECT id,holiday_date FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+     const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500),holiday=await db.prepare("SELECT id,holiday_date FROM branch_holidays WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId).first();
     if(!holiday)throw new ApiError(404,"Only holidays already in Trash can be permanently deleted.");
     if(confirmation!=="DELETE HOLIDAY")throw new ApiError(400,"Type DELETE HOLIDAY exactly to confirm.");
     if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
     const now=new Date().toISOString();
     const results=await db.batch([
-     db.prepare("DELETE FROM holidays WHERE id=? AND deleted_at IS NOT NULL").bind(id),
+     db.prepare("DELETE FROM branch_holidays WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now)
     ]);
     if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Holiday changed while being deleted. Refresh Trash and try again.");
@@ -792,14 +792,14 @@ return json({month,branchId,elapsedThrough:
    if(method==="GET"&&path==="trash"){
     requireAdmin(user);
     const [employees,holidays]=await Promise.all([
-     db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.designation,e.status,e.deleted_at,(SELECT COUNT(*) FROM attendance_days a WHERE a.employee_id=e.id) attendance_days_count,(SELECT COUNT(*) FROM attendance_events v WHERE v.employee_id=e.id) attendance_events_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count,(SELECT COUNT(*) FROM absence_requests r WHERE r.employee_id=e.id) request_count FROM employees e WHERE e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC").all(),
-     db.prepare("SELECT id,holiday_date,name,deleted_at FROM holidays WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC").all()
+      db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.designation,e.status,e.deleted_at,(SELECT COUNT(*) FROM attendance_days a WHERE a.employee_id=e.id) attendance_days_count,(SELECT COUNT(*) FROM attendance_events v WHERE v.employee_id=e.id) attendance_events_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count,(SELECT COUNT(*) FROM absence_requests r WHERE r.employee_id=e.id) request_count FROM employees e WHERE e.branch_id=? AND e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC").bind(branchId).all(),
+      db.prepare("SELECT id,holiday_date,name,deleted_at FROM branch_holidays WHERE branch_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC").bind(branchId).all()
     ]);
     return json({employees:employees.results||[],holidays:holidays.results||[]});
    }
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);
-    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+     const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId).first();
     if(!employee)throw new ApiError(404,"Employee was not found in Trash.");
     const active=employee.status==="active"?1:0;
     const results=await db.batch([
@@ -811,10 +811,10 @@ return json({month,branchId,elapsedThrough:
     return json({ok:true,restored:true,status:employee.status,accountActive:Boolean(active),faceEnrollmentRequired:true});
    }
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
-    requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});
+     requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE branch_holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});
    }
   if(method==="GET"&&path==="activity/trash"){
-   requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at,deleted_at FROM audit_events WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 250").all();return json({activity:r.results||[]});
+    requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at,deleted_at FROM audit_events WHERE branch_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 250").bind(branchId).all();return json({activity:r.results||[]});
   }
   if(parts[0]==="activity"&&parts.length===2&&method==="DELETE"){
    requireAdmin(user);const id=parts[1],now=new Date().toISOString();
@@ -841,7 +841,7 @@ return json({month,branchId,elapsedThrough:
    if(r[0]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
    return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId});
   }
-  if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 250").all();return json({activity:r.results||[]});}
+  if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events WHERE branch_id=? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 250").bind(branchId).all();return json({activity:r.results||[]});}
   return json({error:"API route was not found."},404);
  }catch(error){return errorResponse(error);}
 });
