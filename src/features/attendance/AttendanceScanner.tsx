@@ -479,7 +479,7 @@ export function AttendanceScanner({
             {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy || !modelReady}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Verifying face + GPS…</> : !modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Capture & verify face</>}</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
             {open && busy && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
-            {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm attendance"}</button>}
+            {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm & save attendance"}</button>}
             {(candidate || result || error) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>New scan</button>}
             {!open && !candidate && !result && error && <button type="button" className={outline + " min-h-11"} onClick={() => void start("user")}>Retry camera</button>}
           </div>
@@ -529,7 +529,7 @@ export function AttendanceScanner({
             <h3 className="text-sm font-bold text-slate-900">Verification progress</h3>
             <div className="mt-3 space-y-3">
               {stages.map((item, index) => {
-                const done = stage === "success" || (stageIndex[stage] > index) || (stage === "review" && index < 2);
+                const done = stage === "success" || (stageIndex[stage] > index) || (stage === "review" && index <= 2);
                 const active = !done && stage !== "ready" && stageIndex[stage] === index;
                 return <div key={item.key} className="flex items-start gap-3">
                   <span className={"mt-0.5 grid h-7 w-7 flex-none place-items-center rounded-full " + (done ? "bg-emerald-100 text-emerald-700" : active ? "bg-blue-100 text-blue-700" : "bg-slate-100 text-slate-400")}>
