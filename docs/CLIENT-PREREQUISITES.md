@@ -36,13 +36,13 @@ The current attendance method is face-based only. QR badge and employee self-pun
 
 Before real use:
 - After deploying the optimized `human-3.3.6-faceres-720-v1` pipeline, re-enrol every employee face template. Previous-version templates are intentionally not matched by the new pipeline.
-- Explain face processing and its purpose to employees.
-- Obtain and record informed consent.
-- Test every real device and camera.
-- Test normal lighting, poor lighting, glasses, camera angle and connection interruptions.
-- Test printed photographs, screen replay and recorded video.
-- Review false acceptance and false rejection results.
-- Agree what staff do if the Admin device, camera, internet or face model is unavailable.
+- Explain face processing and its purpose to employees and obtain/record informed consent.
+- The continuous scanner requires the Admin browser page to remain visible in the foreground. It requests a screen wake lock when available but pauses camera capture if the page is backgrounded. It does not scan while the operator uses ChatGPT, Chrome or YouTube in another app.
+- No raw live attendance screenshot is retained or uploaded. Face frames are processed in browser memory; a descriptor is sent to the authenticated Worker. Unidentified/ambiguous records show a status and reason, not a saved photograph.
+- Test every real device and camera, normal and difficult lighting, glasses, camera angle and connection interruptions.
+- Test printed photographs, screen replay and recorded video. Review false acceptance and false rejection results.
+- Run a supervised timing pilot with 10, 50 and 100 consenting test employees before quoting a 10-minute/100-person target.
+- Agree what staff do if the Admin device, camera, internet or face model is unavailable. If always-on background camera/GPS is mandatory, budget for a separate native Android foreground-service app and its permission/privacy review.
 
 Current browser-based liveness checks are not certified and cannot guarantee spoof prevention. The scanner also reads a saved attendance event and Admin audit row back from D1, showing record IDs, server time and GPS information. This confirms that the database write exists; it is not proof against a modified browser, GPS spoofing or presentation attacks. Do not describe the system as 100% secure.
 
