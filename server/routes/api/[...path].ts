@@ -665,7 +665,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     const eligibleDays=Math.max(0,w-l-excused),attendancePercentage=eligibleDays===0?null:Math.round(p/eligibleDays*100);
     return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:elapsed.filter(d=>d>=e.joined_on).length-w,workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,days};
    });
-return json({month,branchId,elapsedThrough:
+    return json({month,branchId,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,reports:rows});
   }
 
   if(method==="GET"&&path==="admin/attendance-data/preview"){
