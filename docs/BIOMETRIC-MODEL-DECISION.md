@@ -4,7 +4,7 @@ This document records the current implementation boundary and the conditions req
 
 ## Current implementation
 
-The production application still uses `@vladmandic/human@3.3.6` in the browser. This commit adds quality gates, a multi-view enrollment descriptor and per-stage diagnostics without changing the existing 1024-value descriptor contract or the D1 schema.
+The application still uses `@vladmandic/human@3.3.6` in the browser. The continuous scanner uses this same descriptor space and model version; it adds a two-blink capture gate, an in-memory processing queue and stricter multi-view comparison without changing the 1024-value descriptor contract or D1 schema.
 
 ### Quality-first capture
 
@@ -19,20 +19,18 @@ These are conservative starting heuristics, not trained or calibrated biometric 
 
 ### Multi-sample enrollment
 
-The Admin enrollment flow accepts the employee profile photo plus 2–4 additional photos (3–5 total samples). The helper:
-1. Processes each selected image locally in the browser.
-2. Requires exactly one face and applies the same framing/quality checks.
-3. Extracts the existing Human 1024-value descriptor from every sample.
-4. Averages the descriptors and L2-normalizes the result.
-5. Sends only that pooled descriptor to the existing face-template API.
+The Admin enrollment flow accepts the employee profile photo plus 2–4 additional photos (3–5 total samples). The current form:
+1. Processes each selected image locally in the browser and requires exactly one face.
+2. Applies the same face-framing and image-quality checks to every reference image.
+3. Extracts a Human 1024-value descriptor for the front, left and right views (extra `other` samples may also be stored).
+4. Uploads the additional reference photos to private R2 under the employee's face-sample prefix. The main profile photo is also stored in private R2.
+5. Sends the descriptors and R2 object keys to the authenticated face-template API. The server separately AES-GCM encrypts the front descriptor and each additional view descriptor in D1.
 
-The additional sample images are not uploaded by this helper and are not persisted. The primary employee profile photo is still uploaded to private R2 as the employee profile image. The server continues to encrypt the pooled descriptor with AES-GCM in D1. No new D1 column or migration is introduced.
-
-Pooling multiple views is a robustness hypothesis, not a proven accuracy improvement. It must be measured against single-photo enrollment using consenting test participants and genuine/impostor trials before it is used for consequential decisions.
+The server requires a complete front/left/right set for attendance. It compares the live descriptor to each stored view and scores an employee using the mean of that employee's two strongest view similarities rather than trusting one unusually high view. It then ranks employees and applies the current match threshold and top-candidate margin. These thresholds are provisional and have not been calibrated against real genuine/impostor trials. No D1 schema migration is required for this scoring change.
 
 ### Performance diagnostics
 
-The scanner reports local measurements for total face capture, pre-blink analysis, blink challenge, post-blink analysis, GPS acquisition, server matching, frame count, average/max inference latency and the final face-crop quality measurements. Timing values are diagnostics, not confidence scores.
+The scanner reports local measurements for total face capture, pre-blink analysis, the two-blink challenge, post-blink analysis, GPS acquisition, server matching, frame count, average/max inference latency and final face-crop quality. Continuous mode captures one person at a time, waits for the person to leave the frame, and dispatches up to two server attendance jobs concurrently. A small face crop is held in browser memory while matching; it is discarded automatically after a verified save and retained locally for Admin review if matching or processing fails. It is never uploaded as attendance evidence. Timing values are diagnostics, not confidence scores.
 
 ## Candidate sources reviewed
 
@@ -82,4 +80,4 @@ No InsightFace, DeepFace or Silent-Face model weights are bundled, downloaded at
 
 ## Current safety boundary
 
-Face similarity, browser liveness, image-quality heuristics and GPS are supporting signals, not proof of identity or physical presence. Keep Admin visual confirmation. Do not use this system as the sole basis for payroll, discipline or access decisions until an independent evaluation and a controlled pilot are complete.
+Face similarity, browser liveness, image-quality heuristics and GPS are supporting signals, not proof of identity or physical presence. Continuous mode automatically saves a unique match without per-person Admin confirmation; the single-scan path still supports operator review. Because thresholds and liveness have not passed an independent evaluation, do not use continuous auto-attendance as the sole basis for payroll, discipline or access decisions until a controlled pilot and independent accuracy/presentation-attack evaluation are complete.
