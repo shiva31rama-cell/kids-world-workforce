@@ -332,7 +332,7 @@ export default defineHandler(async(event:any)=>{
      db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND (?='inactive' OR ?<>?) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(id,status,status,e.status,id,now),
      db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
      db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee updated','employee',?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged}),now,id,now)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee updated','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged,branchId:nextBranchId}),now,branchId,id,nextBranchId,now)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
@@ -715,7 +715,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at,branch_id) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?),?,?,?)").bind(id,user.id,user.full_name,start,end,branchId,start,end,branchId,start,end,reason,now,branchId),
      db.prepare("DELETE FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
      db.prepare("DELETE FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Attendance data permanently deleted','attendance_data_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({startDate:start,endDate:end,reason}),now)
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Attendance data permanently deleted','attendance_data_deletion',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({startDate:start,endDate:end,reason}),now,branchId)
    ]);
     const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted FROM attendance_data_deletion_logs WHERE id=? AND branch_id=?").bind(id,branchId).first();
    return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
@@ -786,7 +786,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     statements.push(
      db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
      db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now,branchId)
     );
     const results=await db.batch(statements);
     const employeeDelete=results[results.length-2];
@@ -803,7 +803,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     const now=new Date().toISOString();
     const results=await db.batch([
      db.prepare("DELETE FROM branch_holidays WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Holiday permanently deleted','holiday_permanent_deletion',?,?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({holidayDate:holiday.holiday_date,reason}),now,branchId)
     ]);
     if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Holiday changed while being deleted. Refresh Trash and try again.");
     return json({ok:true,permanentlyDeleted:true,message:"Holiday was permanently deleted. The deletion audit was retained."});
