@@ -701,3 +701,66 @@ export async function captureLiveFaceDescriptor(
     `low-confidence ${lowConfidenceFrames}, blink frames ${blinkFrames}, liveness-rejected ${livenessRejectedFrames}.${qualitySummary}`,
   );
 }
+
+
+export type FaceDepartureProgress = (message: string) => void;
+
+/**
+ * Wait until the captured person has left the camera frame before accepting
+ * another employee. Three consecutive empty frames prevent duplicate scans
+ * caused by one missed detector frame.
+ */
+export async function waitForFaceToLeave(
+  video: HTMLVideoElement,
+  onProgress: FaceDepartureProgress = () => undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  const engine = await loadEngine();
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("This browser could not prepare the camera frame.");
+
+  const config = {
+    face: {
+      mesh: { enabled: false },
+      description: { enabled: false },
+      iris: { enabled: false },
+      antispoof: { enabled: false },
+      liveness: { enabled: false },
+    },
+  };
+
+  let emptyFrames = 0;
+  const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+  onProgress("Attendance capture complete. Please step away so the next employee can be scanned.");
+
+  while (true) {
+    if (signal?.aborted) throw new Error("Continuous attendance was stopped.");
+    if (document.visibilityState !== "visible") {
+      throw new Error("The scanner was moved to the background. Return to the attendance screen to resume.");
+    }
+    if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      throw new Error("The camera preview was interrupted. Reopen the camera before continuing.");
+    }
+
+    const frame = drawOptimizedFrame(video, canvas, context);
+    const result = await detectWithTimeout(engine, frame, config, 8000, signal);
+    const count = result.face?.length || 0;
+
+    if (count === 0) {
+      emptyFrames += 1;
+      onProgress(emptyFrames >= 3
+        ? "Camera is clear. Waiting for the next employee."
+        : "Waiting for the current employee to step away…");
+      if (emptyFrames >= 3) return;
+    } else {
+      emptyFrames = 0;
+      onProgress(count > 1
+        ? "More than one person is visible. Keep the scanner clear for one employee at a time."
+        : "Attendance saved or queued. Please step away from the camera.");
+    }
+
+    await sleep(140);
+  }
+}
