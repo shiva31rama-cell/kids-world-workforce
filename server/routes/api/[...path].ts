@@ -670,41 +670,41 @@ return json({month,branchId,elapsedThrough:
 
   if(method==="GET"&&path==="admin/attendance-data/preview"){
    requireAdmin(user);
-   const start=text(url.searchParams.get("startDate"),10),end=text(url.searchParams.get("endDate"),10),s=await settings(db);
+    const start=text(url.searchParams.get("startDate"),10),end=text(url.searchParams.get("endDate"),10),s=await settings(db,branchId);
    const dayCount=validateAdminAttendanceRange(start,end,s?.timezone||"Asia/Kolkata");
    const [days,events,people]=await Promise.all([
-    db.prepare("SELECT COUNT(*) count FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end).first(),
-    db.prepare("SELECT COUNT(*) count FROM attendance_events WHERE work_date BETWEEN ? AND ?").bind(start,end).first(),
-    db.prepare("SELECT COUNT(DISTINCT employee_id) count FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end).first()
+    db.prepare("SELECT COUNT(*) count FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end).first(),
+    db.prepare("SELECT COUNT(*) count FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end).first(),
+    db.prepare("SELECT COUNT(DISTINCT employee_id) count FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end).first()
    ]);
    return json({startDate:start,endDate:end,calendarDays:dayCount,attendanceDays:Number(days?.count||0),attendanceEvents:Number(events?.count||0),employeesAffected:Number(people?.count||0),currentDate:todayInZone(s?.timezone||"Asia/Kolkata")});
   }
   if(method==="GET"&&path==="admin/attendance-data/history"){
    requireAdmin(user);
-   const r=await db.prepare("SELECT id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at FROM attendance_data_deletion_logs ORDER BY deleted_at DESC LIMIT 50").all();
+    const r=await db.prepare("SELECT id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at FROM attendance_data_deletion_logs WHERE branch_id=? ORDER BY deleted_at DESC LIMIT 50").bind(branchId).all();
    return json({deletions:r.results||[]});
   }
   if(method==="DELETE"&&path==="admin/attendance-data"){
    requireAdmin(user);
-   const b=await readJson<any>(req),start=text(b.startDate,10),end=text(b.endDate,10),reason=text(b.reason,500),confirmation=text(b.confirmation,40),s=await settings(db);
+    const b=await readJson<any>(req),start=text(b.startDate,10),end=text(b.endDate,10),reason=text(b.reason,500),confirmation=text(b.confirmation,40),s=await settings(db,branchId);
    validateAdminAttendanceRange(start,end,s?.timezone||"Asia/Kolkata");
    if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the audit record.");
    if(confirmation!=="DELETE ATTENDANCE")throw new ApiError(400,"Type DELETE ATTENDANCE exactly to confirm.");
    const id=randomId(),now=new Date().toISOString();
    await db.batch([
-    db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE work_date BETWEEN ? AND ?),?,?)").bind(id,user.id,user.full_name,start,end,start,end,start,end,reason,now),
-    db.prepare("DELETE FROM attendance_events WHERE work_date BETWEEN ? AND ?").bind(start,end),
-    db.prepare("DELETE FROM attendance_days WHERE work_date BETWEEN ? AND ?").bind(start,end),
+     db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at,branch_id) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?),?,?,?)").bind(id,user.id,user.full_name,start,end,branchId,start,end,branchId,start,end,reason,now,branchId),
+     db.prepare("DELETE FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
+     db.prepare("DELETE FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Attendance data permanently deleted','attendance_data_deletion',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({startDate:start,endDate:end,reason}),now)
    ]);
-   const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted FROM attendance_data_deletion_logs WHERE id=?").bind(id).first();
+    const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted FROM attendance_data_deletion_logs WHERE id=? AND branch_id=?").bind(id,branchId).first();
    return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
   }
 
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
     requireAdmin(user);
     const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,24),reason=text(body.reason,500),now=new Date().toISOString();
-    const employee=await db.prepare("SELECT id,employee_code,profile_image_key FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id).first();
+     const employee=await db.prepare("SELECT id,employee_code,profile_image_key FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId).first();
     if(!employee)throw new ApiError(404,"Only employees already in Trash can be permanently deleted.");
     if(confirmation!==employee.employee_code)throw new ApiError(400,"Type the exact employee ID to confirm permanent deletion.");
     if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
