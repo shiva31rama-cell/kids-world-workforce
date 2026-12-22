@@ -4,7 +4,7 @@ import {
   ScanFace, ShieldCheck, UserRoundCheck
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
-import { captureLocation, type LocationFix } from "@/lib/location";
+import { captureLocation, startLocationMonitor, type LocationFix, type LocationMonitor } from "@/lib/location";
 import { captureLiveFaceDescriptor, prepareFaceRecognition, waitForFaceToLeave, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
@@ -149,6 +149,7 @@ export function AttendanceScanner({
   const sessionActiveRef = useRef(false);
   const wakeLockRef = useRef<WakeLockHandle | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const locationMonitorRef = useRef<LocationMonitor | null>(null);
 
   const loadSettings = () => {
     if (settingsCache.current) return Promise.resolve(settingsCache.current);
@@ -196,6 +197,8 @@ export function AttendanceScanner({
     setFaceScanClockActive(false);
     faceScanStartedAt.current = null;
     setLocationStatus("Attendance session stopped. All captured jobs have finished processing.");
+    locationMonitorRef.current?.stop();
+    locationMonitorRef.current = null;
     void releaseScreenWakeLock();
   };
 
@@ -206,8 +209,11 @@ export function AttendanceScanner({
       const gpsAge = Date.now() - Date.parse(fix.capturedAt);
       if (!Number.isFinite(gpsAge) || gpsAge < -5000 || gpsAge > 45000) {
         const rules = await loadSettings();
-        updateQueueItem(job.id, { status: "processing", message: "Refreshing GPS because this job waited in the processing queue…" });
-        fix = await captureLocation(Number(rules.maxAccuracyMeters) || 35, undefined, 25000);
+        updateQueueItem(job.id, { status: "processing", message: "Refreshing the session GPS fix because this job waited in the processing queue…" });
+        const monitor = locationMonitorRef.current;
+        fix = monitor
+          ? await monitor.getFix(Number(rules.maxAccuracyMeters) || 35, 12000, 45000)
+          : await captureLocation(Number(rules.maxAccuracyMeters) || 35, undefined, 25000);
       }
       const match = await api<any>("operator/face-match", {
         method: "POST",
@@ -327,6 +333,12 @@ export function AttendanceScanner({
         try { wakeLockRef.current = await wakeLockApi.request("screen"); } catch { /* Screen lock is optional and browser-controlled. */ }
       }
       const rules = await loadSettings();
+      // Start one high-accuracy GPS watch for the whole session. Each employee
+      // reuses a recent valid fix instead of starting a slow GPS search again.
+      locationMonitorRef.current?.stop();
+      locationMonitorRef.current = startLocationMonitor((accuracy) => {
+        setLocationStatus(`GPS monitor: latest reported accuracy ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters) || 35} m or better.`);
+      });
       const delay = (milliseconds: number) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 
       while (sessionActiveRef.current && !controller.signal.aborted) {
@@ -357,11 +369,14 @@ export function AttendanceScanner({
             controller.signal,
           );
           const gpsStartedAt = performance.now();
-          const gpsPromise = captureLocation(
-            Number(rules.maxAccuracyMeters) || 35,
-            (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters) || 35} m or better.`),
-            25000,
-            controller.signal,
+          const gpsPromise = (locationMonitorRef.current
+            ? locationMonitorRef.current.getFix(Number(rules.maxAccuracyMeters) || 35, 25000, 45000, controller.signal)
+            : captureLocation(
+                Number(rules.maxAccuracyMeters) || 35,
+                (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters) || 35} m or better.`),
+                25000,
+                controller.signal,
+              )
           ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
 
           const [faceOutcome, gpsOutcome] = await Promise.allSettled([facePromise, gpsPromise]);
@@ -479,6 +494,8 @@ export function AttendanceScanner({
       stream.current?.getTracks().forEach((track) => track.stop());
       previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       previewUrlsRef.current.clear();
+      locationMonitorRef.current?.stop();
+      locationMonitorRef.current = null;
     };
   }, []);
 
