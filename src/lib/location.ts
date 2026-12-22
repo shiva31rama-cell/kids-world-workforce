@@ -137,7 +137,7 @@ export function startLocationMonitor(onProgress?: LocationProgress): LocationMon
 
   const freshFix = (maxAccuracyMeters: number, maxAgeMs: number): LocationFix | null => {
     const candidates = [latestFix, bestFix].filter((fix): fix is LocationFix =>
-      Boolean(fix) &&
+      fix !== null &&
       Number.isFinite(fix.accuracy) &&
       fix.accuracy <= maxAccuracyMeters &&
       ageOf(fix) >= -5000 &&
@@ -223,7 +223,7 @@ export function startLocationMonitor(onProgress?: LocationProgress): LocationMon
               return;
             }
             const recent = [latestFix, bestFix].filter((fix): fix is LocationFix =>
-              Boolean(fix) && ageOf(fix) >= -5000 && ageOf(fix) <= maxAgeMs,
+              fix !== null && ageOf(fix) >= -5000 && ageOf(fix) <= maxAgeMs,
             ).sort((a, b) => a.accuracy - b.accuracy)[0];
             const detail = recent
               ? ` The best recent reading is about ±${Math.round(recent.accuracy)} m; this workplace requires ±${requiredAccuracy} m or better.`
