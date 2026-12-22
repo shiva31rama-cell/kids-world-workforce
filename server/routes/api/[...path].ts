@@ -212,7 +212,7 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
    const employeeId=parts[1],body=await readJson<any>(req);
-   const employee=await db.prepare("SELECT id,status,profile_image_key,deleted_at FROM employees WHERE id=?").bind(employeeId).first();
+   const employee=await db.prepare("SELECT id,status,profile_image_key,deleted_at,branch_id FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
    if(!employee||employee.status!=="active"||employee.deleted_at)throw new ApiError(404,"Active employee was not found.");
    if(!employee.profile_image_key)throw new ApiError(409,"Upload the employee's reference profile photo before enrolling face matching.");
    if(body.consentConfirmed!==true)throw new ApiError(400,"Confirm that the employee has been informed and has agreed to face matching.");
@@ -263,8 +263,8 @@ export default defineHandler(async(event:any)=>{
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="DELETE"){
    requireAdmin(user);
-   const employeeId=parts[1],existing=await db.prepare("SELECT employee_id FROM employee_face_templates WHERE employee_id=?").bind(employeeId).first();
-   if(!existing)throw new ApiError(404,"This employee has no enrolled face template.");
+   const employeeId=parts[1],existing=await db.prepare("SELECT ft.employee_id FROM employee_face_templates ft JOIN employees e ON e.id=ft.employee_id WHERE ft.employee_id=? AND e.branch_id=?").bind(employeeId,branchId).first();
+   if(!existing)throw new ApiError(404,"This employee has no enrolled face template in this branch.");
    const samples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
    await db.batch([
     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
@@ -279,8 +279,8 @@ export default defineHandler(async(event:any)=>{
    const employeeId=parts[1];
    if(user.role!=="admin"&&user.employee_id!==employeeId)throw new ApiError(403,"You cannot view another employee's face references.");
    const [employee,rows]=await Promise.all([
-    db.prepare("SELECT profile_image_key,updated_at FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first(),
-    db.prepare("SELECT id,storage_key,view_type,created_at FROM employee_face_samples WHERE employee_id=? ORDER BY CASE view_type WHEN 'left' THEN 1 WHEN 'right' THEN 2 ELSE 3 END,created_at").bind(employeeId).all()
+    db.prepare("SELECT profile_image_key,updated_at FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(employeeId,branchId).first(),
+    db.prepare("SELECT fs.id,fs.storage_key,fs.view_type,fs.created_at FROM employee_face_samples fs JOIN employees e ON e.id=fs.employee_id WHERE fs.employee_id=? AND e.branch_id=? ORDER BY CASE fs.view_type WHEN 'left' THEN 1 WHEN 'right' THEN 2 ELSE 3 END,fs.created_at").bind(employeeId,branchId).all()
    ]);
    const front=employee?.profile_image_key?[{id:"front-"+employeeId,storage_key:employee.profile_image_key,view_type:"front",created_at:employee.updated_at}]:[];
    const side=(rows.results||[]).map((sample:any)=>({...sample}));
@@ -564,10 +564,10 @@ export default defineHandler(async(event:any)=>{
    else if(purpose!=="request-evidence"||user.role!=="employee"||!employeeId)throw new ApiError(403,"This account cannot upload this file type.");
    const targetEmployee=employeeId
     ?purpose==="face-sample"
-      ?await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+      ?await db.prepare("SELECT id FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first()
       :user.role==="admin"
-        ?await db.prepare("SELECT id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first()
-        :await db.prepare("SELECT id FROM employees WHERE id=? AND status='active' AND deleted_at IS NULL").bind(employeeId).first()
+        ?await db.prepare("SELECT id FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(employeeId,branchId).first()
+        :await db.prepare("SELECT id FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first()
     :null;
    if(!targetEmployee)throw new ApiError(404,"Employee was not found, is Inactive, or is in Trash.");
    const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument||isFaceSample?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
@@ -581,10 +581,10 @@ export default defineHandler(async(event:any)=>{
    const valid=isDocument?(pdf||jpeg||png||webp):(purpose==="profile"||purpose==="request-evidence"||isFaceSample)&&(jpeg||png||webp);
    if(!valid)throw new ApiError(415,isDocument?"Use a valid PDF, JPEG, PNG or WebP document.":"Use a valid JPEG, PNG or WebP image.");
    const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":isFaceSample?"face-samples/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
-   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,purpose,...(isFaceSample?{viewType}:{}),uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
+   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,branchId,purpose,...(isFaceSample?{viewType}:{}),uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
    if(purpose==="profile"){
-    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=?").bind(employeeId).first();
-    await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=?").bind(key,now,employeeId).run();
+    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
+    await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=? AND branch_id=?").bind(key,now,employeeId,branchId).run();
     if(previous?.profile_image_key&&previous.profile_image_key!==key){
      const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
      await db.batch([
@@ -603,6 +603,8 @@ export default defineHandler(async(event:any)=>{
    if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
    const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access this image.");
+   const mediaEmployee=m.employeeId?await db.prepare("SELECT branch_id FROM employees WHERE id=?").bind(m.employeeId).first():null;
+   if(!mediaEmployee||String(mediaEmployee.branch_id)!==branchId||(m.branchId&&String(m.branchId)!==branchId))throw new ApiError(403,"This file belongs to a different branch or to an unassigned employee.");
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
   if(method==="GET"&&path==="requests"){
