@@ -432,7 +432,7 @@ function detectWithTimeout(
 }
 
 /**
- * Performs a quality-first capture, a blink challenge and two consecutive
+ * Performs a quality-first capture, a two-blink challenge and two consecutive
  * anti-spoof/liveness checks. Browser signals are supplementary, not certified PAD.
  */
 export async function captureLiveFaceDescriptor(
@@ -456,6 +456,7 @@ export async function captureLiveFaceDescriptor(
   // Mobile inference can be slower than 800ms, so allow a wider sampling window.
   const maxBlinkSampleGapMs = 2500;
   let blinkStartedAt: number | null = null;
+  let blinkCompletedCount = 0;
   let blinkPassed = false;
   let passingLivenessFrames = 0;
   let firstQualifiedFaceAt: number | null = null;
@@ -507,6 +508,7 @@ export async function captureLiveFaceDescriptor(
   };
   const resetChallenge = () => {
     blinkStartedAt = null;
+    blinkCompletedCount = 0;
     blinkPassed = false;
     passingLivenessFrames = 0;
   };
@@ -604,24 +606,29 @@ export async function captureLiveFaceDescriptor(
       lastBlocker = "Waiting to detect the end of the blink. Open your eyes and look at the camera.";
       if (blinkStartedAt === null) {
         blinkStartedAt = now;
-        blinkPassed = false;
         passingLivenessFrames = 0;
       }
       report("Eye closure detected. Open your eyes.", 1, inferenceMs);
     } else if (blinkStartedAt !== null) {
       const blinkDuration = now - blinkStartedAt;
       blinkStartedAt = null;
-      blinkPassed = blinkDuration >= 10 && blinkDuration <= maxBlinkSampleGapMs;
-      if (blinkPassed) blinkCompletedAt = performance.now();
+      const validBlink = blinkDuration >= 10 && blinkDuration <= maxBlinkSampleGapMs;
+      if (validBlink) {
+        blinkCompletedCount += 1;
+        blinkPassed = blinkCompletedCount >= 2;
+        if (blinkPassed) blinkCompletedAt = performance.now();
+      }
       passingLivenessFrames = 0;
       report(
-        blinkPassed
-          ? "Blink transition detected. Look straight at the camera again."
-          : "Blink was not sampled clearly. Blink once, then open your eyes again.",
+        !validBlink
+          ? "Blink was not sampled clearly. Please blink twice, one blink at a time."
+          : blinkPassed
+            ? "Two-blink challenge passed. Keep looking at the camera."
+            : "First blink detected (1/2). Blink once more.",
         1,
         inferenceMs,
       );
-      if (!blinkPassed) resetChallenge();
+      if (!validBlink) resetChallenge();
     }
 
     // Once a blink is recorded, wait for the eyes to return to camera centre before
@@ -670,7 +677,13 @@ export async function captureLiveFaceDescriptor(
       passingLivenessFrames = 0;
       report("Blink detected. Running the live-signal and face-descriptor checks…", 1, inferenceMs);
     } else {
-      report(`Face centred. Blink once, then reopen your eyes. Camera analysis: ${inferenceMs} ms per frame.`, 1, inferenceMs);
+      report(
+        blinkCompletedCount === 0
+          ? `Face centred. Blink twice, one at a time. Camera analysis: ${inferenceMs} ms per frame.`
+          : `First blink accepted (1/2). Blink once more. Camera analysis: ${inferenceMs} ms per frame.`,
+        1,
+        inferenceMs,
+      );
     }
 
     await sleep(60);
