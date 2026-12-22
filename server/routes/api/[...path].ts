@@ -143,8 +143,8 @@ export default defineHandler(async(event:any)=>{
    }
    await db.prepare("DELETE FROM login_attempts WHERE ip_hash=?").bind(ipHash).run();
    const setCookie=await createSession(db,u.id,req);
-   const employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}},200,{"Set-Cookie":setCookie});
+   const employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
+   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:employee?.branch_id||null,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}},200,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
@@ -153,8 +153,8 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="GET"&&path==="auth/me"){
    const u=await getSessionUser(db,req);if(!u)throw new ApiError(401,"You are not signed in.");
-   const e=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}});
+   const e=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
+   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId:e?.branch_id||null,branchName:e?.branch_name||null,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}});
   }
   if(method==="POST"&&path==="auth/change-password"){assertSameOrigin(req);
    const u=await requireUser(db,req),b=await readJson<any>(req),row=await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first();
