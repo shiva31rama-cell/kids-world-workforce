@@ -339,23 +339,23 @@ export default defineHandler(async(event:any)=>{
   }
    if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
     requireAdmin(user);
-    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
+    const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(id,branchId).first();
     if(!employee)throw new ApiError(404,"Employee was not found or is already in Trash.");
-    const faceSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(id).all();
+    const faceSamples=await db.prepare("SELECT fs.storage_key FROM employee_face_samples fs JOIN employees e ON e.id=fs.employee_id WHERE fs.employee_id=? AND e.branch_id=?").bind(id,branchId).all();
     if((faceSamples.results||[]).length&&!env.MEDIA)throw new ApiError(503,"Private image storage is unavailable. The employee was not moved to Trash.");
     try{
      for(const sample of faceSamples.results||[])if(sample.storage_key)await env.MEDIA.delete(String(sample.storage_key));
     }catch(error){console.error("Could not remove employee face-angle images before Trash",id,error);throw new ApiError(503,"Some face-angle images could not be removed. The employee was not moved to Trash; retry after storage is available.");}
     const results=await db.batch([
-     db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,now,id),
-     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
-     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
-     db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
-     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(now,id,id),
-     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
-     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
-     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(id,id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesRemoved:Number((faceSamples.results||[]).length),qrRevoked:true,historyRetained:true}),now,id)
+     db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(now,user.id,now,id,branchId),
+     db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(now,id,id,branchId),
+     db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
+     db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(now,id,id,branchId),
+     db.prepare("UPDATE employee_qr_credentials SET revoked_at=? WHERE employee_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(now,id,id,branchId),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
+     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesRemoved:Number((faceSamples.results||[]).length),qrRevoked:true,historyRetained:true}),now,branchId,id,branchId)
     ]);
     if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
     return json({ok:true,trashed:true,preservedStatus:employee.status});
