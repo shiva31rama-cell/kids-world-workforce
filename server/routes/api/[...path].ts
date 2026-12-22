@@ -14,6 +14,15 @@ async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>
  if(!selected)throw new ApiError(400,"Select a valid active branch before opening this workspace.");
  return String(selected.id);
 }
+function branchForWorkDate(employee:any,history:any[],date:string):string|null{
+ if(!history.length)return employee.branch_id?String(employee.branch_id):null;
+ const initial=history.find((entry:any)=>!entry.from_branch_id);
+ let current=String(initial?.to_branch_id||history[0]?.from_branch_id||history[0]?.to_branch_id||employee.branch_id||"");
+ for(const entry of history){
+  if(entry.from_branch_id&&date>=String(entry.changed_at||"").slice(0,10))current=String(entry.to_branch_id);
+ }
+ return current||null;
+}
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
  const keys=new Set<string>();
@@ -44,10 +53,16 @@ function validateAdminAttendanceRange(start:string,end:string,timezone:string){
 }
 async function attendanceRows(db:any,user:any,date:string,branchId:string){
  const q=user.role==="admin"
- ? "SELECT e.id employee_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
- : "SELECT e.id employee_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
- const result=user.role==="admin"?await db.prepare(q).bind(date,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
- return result.results||[];
+ ? "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE (e.branch_id=? OR EXISTS(SELECT 1 FROM employee_branch_history h WHERE h.employee_id=e.id AND (h.from_branch_id=? OR h.to_branch_id=?))) AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
+ : "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
+ const result=user.role==="admin"?await db.prepare(q).bind(date,branchId,branchId,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
+ const rows=result.results||[];
+ if(user.role!=="admin"||!rows.length)return rows;
+ const ids=rows.map((row:any)=>row.employee_id);
+ const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
+ const byEmployee=new Map<string,any[]>();
+ for(const entry of history.results||[]){const key=String(entry.employee_id);byEmployee.set(key,[...(byEmployee.get(key)||[]),entry]);}
+ return rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date)===branchId);
 }
 async function verifyEvidence(env:any,key:string,employeeId:string,purpose:string){
  if(!env.MEDIA)throw new ApiError(503,"R2 private image storage is not configured.");
