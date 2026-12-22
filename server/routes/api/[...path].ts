@@ -347,7 +347,8 @@ export default defineHandler(async(event:any)=>{
      ...(!e.branch_id?[
       db.prepare("UPDATE attendance_days SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
       db.prepare("UPDATE attendance_events SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
-      db.prepare("UPDATE absence_requests SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id)
+      db.prepare("UPDATE absence_requests SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
+      db.prepare("UPDATE audit_events SET branch_id=? WHERE branch_id IS NULL AND ((entity_type='employee' AND entity_id=?) OR entity_id IN (SELECT id FROM attendance_events WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM absence_requests WHERE employee_id=? AND branch_id=?))").bind(nextBranchId,id,id,nextBranchId,id,nextBranchId,id,nextBranchId)
      ]:[])
     ]);
    }
