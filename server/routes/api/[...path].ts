@@ -374,8 +374,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(method==="POST"&&path==="operator/face-match"){
    requireAdmin(user);
-   const body=await readJson<any>(req),kind=body.eventType==="check_out"?"check_out":body.eventType==="check_in"?"check_in":"";
-   if(!kind)throw new ApiError(400,"Select check-in or check-out.");
+   const body=await readJson<any>(req);
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
    const loc=await location(db,body);
@@ -447,10 +446,20 @@ export default defineHandler(async(event:any)=>{
     return json({matched:false,reason:"The two closest employee matches are too similar to identify safely. Do not record attendance; move other people out of the camera view and retry.",topSimilarity:best.bestSimilarity,secondSimilarity:second.bestSimilarity,matchMargin:margin,gps});
    }
 
+   // Decide the event separately for each identified employee. A person with no
+   // check-in gets check-in; a checked-in person without checkout gets checkout.
+   // The one-use challenge preserves this decision until operator confirmation.
+   const workDate=todayInZone(loc.s.timezone||"Asia/Kolkata");
+   const attendanceState=await db.prepare("SELECT check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(best.employee.id,workDate).first();
+   const kind: "check_in"|"check_out"|null = !attendanceState?.check_in_at
+    ? "check_in"
+    : !attendanceState.check_out_at ? "check_out" : null;
+   if(!kind)return json({matched:false,reason:"This employee already has both check-in and check-out recorded for today.",gps});
+
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
    await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employee.id,user.id,kind,best.bestSimilarity,expiresAt,now.toISOString()).run();
-   return json({matched:true,employee:best.employee,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
+   return json({matched:true,employee:best.employee,eventType:kind,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
   if(method==="POST"&&path==="operator/face-confirm"){
    requireAdmin(user);
