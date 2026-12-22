@@ -347,7 +347,7 @@ export function AttendanceScanner({
           queueRef.current.push({ id, descriptor: faceCapture.descriptor, fix: locationResult.fix });
           setQueueItems((current) => [
             ...current,
-            { id, status: "queued", message: "Face passed quality and liveness checks; queued for server matching.", createdAt: new Date().toISOString() },
+            { id, status: "queued" as const, message: "Face passed quality and liveness checks; queued for server matching.", createdAt: new Date().toISOString() },
           ].slice(-40));
           setGpsValidation({
             latitude: locationResult.fix.latitude,
