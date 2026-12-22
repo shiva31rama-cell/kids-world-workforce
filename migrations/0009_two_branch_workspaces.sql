@@ -34,11 +34,12 @@ ALTER TABLE face_scan_challenges ADD COLUMN branch_id TEXT REFERENCES branches(i
 ALTER TABLE attendance_data_deletion_logs ADD COLUMN branch_id TEXT REFERENCES branches(id);
 
 CREATE TABLE IF NOT EXISTS employee_branch_history (
-  id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id),
+  id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
   from_branch_id TEXT REFERENCES branches(id), to_branch_id TEXT NOT NULL REFERENCES branches(id),
   changed_by TEXT NOT NULL REFERENCES users(id), changed_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_employees_branch_status ON employees(branch_id,status,deleted_at);
+CREATE INDEX IF NOT EXISTS idx_employee_branch_history_employee_changed ON employee_branch_history(employee_id,changed_at);
 CREATE INDEX IF NOT EXISTS idx_attendance_branch_date ON attendance_days(branch_id,work_date);
 CREATE INDEX IF NOT EXISTS idx_attendance_events_branch_date ON attendance_events(branch_id,work_date);
 CREATE INDEX IF NOT EXISTS idx_requests_branch_dates ON absence_requests(branch_id,status,start_date,end_date);
