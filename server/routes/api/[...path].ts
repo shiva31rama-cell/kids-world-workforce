@@ -199,7 +199,8 @@ export default defineHandler(async(event:any)=>{
     await db.batch([
      db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,branch_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,address,designation,joined,dailyWagePaise,status,assignedBranchId,now,now),
      db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,1,?,?)").bind(uid,id,email,name,pass,status==="active"?1:0,now,now),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
+      db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) VALUES(?,?,NULL,?,?,?)").bind(randomId(),id,assignedBranchId,user.id,now),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee registered','employee',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email,branchId:assignedBranchId}),now,assignedBranchId)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.(email|employee_code)/i.test(error.message)){
@@ -391,9 +392,9 @@ export default defineHandler(async(event:any)=>{
    const after={checkInAt,checkOutAt,state};
    const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
    const results=await db.batch([
-    db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkInAt,state,checkOutAt,now,existing.id,existing.check_in_at,existing.check_out_at),
-    db.prepare("INSERT INTO attendance_events(id,employee_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,existing.work_date,now,user.id,metadata,existing.id,now,checkInAt,checkOutAt),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,existing.id,now,checkInAt,checkOutAt)
+    db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkInAt,state,checkOutAt,now,existing.id,branchId,existing.check_in_at,existing.check_out_at),
+     db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,branchId,existing.work_date,now,user.id,metadata,existing.id,branchId,now,checkInAt,checkOutAt),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,branchId,existing.id,branchId,now,checkInAt,checkOutAt)
    ]);
    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"This attendance record changed during correction. Refresh and try again.");
    return json({ok:true,attendanceId:existing.id,employeeCode:existing.employee_code,employeeName:existing.full_name,workDate:existing.work_date,before,after,correctedAt:now});
@@ -818,13 +819,13 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
   }
   if(parts[0]==="activity"&&parts.length===2&&method==="DELETE"){
    requireAdmin(user);const id=parts[1],now=new Date().toISOString();
-   const r=await db.prepare("UPDATE audit_events SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,id).run();
+    const r=await db.prepare("UPDATE audit_events SET deleted_at=?,deleted_by=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(now,user.id,id,branchId).run();
    if(r.meta?.changes!==1)throw new ApiError(404,"Active activity record was not found.");
    await audit(db,user,"Activity log moved to Trash","activity_log",id);
    return json({ok:true,trashed:true});
   }
   if(parts[0]==="activity"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
-   requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE audit_events SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();
+    requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE audit_events SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId).run();
    if(r.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
    await audit(db,user,"Activity log restored from Trash","activity_log",id);
    return json({ok:true,restored:true});
@@ -835,8 +836,8 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
    if(reason.length<12)throw new ApiError(400,"Enter a permanent-deletion reason of at least 12 characters.");
    const now=new Date().toISOString(),deletionAuditId=randomId();
    const r=await db.batch([
-    db.prepare("DELETE FROM audit_events WHERE id=? AND deleted_at IS NOT NULL").bind(id),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,? WHERE changes()=1").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason}),now)
+     db.prepare("DELETE FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,?,?,? WHERE changes()=1").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason}),now,branchId)
    ]);
    if(r[0]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
    return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId});
