@@ -366,7 +366,17 @@ export function AttendanceScanner({
           drainAttendanceQueue();
 
           // Do not accept another face until the current employee has left the frame.
-          await waitForFaceToLeave(activeVideo, (message) => setLocationStatus(message), controller.signal);
+          // If presence cannot be verified, pause instead of risking a second punch
+          // for the same person (for example, a check-in followed by an accidental checkout).
+          try {
+            await waitForFaceToLeave(activeVideo, (message) => setLocationStatus(message), controller.signal);
+          } catch (departureError) {
+            if (controller.signal.aborted || !sessionActiveRef.current) break;
+            setError(departureError instanceof Error ? departureError.message : "The scanner could not verify that the employee left the frame. Session paused to prevent duplicate attendance.");
+            sessionActiveRef.current = false;
+            setSessionActive(false);
+            break;
+          }
           setLocationStatus("Camera clear. Ready for the next employee.");
         } catch (cause) {
           if (controller.signal.aborted || !sessionActiveRef.current) break;
