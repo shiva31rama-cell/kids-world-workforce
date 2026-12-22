@@ -67,11 +67,13 @@ type QueueItem = {
   message: string;
   createdAt: string;
   receiptVerified?: boolean;
+  previewUrl?: string;
 };
 type AttendanceJob = {
   id: string;
   descriptor: number[];
   fix: LocationFix;
+  previewFrame: Blob | null;
 };
 type WakeLockHandle = { release: () => Promise<void> };
 
@@ -146,6 +148,7 @@ export function AttendanceScanner({
   const activeJobsRef = useRef(0);
   const sessionActiveRef = useRef(false);
   const wakeLockRef = useRef<WakeLockHandle | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
 
   const loadSettings = () => {
     if (settingsCache.current) return Promise.resolve(settingsCache.current);
@@ -165,6 +168,14 @@ export function AttendanceScanner({
 
   const updateQueueItem = (id: string, patch: Partial<QueueItem>) => {
     setQueueItems((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+  };
+
+  const discardReviewImage = (id: string, url?: string) => {
+    if (url) {
+      URL.revokeObjectURL(url);
+      previewUrlsRef.current.delete(url);
+    }
+    updateQueueItem(id, { previewUrl: undefined });
   };
 
   const releaseScreenWakeLock = async () => {
@@ -197,9 +208,12 @@ export function AttendanceScanner({
       });
 
       if (!match.matched) {
+        const previewUrl = job.previewFrame ? URL.createObjectURL(job.previewFrame) : undefined;
+        if (previewUrl) previewUrlsRef.current.add(previewUrl);
         updateQueueItem(job.id, {
           status: "unidentified",
-          message: match.reason || "No sufficiently confident employee match. No attendance was recorded.",
+          previewUrl,
+          message: (match.reason || "No sufficiently confident employee match. No attendance was recorded.") + (previewUrl ? " A temporary face crop is retained on this device for operator review." : ""),
         });
         return;
       }
@@ -293,6 +307,8 @@ export function AttendanceScanner({
     setError("");
     setCandidate(null);
     setResult(null);
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
     setQueueItems([]);
     queueRef.current = [];
     setLocationStatus("Starting continuous attendance. Keep this scanner screen visible.");
@@ -360,7 +376,7 @@ export function AttendanceScanner({
           if (!sessionActiveRef.current || controller.signal.aborted) break;
 
           const id = crypto.randomUUID();
-          queueRef.current.push({ id, descriptor: faceCapture.descriptor, fix: locationResult.fix });
+          queueRef.current.push({ id, descriptor: faceCapture.descriptor, fix: locationResult.fix, previewFrame: faceCapture.previewFrame });
           setQueueItems((current) => [
             ...current,
             { id, status: "queued" as const, message: "Face passed quality and liveness checks; queued for server matching.", createdAt: new Date().toISOString() },
@@ -453,6 +469,8 @@ export function AttendanceScanner({
       active = false;
       scanAbort.current?.abort();
       stream.current?.getTracks().forEach((track) => track.stop());
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewUrlsRef.current.clear();
     };
   }, []);
 
@@ -828,11 +846,15 @@ export function AttendanceScanner({
                 <div className="rounded-xl bg-slate-50 p-2"><p className="text-[11px] text-slate-500">Needs review</p><p className="text-lg font-extrabold text-rose-700">{queueItems.filter((item) => item.status === "failed" || item.status === "saved_unverified").length}</p></div>
               </div>
               {queueItems.length > 0 && <div className="mt-3 max-h-64 space-y-2 overflow-y-auto" aria-live="polite">
-                {[...queueItems].slice(-8).reverse().map((item) => (
+                {[...queueItems].reverse().map((item) => (
                   <div key={item.id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 p-2.5 text-xs">
                     <div className="min-w-0">
                       <p className="break-words font-bold text-slate-800">{item.employeeName || "Employee capture"}{item.employeeCode ? ` · ${item.employeeCode}` : ""}</p>
                       <p className="mt-1 break-words leading-4 text-slate-500">{item.message}</p>
+                      {item.previewUrl && <div className="mt-2 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2">
+                        <img src={item.previewUrl} alt="Unidentified face crop retained for local operator review" className="h-16 w-16 rounded-lg object-cover"/>
+                        <div className="min-w-0"><p className="text-[11px] font-semibold text-amber-900">Temporary review image · this device only</p><button type="button" className="mt-1 text-[11px] font-bold text-rose-700 underline" onClick={() => discardReviewImage(item.id, item.previewUrl)}>Discard image</button></div>
+                      </div>}
                     </div>
                     <span className={"shrink-0 rounded-full px-2 py-1 font-bold " + (
                       item.status === "saved" ? "bg-emerald-100 text-emerald-800" :
