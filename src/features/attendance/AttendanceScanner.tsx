@@ -307,9 +307,7 @@ export function AttendanceScanner({
     setError("");
     setCandidate(null);
     setResult(null);
-    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-    previewUrlsRef.current.clear();
-    setQueueItems([]);
+    // Keep unidentified review images from the previous session until the operator discards them.
     queueRef.current = [];
     setLocationStatus("Starting continuous attendance. Keep this scanner screen visible.");
 
