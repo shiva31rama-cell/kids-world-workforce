@@ -1,6 +1,6 @@
 # Kids World Workforce
 
-Employee management and face-based attendance for one workplace.
+Employee management and face-based attendance for two isolated branch workspaces in one application, one Cloudflare Worker and one D1 database.
 
 **Active development branch:** `feature/centralized-biometric-attendance`  
 **Production status:** not approved for live employee attendance until the acceptance tests below pass.
@@ -20,6 +20,12 @@ Employee management and face-based attendance for one workplace.
 - Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
 - Permanent employee deletion requires the exact employee ID plus an audit reason; permanent holiday deletion requires an explicit phrase and audit reason. Only records already in Trash can be permanently removed. This is irreversible and must be used in line with applicable employment/payroll record-retention rules.
+
+## Two-branch workspaces
+
+The application supports **Branch 1** and **Branch 2** with separate employee, attendance, request, holiday, report, activity and settings data. Admins can switch branch workspaces; employee access is resolved from the employee's assigned branch by the Worker. The database schema and rollout steps are documented in [docs/BRANCH-WORKSPACES.md](docs/BRANCH-WORKSPACES.md).
+
+Migration `0009_two_branch_workspaces.sql` is committed but must be reviewed and applied to the intended D1 environment before the new branch UI can operate against production. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
 
 ## Technology
 
