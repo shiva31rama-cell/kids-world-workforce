@@ -150,6 +150,9 @@ export function AttendanceScanner({
   const wakeLockRef = useRef<WakeLockHandle | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const locationMonitorRef = useRef<LocationMonitor | null>(null);
+  // Prevent a repeated capture in one continuous session from being interpreted
+  // as the opposite action (for example, a duplicate check-in becoming check-out).
+  const seenEmployeeIdsRef = useRef<Set<string>>(new Set());
 
   const loadSettings = () => {
     if (settingsCache.current) return Promise.resolve(settingsCache.current);
@@ -233,6 +236,19 @@ export function AttendanceScanner({
 
       const employee = match.employee as EmployeeMatch;
       const eventType = match.eventType as ScanEvent;
+      if (seenEmployeeIdsRef.current.has(employee.id)) {
+        updateQueueItem(job.id, {
+          status: "failed",
+          employeeName: employee.fullName,
+          employeeCode: employee.employeeCode,
+          eventType,
+          message: "This employee was already captured in this continuous session. A second scan is blocked so it cannot accidentally become the opposite attendance action. Check the register before starting a new session.",
+        });
+        return;
+      }
+      // Reserve synchronously before the next await so concurrent jobs cannot
+      // both confirm attendance for the same person in this session.
+      seenEmployeeIdsRef.current.add(employee.id);
       updateQueueItem(job.id, {
         status: "processing",
         employeeName: employee.fullName,
@@ -325,6 +341,7 @@ export function AttendanceScanner({
     setResult(null);
     // Keep unidentified review images from the previous session until the operator discards them.
     queueRef.current = [];
+    seenEmployeeIdsRef.current.clear();
     setLocationStatus("Starting continuous attendance. Keep this scanner screen visible.");
 
     try {
