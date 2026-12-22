@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation, type LocationFix } from "@/lib/location";
-import { captureLiveFaceDescriptor, prepareFaceRecognition, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
+import { captureLiveFaceDescriptor, prepareFaceRecognition, waitForFaceToLeave, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -56,6 +56,24 @@ type ScanDiagnostics = FaceCaptureDiagnostics & {
   gpsMs: number;
   serverMatchMs: number | null;
 };
+
+type QueueStatus = "queued" | "processing" | "saved" | "saved_unverified" | "unidentified" | "failed";
+type QueueItem = {
+  id: string;
+  status: QueueStatus;
+  employeeName?: string;
+  employeeCode?: string;
+  eventType?: ScanEvent;
+  message: string;
+  createdAt: string;
+  receiptVerified?: boolean;
+};
+type AttendanceJob = {
+  id: string;
+  descriptor: number[];
+  fix: LocationFix;
+};
+type WakeLockHandle = { release: () => Promise<void> };
 
 type ScanResult = {
   event: ScanEvent;
@@ -120,6 +138,14 @@ export function AttendanceScanner({
   const locationFix = useRef<LocationFix | null>(null);
   const settingsCache = useRef<any>(null);
   const settingsPromise = useRef<Promise<any> | null>(null);
+  const [sessionActive, setSessionActive] = useState(false);
+  const [sessionStopping, setSessionStopping] = useState(false);
+  const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
+  const [activeJobs, setActiveJobs] = useState(0);
+  const queueRef = useRef<AttendanceJob[]>([]);
+  const activeJobsRef = useRef(0);
+  const sessionActiveRef = useRef(false);
+  const wakeLockRef = useRef<WakeLockHandle | null>(null);
 
   const loadSettings = () => {
     if (settingsCache.current) return Promise.resolve(settingsCache.current);
@@ -135,6 +161,238 @@ export function AttendanceScanner({
         });
     }
     return settingsPromise.current;
+  };
+
+  const updateQueueItem = (id: string, patch: Partial<QueueItem>) => {
+    setQueueItems((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+  };
+
+  const releaseScreenWakeLock = async () => {
+    const lock = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (lock) {
+      try { await lock.release(); } catch { /* The operating system may already have released it. */ }
+    }
+  };
+
+  const finishContinuousSession = () => {
+    if (sessionActiveRef.current || activeJobsRef.current > 0 || queueRef.current.length > 0) return;
+    stop();
+    setBusy(false);
+    setSessionActive(false);
+    setSessionStopping(false);
+    setStage("ready");
+    setFaceScanClockActive(false);
+    faceScanStartedAt.current = null;
+    setLocationStatus("Attendance session stopped. All captured jobs have finished processing.");
+    void releaseScreenWakeLock();
+  };
+
+  const processAttendanceJob = async (job: AttendanceJob) => {
+    updateQueueItem(job.id, { status: "processing", message: "Matching against enrolled employees…" });
+    try {
+      const match = await api<any>("operator/face-match", {
+        method: "POST",
+        body: jsonBody({ ...job.fix, descriptor: job.descriptor }),
+      });
+
+      if (!match.matched) {
+        updateQueueItem(job.id, {
+          status: "unidentified",
+          message: match.reason || "No sufficiently confident employee match. No attendance was recorded.",
+        });
+        return;
+      }
+
+      const employee = match.employee as EmployeeMatch;
+      const eventType = match.eventType as ScanEvent;
+      updateQueueItem(job.id, {
+        status: "processing",
+        employeeName: employee.fullName,
+        employeeCode: employee.employeeCode,
+        eventType,
+        message: `Unique match found. Saving ${eventType === "check_in" ? "check-in" : "check-out"}…`,
+      });
+
+      const saved = await api<ScanResult>("operator/face-confirm", {
+        method: "POST",
+        body: jsonBody({ ...job.fix, confirmationToken: match.confirmationToken }),
+      });
+
+      let receipt: AttendanceReceipt | null = null;
+      try {
+        receipt = await api<AttendanceReceipt>("attendance/receipt/" + encodeURIComponent(saved.eventId));
+      } catch {
+        // The write may have succeeded. Keep it visible as saved but unverified;
+        // the operator must check the attendance register before attempting a retry.
+      }
+      const receiptVerified = Boolean(
+        receipt?.verified &&
+        receipt.attendanceId === saved.attendanceId &&
+        receipt.eventId === saved.eventId,
+      );
+
+      updateQueueItem(job.id, {
+        status: receiptVerified ? "saved" : "saved_unverified",
+        employeeName: saved.employee.fullName,
+        employeeCode: saved.employee.employeeCode,
+        eventType: saved.event,
+        receiptVerified,
+        message: receiptVerified
+          ? `${saved.event === "check_in" ? "Check-in" : "Check-out"} saved and verified from the database.`
+          : "Attendance API reported a save, but the read-back receipt is incomplete. Check the register before retrying.",
+      });
+      onDone();
+    } catch (cause) {
+      updateQueueItem(job.id, {
+        status: "failed",
+        message: cause instanceof Error ? cause.message : "Attendance processing failed. Check the attendance register before retrying.",
+      });
+    }
+  };
+
+  const drainAttendanceQueue = () => {
+    const maxWorkers = 2;
+    while (activeJobsRef.current < maxWorkers && queueRef.current.length > 0) {
+      const job = queueRef.current.shift();
+      if (!job) break;
+      activeJobsRef.current += 1;
+      setActiveJobs(activeJobsRef.current);
+      void processAttendanceJob(job).finally(() => {
+        activeJobsRef.current = Math.max(0, activeJobsRef.current - 1);
+        setActiveJobs(activeJobsRef.current);
+        drainAttendanceQueue();
+        if (!sessionActiveRef.current && activeJobsRef.current === 0 && queueRef.current.length === 0) {
+          finishContinuousSession();
+        }
+      });
+    }
+  };
+
+  const stopContinuousSession = () => {
+    if (!sessionActiveRef.current && !sessionStopping) return;
+    sessionActiveRef.current = false;
+    setSessionActive(false);
+    setSessionStopping(true);
+    scanAbort.current?.abort();
+    stop();
+    setLocationStatus("Stopping new captures. Already captured employees will finish processing.");
+    if (activeJobsRef.current === 0 && queueRef.current.length === 0) finishContinuousSession();
+  };
+
+  const startContinuousSession = async () => {
+    if (!open || !video.current || busy || !modelReady || sessionActiveRef.current) return;
+    const activeVideo = video.current;
+    const controller = new AbortController();
+    scanAbort.current?.abort();
+    scanAbort.current = controller;
+    sessionActiveRef.current = true;
+    setSessionActive(true);
+    setSessionStopping(false);
+    setBusy(true);
+    setError("");
+    setCandidate(null);
+    setResult(null);
+    setQueueItems([]);
+    queueRef.current = [];
+    setLocationStatus("Starting continuous attendance. Keep this scanner screen visible.");
+
+    try {
+      const wakeLockApi = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<WakeLockHandle> } }).wakeLock;
+      if (wakeLockApi) {
+        try { wakeLockRef.current = await wakeLockApi.request("screen"); } catch { /* Screen lock is optional and browser-controlled. */ }
+      }
+      const rules = await loadSettings();
+      const delay = (milliseconds: number) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+
+      while (sessionActiveRef.current && !controller.signal.aborted) {
+        // Limit the number of unconfirmed jobs so challenge tickets do not expire
+        // while waiting in a client-side backlog.
+        while (queueRef.current.length + activeJobsRef.current >= 4 && sessionActiveRef.current && !controller.signal.aborted) {
+          setLocationStatus("Recognition queue is busy. Captured employees are being processed; waiting before the next scan…");
+          await delay(200);
+        }
+        if (!sessionActiveRef.current || controller.signal.aborted) break;
+
+        let faceStartedAt = 0;
+        try {
+          if (!activeVideo.videoWidth || activeVideo.readyState < 2) {
+            throw new Error("The camera preview is not ready. Keep the scanner open and retry.");
+          }
+          setStage("liveness");
+          setError("");
+          setLocationStatus("Checking face quality, two blinks and fresh workplace GPS in parallel…");
+          faceStartedAt = performance.now();
+          faceScanStartedAt.current = faceStartedAt;
+          setFaceScanClockActive(true);
+
+          const facePromise = captureLiveFaceDescriptor(
+            activeVideo,
+            (progress) => setFaceProgress({ ...progress, timeoutMs: 60000 }),
+            60000,
+            controller.signal,
+          );
+          const gpsStartedAt = performance.now();
+          const gpsPromise = captureLocation(
+            Number(rules.maxAccuracyMeters) || 35,
+            (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m; required ±${Number(rules.maxAccuracyMeters) || 35} m or better.`),
+            25000,
+            controller.signal,
+          ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
+
+          const [faceCapture, locationResult] = await Promise.all([facePromise, gpsPromise]);
+          if (!sessionActiveRef.current || controller.signal.aborted) break;
+
+          const id = crypto.randomUUID();
+          queueRef.current.push({ id, descriptor: faceCapture.descriptor, fix: locationResult.fix });
+          setQueueItems((current) => [
+            ...current,
+            { id, status: "queued", message: "Face passed quality and liveness checks; queued for server matching.", createdAt: new Date().toISOString() },
+          ].slice(-40));
+          setGpsValidation({
+            latitude: locationResult.fix.latitude,
+            longitude: locationResult.fix.longitude,
+            accuracyMeters: locationResult.fix.accuracy,
+            distanceMeters: 0,
+            radiusMeters: Number(rules.radiusMeters) || 100,
+            maxAccuracyMeters: Number(rules.maxAccuracyMeters) || 35,
+            withinGeofence: false,
+          });
+          setScanDiagnostics({ ...faceCapture.diagnostics, gpsMs: locationResult.gpsMs, serverMatchMs: null });
+          faceScanStartedAt.current = null;
+          setFaceScanClockActive(false);
+          setStage("ready");
+          setLocationStatus("Face accepted. Server recognition and attendance saving are running in the background queue.");
+          drainAttendanceQueue();
+
+          // Do not accept another face until the current employee has left the frame.
+          await waitForFaceToLeave(activeVideo, (message) => setLocationStatus(message), controller.signal);
+          setLocationStatus("Camera clear. Ready for the next employee.");
+        } catch (cause) {
+          if (controller.signal.aborted || !sessionActiveRef.current) break;
+          faceScanStartedAt.current = null;
+          setFaceScanClockActive(false);
+          setStage("ready");
+          setError(cause instanceof Error ? cause.message : "Face capture failed. Keep the employee at the scanner and retry.");
+          setLocationStatus("No new attendance was recorded for this failed capture. Correct the issue and retrying the same employee…");
+          await delay(900);
+        }
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : "Continuous attendance could not start.");
+      }
+      sessionActiveRef.current = false;
+      setSessionActive(false);
+    } finally {
+      faceScanStartedAt.current = null;
+      setFaceScanClockActive(false);
+      if (scanAbort.current === controller) scanAbort.current = null;
+      if (!sessionActiveRef.current) {
+        setSessionStopping(activeJobsRef.current > 0 || queueRef.current.length > 0);
+        if (activeJobsRef.current === 0 && queueRef.current.length === 0) finishContinuousSession();
+      }
+    }
   };
 
   const retryModelPreparation = async () => {
@@ -170,6 +428,25 @@ export function AttendanceScanner({
       scanAbort.current?.abort();
       stream.current?.getTracks().forEach((track) => track.stop());
     };
+  }, []);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden" && sessionActiveRef.current) {
+        sessionActiveRef.current = false;
+        setSessionActive(false);
+        setSessionStopping(true);
+        scanAbort.current?.abort();
+        stream.current?.getTracks().forEach((track) => track.stop());
+        stream.current = null;
+        setOpen(false);
+        setError("Attendance capture paused because the browser app moved to the background. Return to this screen and start a new session.");
+        setLocationStatus("Already submitted jobs will finish, but camera capture cannot continue in the background.");
+        if (activeJobsRef.current === 0 && queueRef.current.length === 0) finishContinuousSession();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, []);
 
   useEffect(() => {
@@ -386,6 +663,7 @@ export function AttendanceScanner({
   };
 
   const reset = () => {
+    if (sessionActiveRef.current || sessionStopping) stopContinuousSession();
     scanAbort.current?.abort();
     scanAbort.current = null;
     faceScanStartedAt.current = null;
