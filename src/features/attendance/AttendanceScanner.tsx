@@ -780,10 +780,10 @@ export function AttendanceScanner({
                 <p>Latest analysis: <strong>{faceProgress.inferenceMs} ms</strong></p>
                 <p>Average analysis: <strong>{faceProgress.averageInferenceMs} ms</strong></p>
               </div>
-              <p className="mt-2 text-[11px] leading-4 text-cyan-800">The bar shows time used, not recognition accuracy. Scanning can finish before the 20-second limit as soon as all checks pass.</p>
+              <p className="mt-2 text-[11px] leading-4 text-cyan-800">The bar shows time used, not recognition accuracy. Scanning can finish as soon as image quality, two-blink liveness and the final face checks pass (up to 60 seconds per capture).</p>
             </div>
           )}
-          {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2">{sessionActive || sessionStopping ? <LoaderCircle size={15} className="animate-spin"/> : <MapPin size={15}/ >}{locationStatus}</span></div>}
+          {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2">{sessionActive || sessionStopping ? <LoaderCircle size={15} className="animate-spin"/> : <MapPin size={15} />}{locationStatus}</span></div>}
           {(sessionActive || sessionStopping || queueItems.length > 0) && (
             <div className="rounded-2xl border border-slate-200 bg-white p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
