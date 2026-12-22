@@ -38,7 +38,7 @@ Before real use:
 - After deploying the optimized `human-3.3.6-faceres-720-v1` pipeline, re-enrol every employee face template. Previous-version templates are intentionally not matched by the new pipeline.
 - Explain face processing and its purpose to employees and obtain/record informed consent.
 - The continuous scanner requires the Admin browser page to remain visible in the foreground. It requests a screen wake lock when available but pauses camera capture if the page is backgrounded. It does not scan while the operator uses ChatGPT, Chrome or YouTube in another app.
-- No raw live attendance screenshot is retained or uploaded. Face frames are processed in browser memory; a descriptor is sent to the authenticated Worker. Unidentified/ambiguous records show a status and reason, not a saved photograph.
+- Raw live frames are never uploaded. A small face crop stays in browser memory during matching; successful attendance releases it automatically. Unidentified or failed jobs retain that crop locally for Admin review until it is discarded or the page closes. Nothing is persisted to D1 or R2. The authenticated Worker receives only the face descriptor and GPS data.
 - Test every real device and camera, normal and difficult lighting, glasses, camera angle and connection interruptions.
 - Test printed photographs, screen replay and recorded video. Review false acceptance and false rejection results.
 - Run a supervised timing pilot with 10, 50 and 100 consenting test employees before quoting a 10-minute/100-person target.
