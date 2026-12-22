@@ -2,7 +2,7 @@ import { defineHandler } from "nitro";
 import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
-async function settings(db:any,branchId?:string){if(branchId){const scoped=await db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();if(scoped)return scoped;}return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
+async function settings(db:any,branchId:string){return db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();}
 async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>{
  if(user.role!=="admin"){
   const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
