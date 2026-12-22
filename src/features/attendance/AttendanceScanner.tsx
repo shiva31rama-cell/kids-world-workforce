@@ -703,7 +703,7 @@ export function AttendanceScanner({
           </div>
         </div>
         <div className="mt-5 max-w-2xl rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-xs leading-5 text-slate-200">
-          Automatic attendance action: employees without today's check-in are marked as check-in; employees with a check-in but no check-out are marked as check-out. Employees who already completed both are rejected. The operator still reviews each match before saving.
+          Continuous mode captures one employee at a time after two blinks and strict image-quality checks. The server selects that employee's next valid action (check-in or check-out), rejects ambiguous matches, then saves unique matches automatically. Keep this screen open and visible while attendance is running.
         </div>
       </div>
 
@@ -750,9 +750,11 @@ export function AttendanceScanner({
 
           <div className="flex min-w-0 flex-wrap items-stretch gap-2">
             {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy}><Camera size={16}/> Open face camera</button>}
-            {open && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void findEmployee()} disabled={busy || !modelReady}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Verifying face + GPS…</> : !modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Capture & verify face</>}</button>}
-            {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
-            {open && busy && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
+            {open && !sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void startContinuousSession()} disabled={busy || !modelReady}>{!modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Start continuous attendance</>}</button>}
+            {open && sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={stopContinuousSession}><CheckCircle2 size={16}/> Stop capture & finish queue</button>}
+            {open && !sessionActive && <button type="button" className={outline + " min-h-11"} onClick={() => void findEmployee()} disabled={busy || !modelReady}><ScanFace size={15}/> Single scan</button>}
+            {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy || sessionActive}><RotateCcw size={15}/> Switch camera</button>}
+            {open && busy && !sessionActive && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
             {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : `Confirm ${candidate.eventType === "check_in" ? "check-in" : "check-out"} & save`}</button>}
             {result && !employee && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => { reset(); void start("user"); }} disabled={busy}><Camera size={15}/> Scan next employee</button>}
             {(candidate || error || (result && employee)) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>{result && employee ? "Scan again" : "New scan"}</button>}
@@ -781,7 +783,43 @@ export function AttendanceScanner({
               <p className="mt-2 text-[11px] leading-4 text-cyan-800">The bar shows time used, not recognition accuracy. Scanning can finish before the 20-second limit as soon as all checks pass.</p>
             </div>
           )}
-          {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2"><LoaderCircle size={15} className="animate-spin"/>{locationStatus}</span></div>}
+          {locationStatus && <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><span className="inline-flex items-center gap-2">{sessionActive || sessionStopping ? <LoaderCircle size={15} className="animate-spin"/> : <MapPin size={15}/ >}{locationStatus}</span></div>}
+          {(sessionActive || sessionStopping || queueItems.length > 0) && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-extrabold text-slate-900">Attendance processing queue</p>
+                  <p className="mt-1 text-xs text-slate-500">{sessionActive ? "Camera active · recognition and saving continue in parallel" : sessionStopping ? "Finishing submitted attendance jobs" : "Last session results"}</p>
+                </div>
+                <span className={"rounded-full px-3 py-1 text-xs font-bold " + (sessionActive ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700")}>
+                  {sessionActive ? "LIVE" : sessionStopping ? "DRAINING" : "STOPPED"}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-xl bg-slate-50 p-2"><p className="text-[11px] text-slate-500">Saved</p><p className="text-lg font-extrabold text-emerald-700">{queueItems.filter((item) => item.status === "saved").length}</p></div>
+                <div className="rounded-xl bg-slate-50 p-2"><p className="text-[11px] text-slate-500">Processing</p><p className="text-lg font-extrabold text-blue-700">{activeJobs + queueItems.filter((item) => item.status === "queued").length}</p></div>
+                <div className="rounded-xl bg-slate-50 p-2"><p className="text-[11px] text-slate-500">Unidentified</p><p className="text-lg font-extrabold text-amber-700">{queueItems.filter((item) => item.status === "unidentified").length}</p></div>
+                <div className="rounded-xl bg-slate-50 p-2"><p className="text-[11px] text-slate-500">Needs review</p><p className="text-lg font-extrabold text-rose-700">{queueItems.filter((item) => item.status === "failed" || item.status === "saved_unverified").length}</p></div>
+              </div>
+              {queueItems.length > 0 && <div className="mt-3 max-h-64 space-y-2 overflow-y-auto" aria-live="polite">
+                {[...queueItems].slice(-8).reverse().map((item) => (
+                  <div key={item.id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 p-2.5 text-xs">
+                    <div className="min-w-0">
+                      <p className="break-words font-bold text-slate-800">{item.employeeName || "Employee capture"}{item.employeeCode ? ` · ${item.employeeCode}` : ""}</p>
+                      <p className="mt-1 break-words leading-4 text-slate-500">{item.message}</p>
+                    </div>
+                    <span className={"shrink-0 rounded-full px-2 py-1 font-bold " + (
+                      item.status === "saved" ? "bg-emerald-100 text-emerald-800" :
+                      item.status === "queued" || item.status === "processing" ? "bg-blue-100 text-blue-800" :
+                      item.status === "unidentified" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"
+                    )}>{item.status.replace("_", " ")}</span>
+                  </div>
+                ))}
+              </div>}
+              {sessionStopping && <p className="mt-3 text-xs font-medium text-blue-800">The camera is stopped. Already submitted jobs are being completed; do not repeat those employees until the register is checked.</p>}
+            </div>
+          )}
+
           {modelError && <div className="space-y-2"><Notice tone="error" message={modelError}/><button type="button" className={outline + " min-h-10 w-full"} onClick={() => void retryModelPreparation()}>Retry face model preparation</button></div>}
           {error && <Notice tone="error" message={error}/>}
         </div>
@@ -818,7 +856,7 @@ export function AttendanceScanner({
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Attendance method</p>
             <p className="mt-1 text-sm font-bold text-slate-900">Face recognition only</p>
-            <p className="mt-1 text-xs leading-5 text-slate-500">Every match requires a live camera check, workplace validation and operator confirmation. There is no QR or manual punch route.</p>
+            <p className="mt-1 text-xs leading-5 text-slate-500">Continuous mode automatically records only a unique server-side match after live face checks and fresh workplace GPS validation. Unidentified, ambiguous, duplicate or failed records are not automatically punched. A single-scan review path remains available.</p>
           </div>
         </aside>
       </div>
@@ -888,7 +926,7 @@ export function AttendanceScanner({
       )}
 
       <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
-        <div className="mb-3 flex justify-end"><button type="button" className={outline + " min-h-9"} onClick={onCancel} disabled={busy}>Back to employee list</button></div>
+        <div className="mb-3 flex justify-end"><button type="button" className={outline + " min-h-9"} onClick={onCancel} disabled={busy || sessionStopping}>Back to employee list</button></div>
         <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><ShieldCheck size={16} className="mt-0.5 flex-none text-blue-700"/> The live camera frame is processed on this device and is not uploaded or saved as a photo/video; a numeric face descriptor is sent to the server for matching. Blink and anti-spoof/liveness signals are browser-side checks, not certified liveness detection or proof against a modified browser. The server writes a timestamped attendance event with GPS and an Admin audit row, then the scanner reads that record back. Test printed images, screen replay, recorded video and real devices before relying on attendance for payroll or disciplinary decisions.</p>
       </div>
     </section>
