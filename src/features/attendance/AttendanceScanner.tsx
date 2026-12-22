@@ -202,9 +202,16 @@ export function AttendanceScanner({
   const processAttendanceJob = async (job: AttendanceJob) => {
     updateQueueItem(job.id, { status: "processing", message: "Matching against enrolled employees…" });
     try {
+      let fix = job.fix;
+      const gpsAge = Date.now() - Date.parse(fix.capturedAt);
+      if (!Number.isFinite(gpsAge) || gpsAge < -5000 || gpsAge > 45000) {
+        const rules = await loadSettings();
+        updateQueueItem(job.id, { status: "processing", message: "Refreshing GPS because this job waited in the processing queue…" });
+        fix = await captureLocation(Number(rules.maxAccuracyMeters) || 35, undefined, 25000);
+      }
       const match = await api<any>("operator/face-match", {
         method: "POST",
-        body: jsonBody({ ...job.fix, descriptor: job.descriptor }),
+        body: jsonBody({ ...fix, descriptor: job.descriptor }),
       });
 
       if (!match.matched) {
@@ -230,7 +237,7 @@ export function AttendanceScanner({
 
       const saved = await api<ScanResult>("operator/face-confirm", {
         method: "POST",
-        body: jsonBody({ ...job.fix, confirmationToken: match.confirmationToken }),
+        body: jsonBody({ ...fix, confirmationToken: match.confirmationToken }),
       });
 
       let receipt: AttendanceReceipt | null = null;
@@ -325,7 +332,7 @@ export function AttendanceScanner({
       while (sessionActiveRef.current && !controller.signal.aborted) {
         // Limit the number of unconfirmed jobs so challenge tickets do not expire
         // while waiting in a client-side backlog.
-        while (queueRef.current.length + activeJobsRef.current >= 4 && sessionActiveRef.current && !controller.signal.aborted) {
+        while (queueRef.current.length + activeJobsRef.current >= 3 && sessionActiveRef.current && !controller.signal.aborted) {
           setLocationStatus("Recognition queue is busy. Captured employees are being processed; waiting before the next scan…");
           await delay(200);
         }
