@@ -422,13 +422,22 @@ export default defineHandler(async(event:any)=>{
     if(!candidate){
      candidate={
       employee:{id:row.employee_id,employeeCode:row.employee_code,fullName:row.full_name,designation:row.designation,profileImageUrl:row.profile_image_key?"/api/files?key="+encodeURIComponent(row.profile_image_key):null},
-      bestSimilarity:0,sampleCount:0,views:new Set<string>()
+      bestSimilarity:0,sampleCount:0,views:new Set<string>(),similarities:[] as number[]
      };
      grouped.set(row.employee_id,candidate);
     }
     candidate.sampleCount+=1;
     candidate.views.add(row.view_type);
-    candidate.bestSimilarity=Math.max(candidate.bestSimilarity,faceDescriptorSimilarity(descriptor,item.face));
+    candidate.similarities.push(faceDescriptorSimilarity(descriptor,item.face));
+   }
+   // Avoid accepting an identity from one unusually high single-view score.
+   // Each candidate is scored by the mean of its two strongest independent views.
+   // The threshold remains provisional until real false-match/false-reject tests.
+   for(const candidate of grouped.values()){
+    candidate.similarities.sort((a:number,b:number)=>b-a);
+    candidate.bestSimilarity=candidate.similarities.length>=2
+     ?(candidate.similarities[0]+candidate.similarities[1])/2
+     :candidate.similarities[0]||0;
    }
    const ranked=Array.from(grouped.values())
     .filter((candidate:any)=>candidate.views.has("front")&&candidate.views.has("left")&&candidate.views.has("right"))
