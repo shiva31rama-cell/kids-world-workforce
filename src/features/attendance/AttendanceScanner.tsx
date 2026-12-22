@@ -341,7 +341,8 @@ export function AttendanceScanner({
   };
 
   const startContinuousSession = async () => {
-    if (!open || !video.current || busy || !modelReady || sessionActiveRef.current) return;
+    if (!open || !video.current || busy || !modelReady || sessionActiveRef.current ||
+      sessionStopping || activeJobsRef.current > 0 || queueRef.current.length > 0) return;
     const activeVideo = video.current;
     const controller = new AbortController();
     scanAbort.current?.abort();
@@ -354,7 +355,7 @@ export function AttendanceScanner({
     setCandidate(null);
     setResult(null);
     // Keep unidentified review images from the previous session until the operator discards them.
-    queueRef.current = [];
+    // A new session starts only after all earlier jobs have drained.
     seenEmployeeIdsRef.current.clear();
     setLocationStatus("Starting continuous attendance. Keep this scanner screen visible.");
 
@@ -570,6 +571,10 @@ export function AttendanceScanner({
   }, [stage, busy, faceScanClockActive]);
 
   const start = async (facing: "user" | "environment" = cameraFacing) => {
+    if (sessionStopping || activeJobsRef.current > 0 || queueRef.current.length > 0) {
+      setError("The previous attendance queue is still processing. Wait until it finishes before opening another camera session.");
+      return;
+    }
     setError("");
     setCandidate(null);
     setResult(null);
@@ -593,7 +598,28 @@ export function AttendanceScanner({
         audio: false,
       });
       stream.current = media;
-      const actualFacing = media.getVideoTracks()[0]?.getSettings().facingMode;
+      const videoTrack = media.getVideoTracks()[0];
+      // Ask the device camera to continuously refocus and auto-expose where supported.
+      // Unsupported controls are ignored; the face-quality gate remains authoritative.
+      if (videoTrack && typeof videoTrack.getCapabilities === "function") {
+        try {
+          const capabilities = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+            focusMode?: string[];
+            exposureMode?: string[];
+            whiteBalanceMode?: string[];
+          };
+          const automaticControls: Record<string, string> = {};
+          if (capabilities.focusMode?.includes("continuous")) automaticControls.focusMode = "continuous";
+          if (capabilities.exposureMode?.includes("continuous")) automaticControls.exposureMode = "continuous";
+          if (capabilities.whiteBalanceMode?.includes("continuous")) automaticControls.whiteBalanceMode = "continuous";
+          if (Object.keys(automaticControls).length) {
+            await videoTrack.applyConstraints({ advanced: [automaticControls] } as unknown as MediaTrackConstraints);
+          }
+        } catch {
+          // Camera control support varies by browser and hardware.
+        }
+      }
+      const actualFacing = videoTrack?.getSettings().facingMode;
       setCameraFacing(actualFacing === "environment" ? "environment" : actualFacing === "user" ? "user" : facing);
       setOpen(true);
     } catch (cause) {
@@ -849,10 +875,10 @@ export function AttendanceScanner({
           </div>
 
           <div className="flex min-w-0 flex-wrap items-stretch gap-2">
-            {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy}><Camera size={16}/> Open face camera</button>}
-            {open && !sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void startContinuousSession()} disabled={busy || !modelReady}>{!modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Start continuous attendance</>}</button>}
+            {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy || sessionStopping || activeJobs > 0 || queueItems.some((item) => item.status === "queued" || item.status === "processing")}><Camera size={16}/> {sessionStopping || activeJobs > 0 ? "Finishing attendance queue…" : "Open face camera"}</button>}
+            {open && !sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void startContinuousSession()} disabled={busy || !modelReady || sessionStopping || activeJobs > 0 || queueItems.some((item) => item.status === "queued" || item.status === "processing")}>{!modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Start continuous attendance</>}</button>}
             {open && sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={stopContinuousSession}><CheckCircle2 size={16}/> Stop capture & finish queue</button>}
-            {open && !sessionActive && <button type="button" className={outline + " min-h-11"} onClick={() => void findEmployee()} disabled={busy || !modelReady}><ScanFace size={15}/> Single scan</button>}
+            {open && !sessionActive && <button type="button" className={outline + " min-h-11"} onClick={() => void findEmployee()} disabled={busy || !modelReady || sessionStopping || activeJobs > 0 || queueItems.some((item) => item.status === "queued" || item.status === "processing")}><ScanFace size={15}/> Single scan</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy || sessionActive}><RotateCcw size={15}/> Switch camera</button>}
             {open && busy && !sessionActive && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
             {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : `Confirm ${candidate.eventType === "check_in" ? "check-in" : "check-out"} & save`}</button>}
