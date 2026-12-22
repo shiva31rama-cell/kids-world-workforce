@@ -340,7 +340,23 @@ export function AttendanceScanner({
             controller.signal,
           ).then((fix) => ({ fix, gpsMs: Math.round(performance.now() - gpsStartedAt) }));
 
-          const [faceCapture, locationResult] = await Promise.all([facePromise, gpsPromise]);
+          const [faceOutcome, gpsOutcome] = await Promise.allSettled([facePromise, gpsPromise]);
+          if (faceOutcome.status === "rejected") throw faceOutcome.reason;
+          const faceCapture = faceOutcome.value;
+          let locationResult: { fix: LocationFix; gpsMs: number };
+          if (gpsOutcome.status === "fulfilled") {
+            locationResult = gpsOutcome.value;
+          } else {
+            setLocationStatus("Face checks passed. Refreshing the workplace GPS fix before matching…");
+            const retryGpsStartedAt = performance.now();
+            const fix = await captureLocation(
+              Number(rules.maxAccuracyMeters) || 35,
+              (accuracy) => setLocationStatus(`Improving GPS accuracy… current best ±${accuracy} m.`),
+              25000,
+              controller.signal,
+            );
+            locationResult = { fix, gpsMs: Math.round(performance.now() - retryGpsStartedAt) };
+          }
           if (!sessionActiveRef.current || controller.signal.aborted) break;
 
           const id = crypto.randomUUID();
@@ -348,7 +364,7 @@ export function AttendanceScanner({
           setQueueItems((current) => [
             ...current,
             { id, status: "queued" as const, message: "Face passed quality and liveness checks; queued for server matching.", createdAt: new Date().toISOString() },
-          ].slice(-40));
+          ]);
           setGpsValidation({
             latitude: locationResult.fix.latitude,
             longitude: locationResult.fix.longitude,
