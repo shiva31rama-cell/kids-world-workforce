@@ -15,6 +15,86 @@ import { AttendanceScanner } from "@/features/attendance/AttendanceScanner";
 import { Brand, Notice, StatusPill, card, button, outline, field, todayKey, monthKey, labelDate, labelTime } from "@/components/workforce/primitives";
 import type { User, Row } from "@/types/workforce";
 
+const PROFILE_PHOTO_MAX_BYTES = 500 * 1024;
+
+/**
+ * Front/primary employee photos are limited to 500 KB by the upload API.
+ * Large camera and gallery photos are resized and converted to JPEG in the
+ * browser before they are selected for saving. Face-angle samples and
+ * supporting documents keep their own separate size limits.
+ */
+async function compressProfilePhoto(file: File): Promise<File> {
+  if (!/^image\\/(jpeg|png|webp)$/i.test(file.type)) {
+    throw new Error("Choose a JPEG, PNG or WebP photo.");
+  }
+  if (file.size <= PROFILE_PHOTO_MAX_BYTES) return file;
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("The selected photo could not be opened. Choose another image."));
+      image.src = objectUrl;
+    });
+
+    if (!image.naturalWidth || !image.naturalHeight) {
+      throw new Error("The selected photo has invalid image dimensions.");
+    }
+
+    const maxDimension = 1800;
+    const initialScale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+    let width = Math.max(1, Math.round(image.naturalWidth * initialScale));
+    let height = Math.max(1, Math.round(image.naturalHeight * initialScale));
+    let quality = 0.88;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("Photo compression is unavailable in this browser.");
+
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      canvas.width = width;
+      canvas.height = height;
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(image, 0, 0, width, height);
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (result) => result
+            ? resolve(result)
+            : reject(new Error("The browser could not compress this photo.")),
+          "image/jpeg",
+          quality,
+        );
+      });
+
+      if (blob.size <= PROFILE_PHOTO_MAX_BYTES) {
+        const baseName = file.name.replace(/\\.[^.]+$/, "") || "employee-photo";
+        return new File([blob], baseName + ".jpg", {
+          type: "image/jpeg",
+          lastModified: Date.now(),
+        });
+      }
+
+      if (quality > 0.64) {
+        quality = Math.max(0.64, quality - 0.08);
+      } else {
+        const shrink = Math.min(0.88, Math.max(0.68, Math.sqrt(PROFILE_PHOTO_MAX_BYTES / blob.size) * 0.92));
+        const nextWidth = Math.max(1, Math.floor(width * shrink));
+        const nextHeight = Math.max(1, Math.floor(height * shrink));
+        if (nextWidth === width && nextHeight === height) break;
+        width = nextWidth;
+        height = nextHeight;
+        quality = 0.82;
+      }
+    }
+
+    throw new Error("This photo could not be reduced below 500 KB. Please choose another photo.");
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export default function Index() {
   const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState<any>(null),[booting,setBooting]=useState(true),[backendError,setBackendError]=useState("");
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
@@ -22,7 +102,7 @@ export default function Index() {
   const [employeeSearch,setEmployeeSearch]=useState(""),[activityView,setActivityView]=useState<"active"|"trash">("active"),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeMedia,setEmployeeMedia]=useState<{samples:Row[];documents:Row[]}>({samples:[],documents:[]}),[employeeMediaLoading,setEmployeeMediaLoading]=useState(false),[showFaceSamples,setShowFaceSamples]=useState(false);
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});
-  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFiles,setDocumentFiles]=useState<File[]>([]),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceSamplePreviewUrls,setFaceSamplePreviewUrls]=useState<string[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
+  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[compressingProfile,setCompressingProfile]=useState(false),[documentFiles,setDocumentFiles]=useState<File[]>([]),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceSamplePreviewUrls,setFaceSamplePreviewUrls]=useState<string[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
   const profileUploadInput=useRef<HTMLInputElement>(null),profileCameraInput=useRef<HTMLInputElement>(null),faceSamplesUploadInput=useRef<HTMLInputElement>(null),faceSampleCameraInput=useRef<HTMLInputElement>(null),documentUploadInput=useRef<HTMLInputElement>(null),documentCameraInput=useRef<HTMLInputElement>(null);
   useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
   useEffect(()=>{const urls=faceSampleFiles.map(file=>URL.createObjectURL(file));setFaceSamplePreviewUrls(urls);return()=>urls.forEach(url=>URL.revokeObjectURL(url));},[faceSampleFiles]);
@@ -61,12 +141,34 @@ export default function Index() {
   const refresh=()=>setReload(x=>x+1);
   const navigateTo=(nextPage:string)=>{setPageError("");setPayload(null);setLoading(true);if(nextPage===page)setReload(x=>x+1);else setPage(nextPage);};
   const showNotice=(value:string)=>{setNotice(value);setTimeout(()=>setNotice(""),3500);};
+  const chooseProfilePhoto=async(file:File|null)=>{
+    if(!file){setProfileFile(null);return;}
+    setProfileFile(null);
+    setCompressingProfile(true);
+    setFormError("");
+    try{
+      const optimized=await compressProfilePhoto(file);
+      setProfileFile(optimized);
+      const sizeKb=Math.ceil(optimized.size/1024);
+      const originalKb=Math.ceil(file.size/1024);
+      showNotice(file.size>PROFILE_PHOTO_MAX_BYTES
+        ?`Front photo compressed from ${originalKb} KB to ${sizeKb} KB.`
+        :`Front photo ready (${sizeKb} KB).`);
+    }catch(error){
+      setProfileFile(null);
+      setFormError(error instanceof Error?error.message:"The front photo could not be prepared.");
+    }finally{
+      setCompressingProfile(false);
+    }
+  };
   const login=async(email:string,password:string)=>{const result=await api<any>("auth/login",{method:"POST",body:jsonBody({email,password})});setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");};
   const bootstrap=async(value:any)=>{const result=await api<any>("setup/bootstrap",{method:"POST",body:jsonBody(value)});setUser(result.user);setPage("Overview");};
   const logout=async()=>{try{await api("auth/logout",{method:"POST",body:"{}"});}catch{}setUser(null);setPayload(null);setPage("Overview");};
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
-  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",address:employee.address||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setDocumentFiles([]);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
+  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",address:employee.address||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setCompressingProfile(false);setDocumentFiles([]);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
+    if(compressingProfile)throw new Error("Wait for the front photo compression to finish.");
+    if(profileFile&&profileFile.size>PROFILE_PHOTO_MAX_BYTES)throw new Error("The front photo must be 500 KB or smaller.");
     if(!editing&&!profileFile)throw new Error("Select the employee's front profile photo.");
     if(employeeForm.status==="inactive"&&faceSampleFiles.length)throw new Error("Face samples cannot be enrolled while the employee is Inactive. Set their status to Active first.");
     const wantsFaceEnrollment=employeeForm.status==="active"&&Boolean(profileFile||faceSampleFiles.length);
@@ -560,10 +662,10 @@ export default function Index() {
             <div className="rounded-xl border border-slate-200 bg-white p-3">
               <p className="text-sm font-semibold">Front / primary photo <span className="text-rose-600">{editing?"(replace only when needed)":"*"}</span></p>
               <p className="mt-1 text-[11px] text-slate-500">This photo appears on the Team Directory card.</p>
-              <input ref={profileUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{setProfileFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
-              <input ref={profileCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>{setProfileFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
-              <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>profileUploadInput.current?.click()}>Upload front photo</button><button type="button" className={outline+" min-h-10"} onClick={()=>profileCameraInput.current?.click()}><Camera size={15}/> Take front photo</button></div>
-              {profilePreviewUrl?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={profilePreviewUrl} alt="New front profile preview" className="h-20 w-20 rounded-xl object-cover"/><div className="min-w-0"><p className="text-xs font-bold text-emerald-700">New front photo selected</p><p className="truncate text-[11px] text-slate-500">{profileFile?.name}</p><button type="button" className="mt-1 text-xs font-bold text-rose-700" onClick={()=>setProfileFile(null)}>Remove selection</button></div></div>
+              <input ref={profileUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const selected=e.currentTarget.files?.[0]||null;e.currentTarget.value="";void chooseProfilePhoto(selected);}}/>
+              <input ref={profileCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>{const selected=e.currentTarget.files?.[0]||null;e.currentTarget.value="";void chooseProfilePhoto(selected);}}/>
+              <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={compressingProfile} className={outline+" min-h-10"} onClick={()=>profileUploadInput.current?.click()}>Upload front photo</button><button type="button" disabled={compressingProfile} className={outline+" min-h-10"} onClick={()=>profileCameraInput.current?.click()}><Camera size={15}/> Take front photo</button></div><p className="mt-2 text-[11px] text-slate-500">{compressingProfile?"Optimizing photo for upload…":"Photos larger than 500 KB are automatically compressed to fit the upload limit."}</p>
+              {profilePreviewUrl?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={profilePreviewUrl} alt="New front profile preview" className="h-20 w-20 rounded-xl object-cover"/><div className="min-w-0"><p className="text-xs font-bold text-emerald-700">New front photo selected</p><p className="truncate text-[11px] text-slate-500">{profileFile?.name} · {profileFile?Math.ceil(profileFile.size/1024):0} KB / 500 KB</p><button type="button" className="mt-1 text-xs font-bold text-rose-700" onClick={()=>setProfileFile(null)}>Remove selection</button></div></div>
                 :editing?.profile_image_key?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={"/api/files?key="+encodeURIComponent(editing.profile_image_key)} alt="Saved front profile" className="h-20 w-20 rounded-xl object-cover"/><div><p className="text-xs font-bold text-slate-800">Saved primary photo</p><p className="text-[11px] text-slate-500">Upload a replacement only when needed.</p></div></div>
                 :<p className="mt-3 text-xs text-slate-500">No front photo selected.</p>}
             </div>
@@ -596,7 +698,7 @@ export default function Index() {
           {editing.face_enrolled&&<button type="button" className={outline+" text-amber-700"} onClick={async()=>{if(!window.confirm("Remove this employee's stored face template?"))return;try{await api("employees/"+editing.id+"/face-template",{method:"DELETE"});showNotice("Face template removed.");setEmployeeModal(false);refresh();}catch(err){setFormError(err instanceof Error?err.message:"Face template could not be removed.");}}}>Remove face data</button>}
           <button type="button" className={outline+" text-rose-700"} onClick={()=>void deactivate(editing.id)}>Move to Trash</button>
         </div>}
-        <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end"><button type="button" className={outline+" w-full sm:w-auto"} onClick={()=>setEmployeeModal(false)}>Cancel</button><button className={button+" w-full sm:w-auto"} disabled={saving}>{saving?"Saving…":editing?"Save changes & photos":"Save employee & photos"}</button></div>
+        <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end"><button type="button" className={outline+" w-full sm:w-auto"} onClick={()=>setEmployeeModal(false)}>Cancel</button><button className={button+" w-full sm:w-auto"} disabled={saving||compressingProfile}>{compressingProfile?"Optimizing photo…":saving?"Saving…":editing?"Save changes & photos":"Save employee & photos"}</button></div>
       </form>
     </div></div>}
   </div>;
