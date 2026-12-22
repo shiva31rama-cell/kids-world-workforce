@@ -604,7 +604,7 @@ export default defineHandler(async(event:any)=>{
    const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access this image.");
    const mediaEmployee=m.employeeId?await db.prepare("SELECT branch_id FROM employees WHERE id=?").bind(m.employeeId).first():null;
-   if(!mediaEmployee||String(mediaEmployee.branch_id)!==branchId||(m.branchId&&String(m.branchId)!==branchId))throw new ApiError(403,"This file belongs to a different branch or to an unassigned employee.");
+   if(!mediaEmployee||(user.role!=="admin"&&String(mediaEmployee.branch_id)!==branchId)||(m.branchId&&String(m.branchId)!==String(mediaEmployee.branch_id)))throw new ApiError(403,"This file belongs to a different branch or to an unassigned employee.");
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
   if(method==="GET"&&path==="requests"){
