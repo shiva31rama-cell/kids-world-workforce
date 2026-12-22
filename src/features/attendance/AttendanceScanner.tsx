@@ -75,7 +75,7 @@ type ScanResult = {
 const stages: { key: Stage; title: string; detail: string }[] = [
   { key: "liveness", title: "Live face check", detail: "Position, blink and anti-spoof signals" },
   { key: "location", title: "Workplace check", detail: "Validate the scanner device location" },
-  { key: "matching", title: "Selected employee match", detail: "Compare only this employee's enrolled face views" },
+  { key: "matching", title: "Identify employee", detail: "Compare against all active, enrolled employees" },
   { key: "saving", title: "Attendance record", detail: "Save the confirmed event" },
 ];
 
@@ -84,7 +84,7 @@ export function AttendanceScanner({
   onDone,
   onCancel,
 }: {
-  employee: EmployeeMatch;
+  employee?: EmployeeMatch | null;
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -289,11 +289,11 @@ export function AttendanceScanner({
       stop();
 
       setStage("matching");
-      setLocationStatus("Verifying this device is inside the saved workplace boundary and comparing only the selected employee…");
+      setLocationStatus("Verifying the workplace boundary and identifying the employee against all enrolled faces…");
       const matchingStartedAt = performance.now();
       const response = await api<any>("operator/face-match", {
         method: "POST",
-        body: jsonBody({ ...fix, employeeId: employee.id, descriptor: faceCapture.descriptor, eventType: mode }),
+        body: jsonBody({ ...fix, descriptor: faceCapture.descriptor, eventType: mode }),
       });
       if (response.gps) setGpsValidation(response.gps as GpsValidation);
       setScanDiagnostics((current) => current
@@ -416,8 +416,9 @@ export function AttendanceScanner({
           <div>
             <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-cyan-300">KIDS WORLD · IDENTITY DESK</p>
             <h2 className="mt-2 text-xl font-extrabold tracking-tight sm:text-2xl">Face attendance</h2>
-            <p className="mt-1 max-w-xl text-sm leading-5 text-slate-300">Live face verification for the selected employee only.</p>
-            <p className="mt-2 text-sm font-bold text-white">{employee.fullName} · {employee.employeeCode}</p>
+            <p className="mt-1 max-w-xl text-sm leading-5 text-slate-300">Identify the person in front of the camera against all active, enrolled employees.</p>
+            {employee && <p className="mt-2 text-sm font-bold text-white">Opened from: {employee.fullName} · {employee.employeeCode} (all employees are still checked)</p>}
+            {!employee && <p className="mt-2 text-sm font-bold text-white">Automatic employee identification · All active employees</p>}
           </div>
           <div className="grid h-12 w-12 place-items-center rounded-2xl border border-white/15 bg-white/10 text-cyan-200">
             <ScanFace size={25}/>
@@ -480,7 +481,8 @@ export function AttendanceScanner({
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy}><RotateCcw size={15}/> Switch camera</button>}
             {open && busy && <button type="button" className={outline + " min-h-11"} onClick={reset}>Cancel scan</button>}
             {candidate && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void confirmAttendance()} disabled={busy}>{busy ? <><LoaderCircle size={16} className="animate-spin"/> Validating…</> : "Confirm & save attendance"}</button>}
-            {(candidate || result || error) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>New scan</button>}
+            {result && !employee && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => { reset(); void start("user"); }} disabled={busy}><Camera size={15}/> Scan next employee</button>}
+            {(candidate || error || (result && employee)) && <button type="button" className={outline + " min-h-11"} onClick={reset} disabled={busy}>{result && employee ? "Scan again" : "New scan"}</button>}
             {!open && !candidate && !result && error && <button type="button" className={outline + " min-h-11"} onClick={() => void start("user")}>Retry camera</button>}
           </div>
 
