@@ -42,11 +42,11 @@ function validateAdminAttendanceRange(start:string,end:string,timezone:string){
  if(!Number.isInteger(days)||days<1||days>366)throw new ApiError(400,"Select a date range of no more than 366 completed days.");
  return days;
 }
-async function attendanceRows(db:any,user:any,date:string){
+async function attendanceRows(db:any,user:any,date:string,branchId:string){
  const q=user.role==="admin"
- ? "SELECT e.id employee_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? WHERE e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
- : "SELECT e.id employee_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? WHERE e.id=? AND e.status='active' AND e.deleted_at IS NULL";
- const result=user.role==="admin"?await db.prepare(q).bind(date).all():await db.prepare(q).bind(date,user.employee_id).all();
+ ? "SELECT e.id employee_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
+ : "SELECT e.id employee_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
+ const result=user.role==="admin"?await db.prepare(q).bind(date,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
  return result.results||[];
 }
 async function verifyEvidence(env:any,key:string,employeeId:string,purpose:string){
@@ -55,8 +55,8 @@ async function verifyEvidence(env:any,key:string,employeeId:string,purpose:strin
  const obj=await env.MEDIA.head(key);if(!obj)throw new ApiError(400,"Uploaded image evidence was not found.");
  const m=obj.customMetadata||{};if(m.employeeId!==employeeId||m.purpose!==purpose)throw new ApiError(403,"Image evidence does not belong to this employee and action.");
 }
-async function location(db:any,b:any){
- const s=await settings(db);if(!s||s.latitude===null||s.longitude===null)throw new ApiError(409,"The owner must configure the shop coordinates before attendance can be marked.");
+async function location(db:any,b:any,branchId?:string){
+ const s=await settings(db,branchId);if(!s||s.latitude===null||s.longitude===null)throw new ApiError(409,"The owner must configure the shop coordinates before attendance can be marked.");
  const lat=Number(b.latitude),lng=Number(b.longitude),accuracy=Number(b.accuracy),capturedAt=Date.parse(String(b.capturedAt||"")),ageMs=Date.now()-capturedAt;
  if(!Number.isFinite(lat)||lat < -90||lat > 90||!Number.isFinite(lng)||lng < -180||lng > 180||!Number.isFinite(accuracy)||accuracy<1||accuracy>1000)throw new ApiError(400,"Valid GPS coordinates and accuracy are required.");
  if(!Number.isFinite(capturedAt)||ageMs < -5000||ageMs > 60000)throw new ApiError(422,"The GPS reading is missing, too old or has an invalid timestamp. Capture a fresh location and retry.");
@@ -69,7 +69,9 @@ async function location(db:any,b:any){
 }
 async function markAttendance(db:any,env:any,user:any,b:any,kind:"check_in"|"check_out"){
  if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an employee can mark personal attendance.");
- const loc=await location(db,b),evidence=text(b.evidenceKey,500);
+ const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
+ if(!employee?.branch_id)throw new ApiError(409,"Your employee profile is not assigned to a branch.");
+ const branchId=String(employee.branch_id),loc=await location(db,b,branchId),evidence=text(b.evidenceKey,500);
  await verifyEvidence(env,evidence,user.employee_id,"attendance");
  const now=new Date(),timestamp=now.toISOString(),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId();
  if(kind==="check_in"){
