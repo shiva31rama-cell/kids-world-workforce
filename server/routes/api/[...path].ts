@@ -361,9 +361,9 @@ export default defineHandler(async(event:any)=>{
     return json({ok:true,trashed:true,preservedStatus:employee.status});
    }
   if(method==="GET"&&path==="attendance"){
-   const s=await settings(db),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
-   const rows=await attendanceRows(db,user,day),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=? AND deleted_at IS NULL").bind(day).first();
-   const requests=await db.prepare("SELECT employee_id,request_type FROM absence_requests WHERE status='approved' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="leave").map((x:any)=>x.employee_id)),excusedIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="absence").map((x:any)=>x.employee_id));
+   const s=await settings(db,branchId),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
+   const rows=await attendanceRows(db,user,day,branchId),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM branch_holidays WHERE branch_id=? AND holiday_date=? AND deleted_at IS NULL").bind(branchId,day).first();
+   const requests=await db.prepare("SELECT employee_id,request_type FROM absence_requests WHERE branch_id=? AND status='approved' AND start_date<=? AND end_date>=?").bind(branchId,day,day).all(),leaveIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="leave").map((x:any)=>x.employee_id)),excusedIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="absence").map((x:any)=>x.employee_id));
    const isHoliday=Boolean(special||weekly.includes(weekdayName(day))),today=todayInZone(s?.timezone||"Asia/Kolkata");
    return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):isHoliday?"Holiday":leaveIds.has(r.employee_id)?"On leave":excusedIds.has(r.employee_id)?"Excused absence":day>today?"Future":day===today?"In progress":"Absent"}))});
   }
@@ -371,7 +371,7 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    const attendanceId=parts[1],body=await readJson<any>(req),reason=text(body.reason,500);
    if(reason.length<12)throw new ApiError(400,"Enter a correction reason of at least 12 characters.");
-   const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=?").bind(attendanceId).first();
+   const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=? AND e.branch_id=?").bind(attendanceId,branchId).first();
    if(!existing)throw new ApiError(404,"Attendance record was not found.");
    const hasIn=Object.prototype.hasOwnProperty.call(body,"checkInTime"),hasOut=Object.prototype.hasOwnProperty.call(body,"checkOutTime");
    if(!hasIn&&!hasOut)throw new ApiError(400,"Change the check-in or check-out time.");
@@ -382,7 +382,7 @@ export default defineHandler(async(event:any)=>{
    const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
    const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
    if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(checkInAt))throw new ApiError(400,"Check-out must be later than check-in.");
-   const s=await settings(db),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
+   const s=await settings(db,branchId),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
    if(existing.work_date>today)throw new ApiError(400,"Future attendance records cannot be corrected.");
    if(existing.work_date===today&&(Date.parse(checkInAt)>nowDate.getTime()||(checkOutAt&&Date.parse(checkOutAt)>nowDate.getTime())))throw new ApiError(400,"A corrected time cannot be in the future.");
    if(checkInAt===existing.check_in_at&&checkOutAt===existing.check_out_at)throw new ApiError(400,"No attendance time has changed.");
@@ -405,7 +405,7 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    const eventId=text(parts[2],100);
    if(!eventId)throw new ApiError(400,"An attendance event reference is required.");
-   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ad.id attendance_id FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date WHERE ae.id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId).first();
+   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ad.id attendance_id FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date WHERE ae.id=? AND e.branch_id=? AND ae.branch_id=? AND ad.branch_id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId,branchId,branchId,branchId).first();
    if(!row)throw new ApiError(404,"The face attendance event could not be found in the database.");
    const auditRow=await db.prepare("SELECT id,actor_name,action,created_at FROM audit_events WHERE entity_type='attendance' AND entity_id=? AND actor_user_id=? ORDER BY created_at DESC LIMIT 1").bind(eventId,row.actor_user_id).first();
    if(!auditRow)throw new ApiError(503,"The attendance event exists, but its audit receipt could not be verified.");
@@ -416,7 +416,7 @@ export default defineHandler(async(event:any)=>{
    const body=await readJson<any>(req);
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
-   const loc=await location(db,body);
+   const loc=await location(db,body,branchId);
    const gps={latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true};
 
    // Identify the person against every active employee with a current-version,
@@ -426,15 +426,15 @@ export default defineHandler(async(event:any)=>{
      'front' view_type,ft.descriptor_ciphertext,ft.descriptor_iv
     FROM employees e
     JOIN employee_face_templates ft ON ft.employee_id=e.id AND ft.model_version=?
-    WHERE e.status='active' AND e.deleted_at IS NULL
+    WHERE e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL
     UNION ALL
     SELECT e.id employee_id,e.employee_code,e.full_name,e.designation,e.profile_image_key,
      fs.view_type,fs.descriptor_ciphertext,fs.descriptor_iv
     FROM employees e
     JOIN employee_face_samples fs ON fs.employee_id=e.id AND fs.model_version=?
-    WHERE e.status='active' AND e.deleted_at IS NULL AND fs.view_type IN ('left','right')
+    WHERE e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL AND fs.view_type IN ('left','right')
     ORDER BY employee_id,view_type
-   `).bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION).all();
+   `).bind(FACE_MODEL_VERSION,branchId,FACE_MODEL_VERSION,branchId).all();
    const rows:any[]=enrolledRows.results||[];
    if(!rows.length)return json({matched:false,reason:"No active employees have a current-version face template. Complete face enrollment before taking attendance.",gps});
 
@@ -500,7 +500,7 @@ export default defineHandler(async(event:any)=>{
    // check-in gets check-in; a checked-in person without checkout gets checkout.
    // The one-use challenge preserves this decision until operator confirmation.
    const workDate=todayInZone(loc.s.timezone||"Asia/Kolkata");
-   const attendanceState=await db.prepare("SELECT check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(best.employee.id,workDate).first();
+   const attendanceState=await db.prepare("SELECT check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(best.employee.id,workDate,branchId).first();
    const kind: "check_in"|"check_out"|null = !attendanceState?.check_in_at
     ? "check_in"
     : !attendanceState.check_out_at ? "check_out" : null;
@@ -508,7 +508,7 @@ export default defineHandler(async(event:any)=>{
 
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
-   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employee.id,user.id,kind,best.bestSimilarity,expiresAt,now.toISOString()).run();
+   await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,branch_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employee.id,branchId,user.id,kind,best.bestSimilarity,expiresAt,now.toISOString()).run();
    return json({matched:true,employee:best.employee,eventType:kind,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
   if(method==="POST"&&path==="operator/face-confirm"){
@@ -516,14 +516,14 @@ export default defineHandler(async(event:any)=>{
    const body=await readJson<any>(req),ticket=text(body.confirmationToken,100);
    if(ticket.length<32||ticket.length>100)throw new ApiError(400,"Face confirmation token is invalid. Scan the employee again.");
    const tokenHash=await sha256Hex(ticket),now=new Date(),timestamp=now.toISOString();
-   const challenge=await db.prepare("SELECT id,employee_id,actor_user_id,event_type,similarity,expires_at FROM face_scan_challenges WHERE token_hash=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? LIMIT 1").bind(tokenHash,user.id,timestamp).first();
+   const challenge=await db.prepare("SELECT id,employee_id,branch_id,actor_user_id,event_type,similarity,expires_at FROM face_scan_challenges WHERE token_hash=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? LIMIT 1").bind(tokenHash,branchId,user.id,timestamp).first();
    if(!challenge)throw new ApiError(409,"This face match expired or was already used. Scan the employee again.");
-   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE id=?").bind(challenge.employee_id).first();
-   if(!employee||employee.status!=="active")throw new ApiError(404,"The matched employee is no longer active.");
-   const loc=await location(db,body),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
+   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on,branch_id FROM employees WHERE id=? AND branch_id=?").bind(challenge.employee_id,branchId).first();
+   if(!employee||employee.status!=="active"||String(challenge.branch_id)!==branchId)throw new ApiError(404,"The matched employee is no longer active in this branch.");
+   const loc=await location(db,body,branchId),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
    if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
    // Check the daily record before consuming the one-use ticket so a correctable attendance state does not waste the match.
-   const existingBefore=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=?").bind(employee.id,day).first();
+   const existingBefore=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(employee.id,day,branchId).first();
    if(challenge.event_type==="check_in"&&existingBefore?.check_in_at)throw new ApiError(409,"This employee already has a check-in today.");
    if(challenge.event_type==="check_out"&&(!existingBefore?.check_in_at||existingBefore?.check_out_at))throw new ApiError(409,!existingBefore?.check_in_at?"The employee has no check-in for today.":"This employee has already checked out today.");
    const consumed=await db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>?").bind(timestamp,challenge.id,user.id,timestamp).run();
