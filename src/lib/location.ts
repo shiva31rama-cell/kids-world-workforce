@@ -94,3 +94,162 @@ export async function captureLocation(
   }
   return fix;
 }
+
+
+export type LocationMonitor = {
+  /** Return a fresh, workplace-accurate fix, reusing the session GPS watch when safe. */
+  getFix: (
+    maxAccuracyMeters: number,
+    timeoutMs?: number,
+    maxAgeMs?: number,
+    signal?: AbortSignal,
+  ) => Promise<LocationFix>;
+  stop: () => void;
+};
+
+/**
+ * Keep one high-accuracy GPS watch for a continuous attendance session.
+ * Reusing a recent valid fix avoids starting a new 20–25 second GPS search
+ * for every employee. Server-side age, accuracy and geofence checks still apply.
+ */
+export function startLocationMonitor(onProgress?: LocationProgress): LocationMonitor {
+  if (!navigator.geolocation) {
+    throw new Error("This browser does not support location services.");
+  }
+
+  let watchId: number | null = null;
+  let latestFix: LocationFix | null = null;
+  let bestFix: LocationFix | null = null;
+  let stopped = false;
+
+  type Waiter = {
+    maxAccuracyMeters: number;
+    maxAgeMs: number;
+    resolve: (fix: LocationFix) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+    signal?: AbortSignal;
+    abortHandler?: () => void;
+  };
+  const waiters = new Set<Waiter>();
+
+  const ageOf = (fix: LocationFix) => Date.now() - Date.parse(fix.capturedAt);
+
+  const freshFix = (maxAccuracyMeters: number, maxAgeMs: number): LocationFix | null => {
+    const candidates = [latestFix, bestFix].filter((fix): fix is LocationFix =>
+      Boolean(fix) &&
+      Number.isFinite(fix.accuracy) &&
+      fix.accuracy <= maxAccuracyMeters &&
+      ageOf(fix) >= -5000 &&
+      ageOf(fix) <= maxAgeMs,
+    );
+    candidates.sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt));
+    return candidates[0] || null;
+  };
+
+  const settleWaiter = (waiter: Waiter, fix: LocationFix) => {
+    clearTimeout(waiter.timer);
+    if (waiter.signal && waiter.abortHandler) {
+      waiter.signal.removeEventListener("abort", waiter.abortHandler);
+    }
+    waiters.delete(waiter);
+    waiter.resolve(fix);
+  };
+
+  const rejectWaiter = (waiter: Waiter, error: Error) => {
+    clearTimeout(waiter.timer);
+    if (waiter.signal && waiter.abortHandler) {
+      waiter.signal.removeEventListener("abort", waiter.abortHandler);
+    }
+    waiters.delete(waiter);
+    waiter.reject(error);
+  };
+
+  const resolveReadyWaiters = () => {
+    for (const waiter of Array.from(waiters)) {
+      const fix = freshFix(waiter.maxAccuracyMeters, waiter.maxAgeMs);
+      if (fix) settleWaiter(waiter, fix);
+    }
+  };
+
+  const handlePosition = (position: GeolocationPosition) => {
+    const fix: LocationFix = {
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+      accuracy: position.coords.accuracy,
+      capturedAt: new Date(position.timestamp).toISOString(),
+    };
+    latestFix = fix;
+    if (!bestFix || ageOf(bestFix) > 45000 || fix.accuracy < bestFix.accuracy) {
+      bestFix = fix;
+    }
+    onProgress?.(Math.round(fix.accuracy));
+    resolveReadyWaiters();
+  };
+
+  const handleError = (error: GeolocationPositionError) => {
+    if (error.code === error.PERMISSION_DENIED) {
+      const message = "Location permission was denied. Allow location access for this website and restart attendance.";
+      for (const waiter of Array.from(waiters)) rejectWaiter(waiter, new Error(message));
+    }
+    // Position-unavailable and timeout errors are transient on some phones.
+    // Keep the watch alive and let each waiter reach its own bounded timeout.
+  };
+
+  watchId = navigator.geolocation.watchPosition(
+    handlePosition,
+    handleError,
+    { enableHighAccuracy: true, timeout: 60000, maximumAge: 0 },
+  );
+
+  return {
+    getFix(maxAccuracyMeters, timeoutMs = 25000, maxAgeMs = 45000, signal) {
+      if (stopped) return Promise.reject(new Error("The attendance GPS monitor is stopped."));
+      if (signal?.aborted) return Promise.reject(new Error("Location capture was cancelled."));
+      const requiredAccuracy = Math.max(1, Number(maxAccuracyMeters) || 35);
+      const usable = freshFix(requiredAccuracy, maxAgeMs);
+      if (usable) return Promise.resolve(usable);
+
+      return new Promise<LocationFix>((resolve, reject) => {
+        const waiter: Waiter = {
+          maxAccuracyMeters: requiredAccuracy,
+          maxAgeMs,
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            const best = freshFix(requiredAccuracy, maxAgeMs);
+            if (best) {
+              settleWaiter(waiter, best);
+              return;
+            }
+            const recent = [latestFix, bestFix].filter((fix): fix is LocationFix =>
+              Boolean(fix) && ageOf(fix) >= -5000 && ageOf(fix) <= maxAgeMs,
+            ).sort((a, b) => a.accuracy - b.accuracy)[0];
+            const detail = recent
+              ? ` The best recent reading is about ±${Math.round(recent.accuracy)} m; this workplace requires ±${requiredAccuracy} m or better.`
+              : "";
+            rejectWaiter(waiter, new Error(
+              "The device could not provide a sufficiently accurate, fresh GPS fix. Keep Location/GPS enabled, allow browser access and retry." + detail,
+            ));
+          }, Math.max(1000, timeoutMs)),
+          signal,
+        };
+        if (signal) {
+          waiter.abortHandler = () => rejectWaiter(waiter, new Error("Location capture was cancelled."));
+          signal.addEventListener("abort", waiter.abortHandler, { once: true });
+        }
+        waiters.add(waiter);
+        resolveReadyWaiters();
+      });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+      for (const waiter of Array.from(waiters)) {
+        rejectWaiter(waiter, new Error("Attendance GPS monitoring stopped."));
+      }
+    },
+  };
+}
