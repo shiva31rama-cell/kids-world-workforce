@@ -62,7 +62,7 @@ async function attendanceRows(db:any,user:any,date:string,branchId:string){
  const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
  const byEmployee=new Map<string,any[]>();
  for(const entry of history.results||[]){const key=String(entry.employee_id);byEmployee.set(key,[...(byEmployee.get(key)||[]),entry]);}
- return rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date)===branchId);
+ return rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date)===branchId||row.attendance_branch_id===branchId);
 }
 async function verifyEvidence(env:any,key:string,employeeId:string,purpose:string){
  if(!env.MEDIA)throw new ApiError(503,"R2 private image storage is not configured.");
