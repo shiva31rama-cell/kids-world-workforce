@@ -2,7 +2,18 @@ import { defineHandler } from "nitro";
 import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
-async function settings(db:any){return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
+async function settings(db:any,branchId?:string){if(branchId){const scoped=await db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();if(scoped)return scoped;}return db.prepare("SELECT * FROM store_settings WHERE id=1").first();}
+async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>{
+ if(user.role!=="admin"){
+  const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
+  if(!employee?.branch_id)throw new ApiError(409,"Your employee profile has not been assigned to Branch 1 or Branch 2. Ask the administrator to assign a branch.");
+  return String(employee.branch_id);
+ }
+ const requested=(req.headers.get("X-Branch-Id")||"branch-1").trim();
+ const selected=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requested).first();
+ if(!selected)throw new ApiError(400,"Select a valid active branch before opening this workspace.");
+ return String(selected.id);
+}
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
  const keys=new Set<string>();
@@ -139,6 +150,16 @@ export default defineHandler(async(event:any)=>{
   if(["POST","PATCH","PUT","DELETE"].includes(method))assertSameOrigin(req);
   const user=await requireUser(db,req);
   if(user.must_change_password&&path!=="auth/change-password")throw new ApiError(428,"Change your initial password before using the application.");
+  if(method==="GET"&&path==="branches"){
+   requireAdmin(user);
+   const [branches,unassigned]=await Promise.all([
+    db.prepare("SELECT b.id,b.branch_key,b.name,b.is_active,COUNT(e.id) employee_count,SUM(CASE WHEN e.status='active' THEN 1 ELSE 0 END) active_employee_count FROM branches b LEFT JOIN employees e ON e.branch_id=b.id AND e.deleted_at IS NULL GROUP BY b.id ORDER BY b.branch_key").all(),
+    db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE branch_id IS NULL AND deleted_at IS NULL ORDER BY full_name LIMIT 200").all()
+   ]);
+   return json({branches:branches.results||[],unassignedEmployees:unassigned.results||[]});
+  }
+  const branchId=await resolveBranchContext(db,user,req);
+  (user as any).branch_id=branchId;
 
   if(method==="GET"&&path==="dashboard"){
    requireAdmin(user);const s=await settings(db),day=todayInZone(s?.timezone||"Asia/Kolkata"),rows=await attendanceRows(db,user,day);
