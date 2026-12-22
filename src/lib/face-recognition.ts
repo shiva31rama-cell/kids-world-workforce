@@ -343,6 +343,32 @@ export async function extractFaceDescriptor(source: Blob | HTMLVideoElement): Pr
   }
 }
 
+async function createFacePreviewBlob(
+  frame: HTMLCanvasElement,
+  face: NonNullable<FaceDetection["face"]>[number],
+): Promise<Blob | null> {
+  const box = face.box;
+  if (!box || box.length !== 4 || !box.every(Number.isFinite)) return null;
+  const marginX = box[2] * 0.18;
+  const marginY = box[3] * 0.18;
+  const left = Math.max(0, Math.floor(box[0] - marginX));
+  const top = Math.max(0, Math.floor(box[1] - marginY));
+  const right = Math.min(frame.width, Math.ceil(box[0] + box[2] + marginX));
+  const bottom = Math.min(frame.height, Math.ceil(box[1] + box[3] + marginY));
+  const sourceWidth = right - left;
+  const sourceHeight = bottom - top;
+  if (sourceWidth < 1 || sourceHeight < 1) return null;
+
+  const scale = Math.min(1, 512 / Math.max(sourceWidth, sourceHeight));
+  const preview = document.createElement("canvas");
+  preview.width = Math.max(1, Math.round(sourceWidth * scale));
+  preview.height = Math.max(1, Math.round(sourceHeight * scale));
+  const context = preview.getContext("2d");
+  if (!context) return null;
+  context.drawImage(frame, left, top, sourceWidth, sourceHeight, 0, 0, preview.width, preview.height);
+  return new Promise((resolve) => preview.toBlob((blob) => resolve(blob), "image/jpeg", 0.82));
+}
+
 export type LiveFaceProgressUpdate = {
   message: string;
   elapsedMs: number;
@@ -368,6 +394,8 @@ export type FaceCaptureDiagnostics = {
 
 export type LiveFaceCapture = {
   descriptor: number[];
+  /** Local-only crop used for short-lived operator review if no employee matches. */
+  previewFrame: Blob | null;
   diagnostics: FaceCaptureDiagnostics;
 };
 
@@ -646,6 +674,7 @@ export async function captureLiveFaceDescriptor(
       passingLivenessFrames += 1;
       if (passingLivenessFrames >= 2) {
         const descriptor = readDescriptor(face.embedding, "Live face recognition");
+        const previewFrame = await createFacePreviewBlob(frame, face);
         const completedAt = performance.now();
         report("Face checks passed. Matching the employee reference…", 1, inferenceMs);
         const finalQuality = lastQuality || {
@@ -653,6 +682,7 @@ export async function captureLiveFaceDescriptor(
         };
         return {
           descriptor,
+          previewFrame,
           diagnostics: {
             totalMs: Math.round(completedAt - startedAt),
             preBlinkAnalysisMs: Math.round(preBlinkAnalysisMs),
