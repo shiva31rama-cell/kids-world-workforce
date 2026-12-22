@@ -24,7 +24,7 @@ const PROFILE_PHOTO_MAX_BYTES = 500 * 1024;
  * supporting documents keep their own separate size limits.
  */
 async function compressProfilePhoto(file: File): Promise<File> {
-  if (!/^image\\/(jpeg|png|webp)$/i.test(file.type)) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type.toLowerCase())) {
     throw new Error("Choose a JPEG, PNG or WebP photo.");
   }
   if (file.size <= PROFILE_PHOTO_MAX_BYTES) return file;
@@ -69,7 +69,8 @@ async function compressProfilePhoto(file: File): Promise<File> {
       });
 
       if (blob.size <= PROFILE_PHOTO_MAX_BYTES) {
-        const baseName = file.name.replace(/\\.[^.]+$/, "") || "employee-photo";
+        const dot = file.name.lastIndexOf(".");
+        const baseName = (dot > 0 ? file.name.slice(0, dot) : file.name) || "employee-photo";
         return new File([blob], baseName + ".jpg", {
           type: "image/jpeg",
           lastModified: Date.now(),
