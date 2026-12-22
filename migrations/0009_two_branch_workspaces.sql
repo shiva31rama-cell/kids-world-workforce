@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS branch_settings (
 INSERT OR IGNORE INTO branch_settings(branch_id,shop_name,timezone,latitude,longitude,radius_meters,max_accuracy_meters,shift_start,late_grace_minutes,weekly_holidays_json,created_at,updated_at)
 SELECT 'branch-1',shop_name,timezone,latitude,longitude,radius_meters,max_accuracy_meters,shift_start,late_grace_minutes,weekly_holidays_json,created_at,updated_at FROM store_settings WHERE id=1;
 INSERT OR IGNORE INTO branch_settings(branch_id,shop_name,timezone,latitude,longitude,radius_meters,max_accuracy_meters,shift_start,late_grace_minutes,weekly_holidays_json,created_at,updated_at)
-SELECT 'branch-2',shop_name,timezone,latitude,longitude,radius_meters,max_accuracy_meters,shift_start,late_grace_minutes,weekly_holidays_json,created_at,updated_at FROM store_settings WHERE id=1;
+SELECT 'branch-2',shop_name,timezone,NULL,NULL,radius_meters,max_accuracy_meters,shift_start,late_grace_minutes,weekly_holidays_json,created_at,updated_at FROM store_settings WHERE id=1;
 
 ALTER TABLE employees ADD COLUMN branch_id TEXT REFERENCES branches(id);
 ALTER TABLE attendance_days ADD COLUMN branch_id TEXT REFERENCES branches(id);
