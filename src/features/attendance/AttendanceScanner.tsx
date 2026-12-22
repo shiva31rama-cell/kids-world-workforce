@@ -207,6 +207,8 @@ export function AttendanceScanner({
 
   const processAttendanceJob = async (job: AttendanceJob) => {
     updateQueueItem(job.id, { status: "processing", message: "Matching against enrolled employees…" });
+    let identifiedEmployee: EmployeeMatch | null = null;
+    let identifiedEvent: ScanEvent | null = null;
     try {
       let fix = job.fix;
       const gpsAge = Date.now() - Date.parse(fix.capturedAt);
@@ -236,6 +238,8 @@ export function AttendanceScanner({
 
       const employee = match.employee as EmployeeMatch;
       const eventType = match.eventType as ScanEvent;
+      identifiedEmployee = employee;
+      identifiedEvent = eventType;
       if (seenEmployeeIdsRef.current.has(employee.id)) {
         updateQueueItem(job.id, {
           status: "failed",
@@ -287,12 +291,22 @@ export function AttendanceScanner({
       });
       onDone();
     } catch (cause) {
-      const previewUrl = job.previewFrame ? URL.createObjectURL(job.previewFrame) : undefined;
+      // Retain a local preview only when the person could not be identified.
+      // Once identity is known, discard the crop even if attendance saving fails.
+      const previewUrl = identifiedEmployee || !job.previewFrame
+        ? undefined
+        : URL.createObjectURL(job.previewFrame);
       if (previewUrl) previewUrlsRef.current.add(previewUrl);
+      const failureMessage = identifiedEmployee
+        ? "Employee identified, but attendance confirmation was not verified. Check the register before retrying."
+        : "Attendance processing failed before the employee could be identified. Check the register before retrying.";
       updateQueueItem(job.id, {
         status: "failed",
+        employeeName: identifiedEmployee?.fullName,
+        employeeCode: identifiedEmployee?.employeeCode,
+        eventType: identifiedEvent || undefined,
         previewUrl,
-        message: (cause instanceof Error ? cause.message : "Attendance processing failed.") + " Check the attendance register before retrying." + (previewUrl ? " A temporary face crop is retained on this device for operator review." : ""),
+        message: (cause instanceof Error ? cause.message : failureMessage) + " " + failureMessage + (previewUrl ? " A temporary face crop is retained on this device for operator review." : ""),
       });
     }
   };
