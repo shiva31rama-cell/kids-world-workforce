@@ -258,9 +258,12 @@ export function AttendanceScanner({
       });
       onDone();
     } catch (cause) {
+      const previewUrl = job.previewFrame ? URL.createObjectURL(job.previewFrame) : undefined;
+      if (previewUrl) previewUrlsRef.current.add(previewUrl);
       updateQueueItem(job.id, {
         status: "failed",
-        message: cause instanceof Error ? cause.message : "Attendance processing failed. Check the attendance register before retrying.",
+        previewUrl,
+        message: (cause instanceof Error ? cause.message : "Attendance processing failed.") + " Check the attendance register before retrying." + (previewUrl ? " A temporary face crop is retained on this device for operator review." : ""),
       });
     }
   };
