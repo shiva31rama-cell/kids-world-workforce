@@ -144,18 +144,18 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);const s=await settings(db),day=todayInZone(s?.timezone||"Asia/Kolkata"),rows=await attendanceRows(db,user,day);
    const leaves=await db.prepare("SELECT employee_id FROM absence_requests WHERE status='approved' AND request_type='leave' AND start_date<=? AND end_date>=?").bind(day,day).all(),leaveIds=new Set((leaves.results||[]).map((x:any)=>x.employee_id));
    const special=await db.prepare("SELECT name FROM holidays WHERE holiday_date=? AND deleted_at IS NULL").bind(day).first(),weekly=parseWeekly(s?.weekly_holidays_json),holiday=Boolean(special||weekly.includes(weekdayName(day)));
-   const activity=await db.prepare("SELECT id,actor_name,action,entity_type,created_at FROM audit_events ORDER BY created_at DESC LIMIT 8").all();
+   const activity=await db.prepare("SELECT id,actor_name,action,entity_type,created_at FROM audit_events WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 8").all();
    const mapped=rows.map((r:any)=>({...r,status:r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):leaveIds.has(r.employee_id)?"On leave":holiday?"Holiday":"Not checked in",profileImageUrl:r.profile_image_key?"/api/files?key="+encodeURIComponent(r.profile_image_key):null}));
    return json({date:day,shopName:s?.shop_name||"Kids World",configured:s?.latitude!==null&&s?.longitude!==null,metrics:{totalEmployees:rows.length,present:rows.filter((r:any)=>Boolean(r.check_in_at)).length,checkedOut:mapped.filter((r:any)=>r.check_out_at).length,onLeave:mapped.filter((r:any)=>r.status==="On leave").length,notCheckedIn:mapped.filter((r:any)=>r.status==="Not checked in").length,pendingRequests:Number((await db.prepare("SELECT COUNT(*) count FROM absence_requests WHERE status='pending'").first())?.count||0),holiday},attendance:mapped,activity:activity.results||[]});
   }
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
-   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION).all();
+   const r=await db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.address,e.designation,e.joined_on,e.status,e.profile_image_key,e.daily_wage_paise,e.created_at,u.is_active account_active,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION).all();
    return json({employees:r.results||[]});
   }
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
-   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16);
+   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),address=text(b.address??"",500),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16);
    if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
    const code=requestedCode||await makeEmployeeCode(db),dailyWagePaise=Math.round(dailyWage*100);
@@ -169,7 +169,7 @@ export default defineHandler(async(event:any)=>{
    const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
    try{
     await db.batch([
-     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,designation,joined_on,daily_wage_paise,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,designation,joined,dailyWagePaise,status,now,now),
+     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,address,designation,joined,dailyWagePaise,status,now,now),
      db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,1,?,?)").bind(uid,id,email,name,pass,status==="active"?1:0,now,now),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Employee registered','employee',?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email}),now)
     ]);
@@ -179,7 +179,7 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,designation,joinedOn:joined,dailyWagePaise,status,userId:uid},initialPasswordMustBeChanged:true},201);
+   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,address,designation,joinedOn:joined,dailyWagePaise,status,userId:uid},initialPasswordMustBeChanged:true},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
@@ -223,13 +223,15 @@ export default defineHandler(async(event:any)=>{
     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
    ];
    await db.batch(statements);
+   const savedViews=await db.prepare("SELECT COUNT(DISTINCT view_type) view_count,COUNT(*) sample_count FROM employee_face_samples WHERE employee_id=? AND model_version=? AND view_type IN ('left','right')").bind(employeeId,FACE_MODEL_VERSION).first();
+   if(Number(savedViews?.view_count||0)!==2||Number(savedViews?.sample_count||0)<2)throw new ApiError(500,"Face photos were uploaded but the database could not confirm both left and right references. Reopen the employee profile and retry enrollment.");
    for(const old of oldSamples.results||[]){
     if(old.storage_key&&!seenKeys.has(String(old.storage_key))){
      try{await env.MEDIA.delete(String(old.storage_key));}catch(error){console.error("Old face sample cleanup failed",old.storage_key,error);}
     }
    }
    await audit(db,user,"Employee face views enrolled","employee_face_template",employeeId,{modelVersion:FACE_MODEL_VERSION,consentConfirmed:true,additionalViews:preparedSamples.length});
-   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,additionalViews:preparedSamples.length,updatedAt:now},201);
+   return json({ok:true,employeeId,enrolled:true,modelVersion:FACE_MODEL_VERSION,additionalViews:preparedSamples.length,savedViews:Number(savedViews?.sample_count||0)+1,updatedAt:now},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="DELETE"){
    requireAdmin(user);
@@ -248,8 +250,13 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-samples"&&method==="GET"){
    const employeeId=parts[1];
    if(user.role!=="admin"&&user.employee_id!==employeeId)throw new ApiError(403,"You cannot view another employee's face references.");
-   const rows=await db.prepare("SELECT id,storage_key,view_type,created_at FROM employee_face_samples WHERE employee_id=? ORDER BY CASE view_type WHEN 'left' THEN 1 WHEN 'right' THEN 2 ELSE 3 END,created_at").bind(employeeId).all();
-   return json({samples:(rows.results||[]).map((sample:any)=>({...sample,url:"/api/files?key="+encodeURIComponent(sample.storage_key)}))});
+   const [employee,rows]=await Promise.all([
+    db.prepare("SELECT profile_image_key,updated_at FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first(),
+    db.prepare("SELECT id,storage_key,view_type,created_at FROM employee_face_samples WHERE employee_id=? ORDER BY CASE view_type WHEN 'left' THEN 1 WHEN 'right' THEN 2 ELSE 3 END,created_at").bind(employeeId).all()
+   ]);
+   const front=employee?.profile_image_key?[{id:"front-"+employeeId,storage_key:employee.profile_image_key,view_type:"front",created_at:employee.updated_at}]:[];
+   const side=(rows.results||[]).map((sample:any)=>({...sample}));
+   return json({samples:[...front,...side].map((sample:any)=>({...sample,url:"/api/files?key="+encodeURIComponent(sample.storage_key)})),frontCount:front.length,sideCount:side.length,totalCount:front.length+side.length});
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="qr"&&method==="POST"){
    requireAdmin(user);
@@ -264,7 +271,7 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=? AND deleted_at IS NULL").bind(id).first();
    if(!e)throw new ApiError(404,"Employee was not found.");
-   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100)),status=text(b.status??e.status,16);
+   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),address=text(b.address??e.address??"",500),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100)),status=text(b.status??e.status,16);
    if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Employee details or Active/Inactive status are invalid.");
    const [otherEmployee,otherUser]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) AND id<>? LIMIT 1").bind(email,id).first(),
@@ -275,7 +282,7 @@ export default defineHandler(async(event:any)=>{
    let results:any[];
    try{
     results=await db.batch([
-     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(name,email,phone,job,joined,Math.round(dailyWage*100),status,now,id),
+     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,address=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(name,email,phone,address,job,joined,Math.round(dailyWage*100),status,now,id),
      db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(name,email,isActive,now,id,id,now),
      db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND (?='inactive' OR ?<>?) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(id,status,status,e.status,id,now),
      db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
@@ -699,7 +706,35 @@ export default defineHandler(async(event:any)=>{
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE holidays SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();if(r.meta?.changes!==1)throw new ApiError(404,"Holiday was not found in Trash.");await audit(db,user,"Holiday restored from Trash","holiday",id);return json({ok:true,restored:true});
    }
-  if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events ORDER BY created_at DESC LIMIT 250").all();return json({activity:r.results||[]});}
+  if(method==="GET"&&path==="activity/trash"){
+   requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at,deleted_at FROM audit_events WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 250").all();return json({activity:r.results||[]});
+  }
+  if(parts[0]==="activity"&&parts.length===2&&method==="DELETE"){
+   requireAdmin(user);const id=parts[1],now=new Date().toISOString();
+   const r=await db.prepare("UPDATE audit_events SET deleted_at=?,deleted_by=? WHERE id=? AND deleted_at IS NULL").bind(now,user.id,id).run();
+   if(r.meta?.changes!==1)throw new ApiError(404,"Active activity record was not found.");
+   await audit(db,user,"Activity log moved to Trash","activity_log",id);
+   return json({ok:true,trashed:true});
+  }
+  if(parts[0]==="activity"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
+   requireAdmin(user);const id=parts[1],r=await db.prepare("UPDATE audit_events SET deleted_at=NULL,deleted_by=NULL WHERE id=? AND deleted_at IS NOT NULL").bind(id).run();
+   if(r.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
+   await audit(db,user,"Activity log restored from Trash","activity_log",id);
+   return json({ok:true,restored:true});
+  }
+  if(parts[0]==="activity"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
+   requireAdmin(user);const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500).trim();
+   if(confirmation!=="DELETE ACTIVITY")throw new ApiError(400,"Type DELETE ACTIVITY to confirm permanent removal.");
+   if(reason.length<12)throw new ApiError(400,"Enter a permanent-deletion reason of at least 12 characters.");
+   const now=new Date().toISOString(),deletionAuditId=randomId();
+   const r=await db.batch([
+    db.prepare("DELETE FROM audit_events WHERE id=? AND deleted_at IS NOT NULL").bind(id),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,? WHERE changes()=1").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason}),now)
+   ]);
+   if(r[0]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
+   return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId});
+  }
+  if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 250").all();return json({activity:r.results||[]});}
   return json({error:"API route was not found."},404);
  }catch(error){return errorResponse(error);}
 });

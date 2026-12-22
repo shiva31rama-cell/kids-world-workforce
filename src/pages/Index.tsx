@@ -19,10 +19,10 @@ export default function Index() {
   const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState<any>(null),[booting,setBooting]=useState(true),[backendError,setBackendError]=useState("");
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
-  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
+  const [employeeSearch,setEmployeeSearch]=useState(""),[activityView,setActivityView]=useState<"active"|"trash">("active"),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeMedia,setEmployeeMedia]=useState<{samples:Row[];documents:Row[]}>({samples:[],documents:[]}),[employeeMediaLoading,setEmployeeMediaLoading]=useState(false),[showFaceSamples,setShowFaceSamples]=useState(false);
-  const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});
-  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFile,setDocumentFile]=useState<File|null>(null),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceSamplePreviewUrls,setFaceSamplePreviewUrls]=useState<string[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
+  const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});
+  const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[documentFiles,setDocumentFiles]=useState<File[]>([]),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceSamplePreviewUrls,setFaceSamplePreviewUrls]=useState<string[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
   const profileUploadInput=useRef<HTMLInputElement>(null),profileCameraInput=useRef<HTMLInputElement>(null),faceSamplesUploadInput=useRef<HTMLInputElement>(null),faceSampleCameraInput=useRef<HTMLInputElement>(null),documentUploadInput=useRef<HTMLInputElement>(null),documentCameraInput=useRef<HTMLInputElement>(null);
   useEffect(()=>{if(!profileFile){setProfilePreviewUrl("");return;}const url=URL.createObjectURL(profileFile);setProfilePreviewUrl(url);return()=>URL.revokeObjectURL(url);},[profileFile]);
   useEffect(()=>{const urls=faceSampleFiles.map(file=>URL.createObjectURL(file));setFaceSamplePreviewUrls(urls);return()=>urls.forEach(url=>URL.revokeObjectURL(url));},[faceSampleFiles]);
@@ -43,7 +43,7 @@ export default function Index() {
   useEffect(()=>{if(!user||user.mustChangePassword)return;let active=true;setLoading(true);setPayload(null);setPageError("");
     const run=async()=>{try{
       let result:any=null;
-      if(page==="Overview"&&user.role==="admin"){const [dashboard,team]=await Promise.all([api<any>("dashboard"),api<any>("employees")]);result={...dashboard,team:team.employees||[]};}
+      if(page==="Overview"&&user.role==="admin"){const [dashboard,team]=await Promise.all([api<any>("dashboard"),api<any>("employees")]);const metrics=dashboard.metrics||{};result={...dashboard,metrics:{totalEmployees:Number(metrics.totalEmployees||0),present:Number(metrics.present||0),checkedOut:Number(metrics.checkedOut||0),onLeave:Number(metrics.onLeave||0),notCheckedIn:Number(metrics.notCheckedIn||0),pendingRequests:Number(metrics.pendingRequests||0)},attendance:Array.isArray(dashboard.attendance)?dashboard.attendance:[],activity:Array.isArray(dashboard.activity)?dashboard.activity:[],team:Array.isArray(team.employees)?team.employees:[]};}
       else if(page==="Employees"||page==="Team Directory")result=await api("employees");
       else if(page==="Attendance"||page==="My Attendance")result=await api("attendance?date="+encodeURIComponent(date));
       else if(page==="Requests"||page==="My Requests")result=await api("requests");
@@ -51,7 +51,7 @@ export default function Index() {
       else if(page==="Settings")result=await api("settings");
       else if(page==="Trash")result=await api("trash");
       else if(page==="Reports"||page==="Monthly Report")result=await api("reports/monthly?month="+encodeURIComponent(month));
-      else if(page==="Activity")result=await api("activity");
+      else if(page==="Activity"){const [activeActivity,trashedActivity]=await Promise.all([api<any>("activity"),api<any>("activity/trash")]);result={activity:activeActivity.activity||[],activityTrash:trashedActivity.activity||[]};}
       if(active)setPayload(result);
     }catch(e){if(active)setPageError(e instanceof Error?e.message:"Unable to load this page.");}finally{if(active)setLoading(false);}};
     run();
@@ -59,36 +59,41 @@ export default function Index() {
     return()=>{active=false;if(timer)clearInterval(timer);};
   },[user,page,date,month,reload]);
   const refresh=()=>setReload(x=>x+1);
+  const navigateTo=(nextPage:string)=>{setPageError("");setPayload(null);setLoading(true);if(nextPage===page)setReload(x=>x+1);else setPage(nextPage);};
   const showNotice=(value:string)=>{setNotice(value);setTimeout(()=>setNotice(""),3500);};
   const login=async(email:string,password:string)=>{const result=await api<any>("auth/login",{method:"POST",body:jsonBody({email,password})});setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");};
   const bootstrap=async(value:any)=>{const result=await api<any>("setup/bootstrap",{method:"POST",body:jsonBody(value)});setUser(result.user);setPage("Overview");};
   const logout=async()=>{try{await api("auth/logout",{method:"POST",body:"{}"});}catch{}setUser(null);setPayload(null);setPage("Overview");};
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
-  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
+  const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",address:employee.address||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:""}:{employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:""});setProfileFile(null);setDocumentFiles([]);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setFormError("");try{
-    if(!editing&&!profileFile)throw new Error("Select the employee's profile photo using Upload a file or Take a photo.");
-    if(employeeForm.status==="inactive"&&faceSampleFiles.length)throw new Error("Face samples cannot be enrolled while the employee is Inactive. Set their status to Active before enrolling face matching.");
+    if(!editing&&!profileFile)throw new Error("Select the employee's front profile photo.");
+    if(employeeForm.status==="inactive"&&faceSampleFiles.length)throw new Error("Face samples cannot be enrolled while the employee is Inactive. Set their status to Active first.");
     const wantsFaceEnrollment=employeeForm.status==="active"&&Boolean(profileFile||faceSampleFiles.length);
-    if(wantsFaceEnrollment&&faceSampleFiles.length<2)throw new Error("Face enrollment needs at least two additional photos: one turned slightly left and one turned slightly right.");
-    if(wantsFaceEnrollment&&!faceConsentConfirmed)throw new Error("Confirm the employee's face-matching consent before enrollment.");
-    if(faceSampleFiles.length>4)throw new Error("Select no more than four additional face samples.");
-    if(faceSampleFiles.some(file=>file.size>5*1024*1024))throw new Error("Each additional face sample must be 5 MB or smaller.");
+    if(wantsFaceEnrollment&&faceSampleFiles.length<2)throw new Error("Add two side photos: select the left view first and the right view second.");
+    if(wantsFaceEnrollment&&!faceConsentConfirmed)throw new Error("Confirm the employee's informed face-matching consent before enrollment.");
+    if(faceSampleFiles.length>4)throw new Error("Select no more than four side-view face photos.");
+    if(faceSampleFiles.some(file=>file.size>5*1024*1024))throw new Error("Each face photo must be 5 MB or smaller.");
+    if(documentFiles.length>10)throw new Error("Upload no more than 10 supporting documents at a time.");
+    if(documentFiles.some(file=>file.size>5*1024*1024))throw new Error("Each supporting document must be 5 MB or smaller.");
     let faceDescriptors:number[][]=[];
     if(wantsFaceEnrollment){
       let primarySample:Blob;
       if(profileFile)primarySample=profileFile;
       else if(editing?.profile_image_key){
-        const response=await fetch("/api/files?key="+encodeURIComponent(editing.profile_image_key),{credentials:"same-origin"});
-        if(!response.ok)throw new Error("Could not load the existing profile photo for face enrollment.");
+        const response=await fetch("/api/files?key="+encodeURIComponent(editing.profile_image_key),{credentials:"same-origin",cache:"no-store"});
+        if(!response.ok)throw new Error("Could not load the saved front profile photo. Upload it again and retry.");
         primarySample=await response.blob();
-      }else throw new Error("Upload or select an employee profile photo before enrolling face matching.");
-      const allSamples=[primarySample,...faceSampleFiles];
-      if(allSamples.length<3)throw new Error("Three face samples are required: the front profile image plus left and right views.");
-      faceDescriptors=await extractFaceDescriptorsFromSamples(allSamples);
+      }else throw new Error("Upload or select a front profile photo before enrolling face matching.");
+      faceDescriptors=await extractFaceDescriptorsFromSamples([primarySample,...faceSampleFiles]);
     }
     let employeeId=editing?.id;
     if(editing){await api("employees/"+editing.id,{method:"PATCH",body:jsonBody({...employeeForm})});}
-    else{const created=await api<any>("employees",{method:"POST",body:jsonBody(employeeForm)});employeeId=created.employee.id;}
+    else{
+      const created=await api<any>("employees",{method:"POST",body:jsonBody(employeeForm)});
+      employeeId=created.employee.id;
+      setEditing({id:employeeId,employee_code:created.employee.employeeCode,full_name:created.employee.fullName,email:created.employee.email,phone:created.employee.phone,address:created.employee.address||"",designation:created.employee.designation,joined_on:created.employee.joinedOn,daily_wage_paise:created.employee.dailyWagePaise,status:created.employee.status,profile_image_key:null,face_enrolled:0,face_sample_count:0} as Row);
+    }
     try{
       if(profileFile&&employeeId){
         const form=new FormData();form.append("purpose","profile");form.append("employeeId",employeeId);form.append("file",profileFile);
@@ -100,25 +105,28 @@ export default function Index() {
           const viewType=index===0?"left":index===1?"right":"other";
           const upload=new FormData();upload.append("purpose","face-sample");upload.append("employeeId",employeeId);upload.append("viewType",viewType);upload.append("file",faceSampleFiles[index]);
           const uploaded=await api<any>("files",{method:"POST",body:upload});
+          if(!uploaded?.key)throw new Error("Cloud storage did not return a saved key for the "+viewType+" view.");
           additionalSamples.push({storageKey:uploaded.key,viewType,descriptor:faceDescriptors[index+1]});
         }
-        await api("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptors[0],samples:additionalSamples,consentConfirmed:true})});
+        const enrolled=await api<any>("employees/"+employeeId+"/face-template",{method:"POST",body:jsonBody({descriptor:faceDescriptors[0],samples:additionalSamples,consentConfirmed:true})});
+        if(!enrolled?.enrolled||Number(enrolled.savedViews)<3)throw new Error("The server did not confirm all three face references.");
+        const refreshed=await api<any>("employees");
+        const savedEmployee=(refreshed.employees||[]).find((row:Row)=>row.id===employeeId);
+        if(!savedEmployee?.face_enrolled||Number(savedEmployee.face_sample_count)<3)throw new Error("Photos were sent, but the saved front/left/right references could not be verified. Keep this form open and retry.");
       }
-      if(documentFile&&employeeId){const form=new FormData();form.append("purpose","employee-document");form.append("employeeId",employeeId);form.append("file",documentFile);await api("files",{method:"POST",body:form});}
+      for(const file of documentFiles){
+        if(!employeeId)throw new Error("Employee ID is missing; supporting documents were not saved.");
+        const form=new FormData();form.append("purpose","employee-document");form.append("employeeId",employeeId);form.append("file",file);
+        await api("files",{method:"POST",body:form});
+      }
     }catch(uploadError){
-      setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
-      showNotice("Employee details were saved, but a photo, face enrollment or document step failed: "+(uploadError instanceof Error?uploadError.message:"unknown upload error"));
-      refresh();return;
+      const detail=uploadError instanceof Error?uploadError.message:"unknown upload error";
+      throw new Error("Employee details may already be saved, but one or more photos or documents were not confirmed: "+detail+" Your selections are still in this form. Correct the issue and press Save again; the existing employee record will be updated rather than duplicated.");
     }
-    setEmployeeModal(false);setProfileFile(null);setDocumentFile(null);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
-    showNotice(faceDescriptors.length
-      ?"Employee saved with front, left and right face references."
-      :editing&&employeeForm.status==="inactive"&&profileFile
-        ?"Employee details and photo saved. Face enrollment remains disabled until the employee is Active."
-        :editing?"Employee details and files saved.":"Employee registered.");
+    setEmployeeModal(false);setEditing(null);setProfileFile(null);setDocumentFiles([]);setFaceSampleFiles([]);setFaceConsentConfirmed(false);
+    showNotice(faceDescriptors.length?"Employee and front/left/right face photos saved and verified.":editing?"Employee details and supporting documents saved.":"Employee registered. Save face references when ready.");
     refresh();
-  }catch(err){setFormError(err instanceof Error?err.message:"Employee could not be saved.");}finally{setSaving(false);}};
-  const enrollFace=(employee:Row)=>{
+  }catch(err){setFormError(err instanceof Error?err.message:"Employee could not be saved.");}finally{setSaving(false);}};  const enrollFace=(employee:Row)=>{
     if(!employee.profile_image_key){setPageError("Upload a clear employee profile photo before face enrollment.");return;}
     setFormError("Select at least two additional face samples below, confirm the employee consent, then choose Save changes to complete multi-sample enrollment.");
     document.getElementById("employee-face-samples")?.scrollIntoView({behavior:"smooth",block:"center"});
@@ -136,6 +144,24 @@ export default function Index() {
   const restoreHoliday=async(id:string)=>{
     try{await api("holidays/"+id+"/restore",{method:"POST",body:"{}"});showNotice("Holiday restored.");refresh();}
     catch(e){setPageError(e instanceof Error?e.message:"Could not restore holiday.");}
+  };
+  const moveActivityToTrash=async(id:string)=>{
+    if(!window.confirm("Move this activity record to Trash? You can restore it later."))return;
+    try{await api("activity/"+id,{method:"DELETE"});showNotice("Activity record moved to Trash.");refresh();}
+    catch(e){setPageError(e instanceof Error?e.message:"Activity record could not be moved to Trash.");}
+  };
+  const restoreActivity=async(id:string)=>{
+    try{await api("activity/"+id+"/restore",{method:"POST",body:"{}"});showNotice("Activity record restored.");refresh();}
+    catch(e){setPageError(e instanceof Error?e.message:"Activity record could not be restored.");}
+  };
+  const permanentlyDeleteActivity=async(row:Row)=>{
+    const confirmation=window.prompt("This permanently removes one activity log. Type DELETE ACTIVITY to continue.");
+    if(confirmation!=="DELETE ACTIVITY")return;
+    const reason=window.prompt("Enter a reason of at least 12 characters. A separate deletion audit will be retained.")||"";
+    if(reason.trim().length<12){setPageError("Permanent deletion cancelled: enter a reason of at least 12 characters.");return;}
+    if(!window.confirm("Final confirmation: permanently delete this trashed activity record?"))return;
+    try{await api("activity/"+row.id+"/permanent",{method:"DELETE",body:jsonBody({confirmation,reason:reason.trim()})});showNotice("Activity record permanently deleted. A deletion audit was retained.");refresh();}
+    catch(e){setPageError(e instanceof Error?e.message:"Activity record could not be permanently deleted.");}
   };
   const deactivate=async(id:string)=>{if(!window.confirm("Move this employee to Trash? Login and face attendance will be disabled, but attendance history will be retained until permanent deletion."))return;try{await api("employees/"+id,{method:"DELETE"});setEmployeeModal(false);setSelectedEmployee(null);showNotice("Employee moved to Trash. Their previous Active/Inactive status is preserved.");refresh();}catch(e){setPageError(e instanceof Error?e.message:"Unable to move employee to Trash.");}};
   const permanentlyDeleteEmployee=async(employee:Row)=>{
@@ -190,7 +216,8 @@ export default function Index() {
 
   const exportReport=()=>{const rows=payload?.reports||[];if(!rows.length){showNotice("There are no report rows to export.");return;}const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Monthly attendance");XLSX.writeFile(wb,"kids-world-attendance-"+month+".xlsx");};
   const exportDaily=()=>{const rows=(payload?.attendance||[]).map((r:Row)=>({Employee:r.full_name,EmployeeID:r.employee_code,Date:date,Status:r.status,CheckIn:r.check_in_at||"",CheckOut:r.check_out_at||"",Latitude:r.check_in_latitude??"",Longitude:r.check_in_longitude??"",GPSAccuracy:r.check_in_accuracy??""}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Daily attendance");XLSX.writeFile(wb,"kids-world-daily-"+date+".xlsx");};
-  const exportActivityBackup=()=>{const rows=payload?.activity||[];if(!rows.length){showNotice("No activity records to export.");return;}const blob=new Blob([JSON.stringify(rows,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="kids-world-activity-backup-"+todayKey()+".json";a.click();URL.revokeObjectURL(url);};
+  const activityRows=activityView==="trash"?(payload?.activityTrash||[]):(payload?.activity||[]);
+  const exportActivityBackup=()=>{const rows=activityRows;if(!rows.length){showNotice("No activity records to export.");return;}const blob=new Blob([JSON.stringify(rows,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="kids-world-activity-backup-"+todayKey()+".json";a.click();URL.revokeObjectURL(url);};
 
   return <div className="min-h-screen bg-slate-50 text-slate-800">
     {mobileOpen&&<button aria-label="Close navigation" className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden" onClick={()=>setMobileOpen(false)}/>}
@@ -199,7 +226,7 @@ export default function Index() {
       <div className="mt-8 rounded-xl bg-blue-50 px-3 py-2 text-xs font-bold uppercase tracking-wider text-blue-800"><span className="mr-2 inline-block h-2 w-2 rounded-full bg-emerald-500"/> LIVE WORKSPACE <span className="ml-1 font-medium normal-case tracking-normal text-blue-600">· {admin?"OWNER":"EMPLOYEE"}</span></div>
       <div className="mt-7 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Workspace</div>
       <nav className="mt-3 grid gap-1">
-        {navigation.map(([name,Icon])=><button key={name} onClick={()=>{setPage(name);setMobileOpen(false);}} className={"flex min-h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold transition "+(page===name?"bg-blue-700 text-white shadow-md shadow-blue-900/15":"text-slate-600 hover:bg-slate-100 hover:text-slate-900")}><Icon size={18}/>{name}</button>)}
+        {navigation.map(([name,Icon])=><button key={name} onClick={()=>{if(name==="Activity")setActivityView("active");navigateTo(name);setMobileOpen(false);}} className={"flex min-h-11 items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold transition "+(page===name?"bg-blue-700 text-white shadow-md shadow-blue-900/15":"text-slate-600 hover:bg-slate-100 hover:text-slate-900")}><Icon size={18}/>{name}</button>)}
       </nav>
       <div className="mt-auto rounded-2xl bg-slate-50 p-4"><div className="flex items-center gap-2 text-sm font-bold text-slate-800"><ShieldCheck size={17} className="text-emerald-600"/> Protected workspace</div><p className="mt-2 text-xs leading-5 text-slate-500">Personal attendance records are visible only to the employee and authorized administrators.</p></div>
     </aside>
@@ -211,8 +238,9 @@ export default function Index() {
       <div className="mx-auto w-full max-w-[1540px] min-w-0 p-3 sm:p-6 xl:p-8">
         {notice&&<div className="mb-5"><Notice tone="success" message={notice}/></div>}
         {pageError&&<div className="mb-5"><Notice tone="error" message={pageError}/></div>}
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm text-slate-500">{admin?"Monitor your store team and attendance activity.":"Check in, submit requests and review your own records."}</p></div><div className="flex items-center gap-2">{admin&&page==="Overview"&&<button className={button} onClick={()=>setPage("Employees")}><Plus size={15}/> Add employee</button>}<span className="hidden rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 sm:inline-flex"><span className="mr-2 mt-1 h-1.5 w-1.5 rounded-full bg-emerald-500"/> Live mode</span><button className={outline} onClick={refresh}><Activity size={15}/> Refresh</button></div></div>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm text-slate-500">{admin?"Monitor your store team and attendance activity.":"Check in, submit requests and review your own records."}</p></div><div className="flex items-center gap-2">{admin&&page==="Overview"&&<button className={button} onClick={()=>navigateTo("Employees")}><Plus size={15}/> Add employee</button>}<span className="hidden rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 sm:inline-flex"><span className="mr-2 mt-1 h-1.5 w-1.5 rounded-full bg-emerald-500"/> Live mode</span><button className={outline} onClick={refresh}><Activity size={15}/> Refresh</button></div></div>
         {loading&&!payload?<div className={card+" py-16 text-center text-sm text-slate-500"}>Loading secure records…</div>:null}
+        {!loading&&!payload&&page==="Overview"&&admin?<section className={card+" py-10 text-center"}><p className="text-sm font-bold text-slate-800">The overview could not be loaded.</p><p className="mt-2 text-xs text-slate-500">{pageError||"The dashboard returned no data. Try refreshing."}</p><button type="button" className={button+" mt-4"} onClick={refresh}>Retry overview</button></section>:null}
         {!loading&&page==="Overview"&&admin&&payload&&<section>
           {!payload.configured&&<div className="mb-5"><Notice tone="error" message="Shop location is not configured. Open Settings and enter the real shop latitude, longitude and geofence radius before employees can check in."/></div>}
           <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3 xl:grid-cols-5">
@@ -229,7 +257,7 @@ export default function Index() {
           {!!payload.team?.length&&<div className={card+" mt-5"}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><h2 className="font-bold text-slate-900">Our registered team</h2><p className="mt-1 text-xs text-slate-500">{payload.team.filter((e:Row)=>e.status==="active").length} active employee profiles · Photos and employee IDs</p></div>
-              <button className={outline} onClick={()=>setPage("Team Directory")}>Open team directory <span aria-hidden="true">→</span></button>
+              <button className={outline} onClick={()=>navigateTo("Team Directory")}>Open team directory <span aria-hidden="true">→</span></button>
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {payload.team.filter((e:Row)=>e.status==="active").slice(0,6).map((e:Row)=><article key={e.id} className="flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
@@ -240,23 +268,23 @@ export default function Index() {
           </div>}
           <div className="mt-5 grid gap-5 xl:grid-cols-2">
             <div className={card}>
-              <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Waiting to check in</h2><p className="mt-1 text-xs text-slate-500">Employees remain here until a check-in is successfully recorded.</p></div><span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-bold text-amber-800">{payload.attendance.filter((r:Row)=>r.status==="Not checked in").length}</span></div>
+              <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Waiting to check in</h2><p className="mt-1 text-xs text-slate-500">Employees remain here until a check-in is successfully recorded.</p></div><span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-bold text-amber-800">{(payload.attendance||[]).filter((r:Row)=>r.status==="Not checked in").length}</span></div>
               <div className="mt-4 divide-y divide-slate-100">
-                {payload.attendance.filter((r:Row)=>r.status==="Not checked in").map((r:Row)=><div key={r.employee_id} className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0 w-full"><p className="break-words text-sm font-semibold text-slate-800">{r.full_name}</p><p className="mt-1 text-xs text-slate-400">{r.employee_code} · {r.designation}</p></div><StatusPill value="Not checked in"/></div>)}
+                {(payload.attendance||[]).filter((r:Row)=>r.status==="Not checked in").map((r:Row)=><div key={r.employee_id} className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0 w-full"><p className="break-words text-sm font-semibold text-slate-800">{r.full_name}</p><p className="mt-1 text-xs text-slate-400">{r.employee_code} · {r.designation}</p></div><StatusPill value="Not checked in"/></div>)}
                 {!payload.attendance.length&&<p className="py-8 text-center text-sm text-slate-400">No active employees have been registered.</p>}
-                {payload.attendance.length>0&&!payload.attendance.some((r:Row)=>r.status==="Not checked in")&&<p className="py-6 text-center text-sm text-emerald-700">Everyone eligible has checked in, is on leave, or is covered by a holiday.</p>}
+                {payload.attendance.length>0&&!(payload.attendance||[]).some((r:Row)=>r.status==="Not checked in")&&<p className="py-6 text-center text-sm text-emerald-700">Everyone eligible has checked in, is on leave, or is covered by a holiday.</p>}
               </div>
             </div>
             <div className={card}>
-              <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Present today</h2><p className="mt-1 text-xs text-slate-500">Includes employees who have already checked out.</p></div><span className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-bold text-emerald-800">{payload.attendance.filter((r:Row)=>Boolean(r.check_in_at)).length}</span></div>
+              <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Present today</h2><p className="mt-1 text-xs text-slate-500">Includes employees who have already checked out.</p></div><span className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-bold text-emerald-800">{(payload.attendance||[]).filter((r:Row)=>Boolean(r.check_in_at)).length}</span></div>
               <div className="mt-4 divide-y divide-slate-100">
-                {payload.attendance.filter((r:Row)=>Boolean(r.check_in_at)).map((r:Row)=><div key={r.employee_id} className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0 w-full"><p className="break-words text-sm font-semibold text-slate-800">{r.full_name}</p><p className="mt-1 break-words text-xs text-slate-400">{r.employee_code} · In {labelTime(r.check_in_at)} · Out {labelTime(r.check_out_at)}</p></div><StatusPill value={r.status}/></div>)}
-                {!payload.attendance.some((r:Row)=>Boolean(r.check_in_at))&&<p className="py-6 text-center text-sm text-slate-400">No successful check-ins recorded yet.</p>}
+                {(payload.attendance||[]).filter((r:Row)=>Boolean(r.check_in_at)).map((r:Row)=><div key={r.employee_id} className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0 w-full"><p className="break-words text-sm font-semibold text-slate-800">{r.full_name}</p><p className="mt-1 break-words text-xs text-slate-400">{r.employee_code} · In {labelTime(r.check_in_at)} · Out {labelTime(r.check_out_at)}</p></div><StatusPill value={r.status}/></div>)}
+                {!(payload.attendance||[]).some((r:Row)=>Boolean(r.check_in_at))&&<p className="py-6 text-center text-sm text-slate-400">No successful check-ins recorded yet.</p>}
               </div>
-              {payload.attendance.some((r:Row)=>!r.check_in_at&&(r.status==="On leave"||r.status==="Holiday"))&&<div className="mt-4 border-t border-slate-100 pt-3"><p className="text-xs font-semibold text-slate-500">Not expected to check in today</p><div className="mt-2 flex flex-wrap gap-2">{payload.attendance.filter((r:Row)=>!r.check_in_at&&(r.status==="On leave"||r.status==="Holiday")).map((r:Row)=><span key={r.employee_id} className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">{r.full_name} · {r.status}</span>)}</div></div>}
+              {(payload.attendance||[]).some((r:Row)=>!r.check_in_at&&(r.status==="On leave"||r.status==="Holiday"))&&<div className="mt-4 border-t border-slate-100 pt-3"><p className="text-xs font-semibold text-slate-500">Not expected to check in today</p><div className="mt-2 flex flex-wrap gap-2">{(payload.attendance||[]).filter((r:Row)=>!r.check_in_at&&(r.status==="On leave"||r.status==="Holiday")).map((r:Row)=><span key={r.employee_id} className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">{r.full_name} · {r.status}</span>)}</div></div>}
             </div>
-            <div className={card+" xl:col-span-2"}><h2 className="font-bold text-slate-900">Recent activity</h2><div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{(payload.activity||[]).map((a:Row)=><div key={a.id} className="flex gap-3"><span className="mt-1 grid h-7 w-7 flex-none place-items-center rounded-full bg-blue-50 text-blue-700"><Activity size={14}/></span><div className="min-w-0"><p className="text-sm font-semibold text-slate-700">{a.action}</p><p className="mt-0.5 text-xs text-slate-400">{a.actor_name} · {labelTime(a.created_at)}</p></div></div>)}{!payload.activity?.length&&<p className="text-sm text-slate-400">Activity will appear here.</p>}</div></div>
-            <div className="flex justify-end xl:col-span-2"><button className={outline} onClick={()=>setPage("Attendance")}>View full attendance records →</button></div>
+            <div className={card+" xl:col-span-2"}><div className="flex items-center justify-between gap-3"><h2 className="font-bold text-slate-900">Recent activity</h2><button type="button" className="text-xs font-bold text-blue-700" onClick={()=>{setActivityView("active");navigateTo("Activity");}}>Manage activity →</button></div><div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{(payload.activity||[]).map((a:Row)=><div key={a.id} className="flex gap-3"><span className="mt-1 grid h-7 w-7 flex-none place-items-center rounded-full bg-blue-50 text-blue-700"><Activity size={14}/></span><div className="min-w-0"><p className="text-sm font-semibold text-slate-700">{a.action}</p><p className="mt-0.5 text-xs text-slate-400">{a.actor_name} · {labelTime(a.created_at)}</p></div></div>)}{!payload.activity?.length&&<p className="text-sm text-slate-400">Activity will appear here.</p>}</div></div>
+            <div className="flex justify-end xl:col-span-2"><button className={outline} onClick={()=>navigateTo("Attendance")}>View full attendance records →</button></div>
           </div>
         </section>}
 
@@ -423,8 +451,28 @@ export default function Index() {
           </div>
         </section>}
         {page==="Attendance cleanup"&&admin&&<AttendanceDataManagement onNotice={showNotice}/>} 
-        {page==="Scanner"&&admin&&attendanceTarget?<AttendanceScanner employee={{id:attendanceTarget.id,employeeCode:attendanceTarget.employee_code,fullName:attendanceTarget.full_name,designation:attendanceTarget.designation||"Employee",profileImageUrl:attendanceTarget.profile_image_key?"/api/files?key="+encodeURIComponent(attendanceTarget.profile_image_key):null}} onDone={refresh} onCancel={()=>{setAttendanceTarget(null);setPage("Employees");}}/>:page==="Scanner"&&admin?<section className={card+" py-10 text-center"}><h2 className="text-lg font-bold text-slate-900">Select an employee first</h2><p className="mt-2 text-sm text-slate-500">Open an employee profile and choose Take attendance. The scanner will compare only against that employee's saved face views.</p><button type="button" className={button+" mt-4"} onClick={()=>setPage("Employees")}>Open employee registry</button></section>:null} 
-        {page==="Activity"&&admin&&payload&&<section className={card}><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Activity log</h2><p className="mt-1 text-xs text-slate-500">Review or download recent security and attendance actions.</p></div><button type="button" className={outline} onClick={exportActivityBackup}><ArrowDownToLine size={15}/> Export recent log</button></div><div className="mt-4 divide-y divide-slate-100">{(payload.activity||[]).map((a:Row)=><div key={a.id} className="flex flex-wrap items-start justify-between gap-2 py-3"><div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold">{a.action}</p><p className="mt-1 break-words text-xs text-slate-500">{a.actor_name} · {a.entity_type} {a.entity_id||""}</p></div><time className="shrink-0 text-xs text-slate-400">{labelDate((a.created_at||"").slice(0,10))} {labelTime(a.created_at)}</time></div>)}{!payload.activity?.length&&<p className="py-8 text-center text-sm text-slate-400">No audit events yet.</p>}</div></section>}
+        {page==="Scanner"&&admin&&attendanceTarget?<AttendanceScanner employee={{id:attendanceTarget.id,employeeCode:attendanceTarget.employee_code,fullName:attendanceTarget.full_name,designation:attendanceTarget.designation||"Employee",profileImageUrl:attendanceTarget.profile_image_key?"/api/files?key="+encodeURIComponent(attendanceTarget.profile_image_key):null}} onDone={refresh} onCancel={()=>{setAttendanceTarget(null);setPage("Employees");}}/>:page==="Scanner"&&admin?<section className={card+" py-10 text-center"}><h2 className="text-lg font-bold text-slate-900">Select an employee first</h2><p className="mt-2 text-sm text-slate-500">Open an employee profile and choose Take attendance. The scanner will compare only against that employee's saved face views.</p><button type="button" className={button+" mt-4"} onClick={()=>navigateTo("Employees")}>Open employee registry</button></section>:null} 
+        {page==="Activity"&&admin&&payload&&<section className={card}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 className="font-bold text-slate-900">Activity log</h2><p className="mt-1 text-xs text-slate-500">Move records to Trash, restore them, or permanently remove a trashed log with an audit reason.</p></div>
+            <button type="button" className={outline} onClick={exportActivityBackup}><ArrowDownToLine size={15}/> Export {activityView==="trash"?"trashed":"recent"} log</button>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" className={"min-h-10 rounded-xl px-4 text-sm font-bold "+(activityView==="active"?"bg-blue-700 text-white":"border border-slate-200 bg-white text-slate-600")} onClick={()=>setActivityView("active")}>Active log ({(payload.activity||[]).length})</button>
+            <button type="button" className={"min-h-10 rounded-xl px-4 text-sm font-bold "+(activityView==="trash"?"bg-amber-600 text-white":"border border-slate-200 bg-white text-slate-600")} onClick={()=>setActivityView("trash")}>Trash ({(payload.activityTrash||[]).length})</button>
+          </div>
+          <div className="mt-4 divide-y divide-slate-100">
+            {activityRows.map((a:Row)=><div key={a.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
+              <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold">{a.action}</p><p className="mt-1 break-words text-xs text-slate-500">{a.actor_name} · {a.entity_type} {a.entity_id||""}</p><time className="mt-1 block text-xs text-slate-400">{labelDate((a.created_at||"").slice(0,10))} {labelTime(a.created_at)}{a.deleted_at?" · Moved to Trash "+labelTime(a.deleted_at):""}</time></div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                {activityView==="active"
+                  ?<button type="button" className={outline+" min-h-9 text-rose-700"} onClick={()=>void moveActivityToTrash(a.id)}><Trash2 size={14}/> Move to Trash</button>
+                  :<><button type="button" className={outline+" min-h-9"} onClick={()=>void restoreActivity(a.id)}>Restore</button><button type="button" className={outline+" min-h-9 text-rose-700"} onClick={()=>void permanentlyDeleteActivity(a)}>Delete permanently</button></>}
+              </div>
+            </div>)}
+            {!activityRows.length&&<p className="py-8 text-center text-sm text-slate-400">{activityView==="trash"?"Trash is empty.":"No active audit events yet."}</p>}
+          </div>
+        </section>}
         {page==="My Profile"&&user.role==="employee"&&<section className="space-y-5"><div className={card}><div className="flex min-w-0 flex-wrap items-center gap-4 sm:gap-5"><div className="h-20 w-20 flex-none overflow-hidden rounded-2xl bg-blue-100 sm:h-24 sm:w-24">{user.profileImageUrl?<img src={user.profileImageUrl} alt="Your employee profile" className="h-full w-full object-cover"/>:<div className="grid h-full w-full place-items-center text-2xl font-extrabold text-blue-800">{user.fullName.split(" ").map(x=>x[0]).slice(0,2).join("")}</div>}</div><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee profile</p><h2 className="mt-1 break-words text-xl font-extrabold text-slate-900 sm:text-2xl">{user.fullName}</h2><p className="mt-1 text-sm text-slate-500">{user.designation||"Employee"} · {user.employeeCode||"Employee ID unavailable"}</p></div></div><div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Email address</p><p className="mt-1 break-all text-sm font-semibold text-slate-800">{user.email}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Phone number</p><p className="mt-1 text-sm font-semibold text-slate-800">{user.phone||"Not provided"}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Joining date</p><p className="mt-1 text-sm font-semibold text-slate-800">{user.joinedOn?labelDate(user.joinedOn):"Not available"}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Account type</p><p className="mt-1 text-sm font-semibold capitalize text-slate-800">{user.role}</p></div></div><p className="mt-5 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">Your profile details are maintained by the administrator. Contact the administrator if your name, contact number, designation or joining date needs correction.</p></div></section>}
         <footer className="mt-8 border-t border-slate-200 pt-5 text-xs leading-5 text-slate-400">Kids World Workforce · Face attendance · Encrypted reference templates · Asia/Kolkata timezone.</footer>
       </div>
@@ -463,10 +511,10 @@ export default function Index() {
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2"><StatusPill value={selectedEmployee.status}/><span className={"rounded-full px-2 py-1 text-[11px] font-bold "+(selectedEmployee.face_enrolled?"bg-emerald-50 text-emerald-700":"bg-amber-50 text-amber-700")}>{selectedEmployee.face_enrolled?"Face enrolled":"Face not enrolled"}</span></div>
     </div>
     <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-      {[["Email",selectedEmployee.email],["Phone",selectedEmployee.phone||"—"],["Joining date",selectedEmployee.joined_on?labelDate(selectedEmployee.joined_on):"—"],["Fixed daily wage",Number(selectedEmployee.daily_wage_paise||0)>0?"₹"+(Number(selectedEmployee.daily_wage_paise)/100).toFixed(2):"—"]].map(([label,value])=><div key={label} className="rounded-xl border border-slate-100 p-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</p><p className="mt-1 break-words text-sm font-semibold text-slate-800">{value}</p></div>)}
+      {[["Email",selectedEmployee.email],["Phone",selectedEmployee.phone||"—"],["Address",selectedEmployee.address||"—"],["Joining date",selectedEmployee.joined_on?labelDate(selectedEmployee.joined_on):"—"],["Fixed daily wage",Number(selectedEmployee.daily_wage_paise||0)>0?"₹"+(Number(selectedEmployee.daily_wage_paise)/100).toFixed(2):"—"]].map(([label,value])=><div key={label} className="rounded-xl border border-slate-100 p-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</p><p className="mt-1 break-words text-sm font-semibold text-slate-800">{value}</p></div>)}
     </div>
     <div className="mt-5 rounded-2xl border border-slate-200 p-3">
-      <div className="flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-slate-900">Face reference photos</p><p className="mt-1 text-[11px] text-slate-500">Only the front photo appears on employee cards. Other angles stay hidden here until opened.</p></div><button type="button" className={outline+" min-h-9"} onClick={()=>setShowFaceSamples(value=>!value)}>{showFaceSamples?"Hide angles":"Show angles"} ({employeeMedia.samples.length})</button></div>
+      <div className="flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-slate-900">Face reference photos</p><p className="mt-1 text-[11px] text-slate-500">Only the front photo appears on employee cards. Other angles stay hidden here until opened.</p></div><button type="button" className={outline+" min-h-9"} onClick={()=>setShowFaceSamples(value=>!value)}>{showFaceSamples?"Hide photos":"Show photos"} ({employeeMedia.samples.length})</button></div>
       {employeeMediaLoading&&<p className="mt-3 text-xs text-slate-500">Loading uploaded images and documents…</p>}
       {showFaceSamples&&<div className="mt-3 grid grid-cols-3 gap-2">{employeeMedia.samples.map((sample:Row)=><div key={sample.id} className="min-w-0"><img src={sample.url} alt={String(sample.view_type)+" face view"} className="aspect-square w-full rounded-xl object-cover"/><p className="mt-1 truncate text-center text-[11px] font-semibold capitalize text-slate-600">{sample.view_type} view</p></div>)}{!employeeMedia.samples.length&&!employeeMediaLoading&&<p className="col-span-3 text-xs text-slate-400">No additional face images saved.</p>}</div>}
     </div>
@@ -476,7 +524,7 @@ export default function Index() {
     </div>
     <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
       <button type="button" className={outline+" min-h-11"} onClick={()=>{setSelectedEmployee(null);startEdit(selectedEmployee);}}>Edit employee details</button>
-      <button type="button" className={button+" min-h-11 sm:col-span-2"} disabled={selectedEmployee.status!=="active"||!selectedEmployee.face_enrolled} onClick={()=>{setAttendanceTarget(selectedEmployee);setSelectedEmployee(null);setPage("Scanner");}}>Take attendance</button>
+      <button type="button" className={button+" min-h-11 sm:col-span-2"} disabled={selectedEmployee.status!=="active"||!selectedEmployee.face_enrolled} onClick={()=>{setAttendanceTarget(selectedEmployee);setSelectedEmployee(null);navigateTo("Scanner");}}>Take attendance</button>
     </div>
     {(selectedEmployee.status!=="active"||!selectedEmployee.face_enrolled)&&<p className="mt-2 text-center text-[11px] text-amber-700">{selectedEmployee.status!=="active"?"Set this employee to Active before attendance.":"Enroll the front, left and right face references before attendance."}</p>}
     <div className="mt-3 flex justify-end"><button type="button" className={outline} onClick={()=>setSelectedEmployee(null)}>Close profile</button></div>
@@ -484,64 +532,71 @@ export default function Index() {
   {employeeModal&&<div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/45 p-3 sm:items-center sm:p-4"><div className="my-2 max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-3xl bg-white p-4 shadow-2xl sm:my-8 sm:max-h-[calc(100dvh-2rem)] sm:p-8"><div className="flex items-start justify-between"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee</p><h2 className="mt-1 text-xl font-extrabold">{editing?"Edit employee":"Add employee"}</h2><p className="mt-1 text-xs text-slate-500">Employee ID is automatic · used for records, not login.</p></div><button onClick={()=>setEmployeeModal(false)} className="rounded-xl p-2 hover:bg-slate-100"><X size={20}/></button></div>
       {formError&&<div className="mt-4"><Notice tone="error" message={formError}/></div>}
       <form className="mt-5 grid gap-4 sm:grid-cols-2" onSubmit={saveEmployee}>
-        <label className="text-sm font-semibold">Full name <span className="text-rose-600">*</span><input className={field+" mt-1"} value={employeeForm.fullName} onChange={e=>setEmployeeForm({...employeeForm,fullName:e.target.value})} required/></label>
-        <label className="text-sm font-semibold">Email <span className="text-rose-600">*</span><input className={field+" mt-1"} type="email" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})} required/></label>
-        <label className="text-sm font-semibold">Phone number <span className="text-rose-600">*</span><input className={field+" mt-1"} type="tel" autoComplete="tel" inputMode="tel" value={employeeForm.phone} onChange={e=>setEmployeeForm({...employeeForm,phone:e.target.value})} required minLength={7} maxLength={30} placeholder="Employee contact number"/></label>
-        <label className="text-sm font-semibold">Designation <span className="text-rose-600">*</span><input className={field+" mt-1"} value={employeeForm.designation} onChange={e=>setEmployeeForm({...employeeForm,designation:e.target.value})} required/></label>
-        <label className="text-sm font-semibold">Joining date <span className="text-rose-600">*</span><input className={field+" mt-1"} type="date" value={employeeForm.joinedOn} onChange={e=>setEmployeeForm({...employeeForm,joinedOn:e.target.value})} required/></label>
-        <label className="text-sm font-semibold">Fixed daily wage (₹) <span className="text-rose-600">*</span><input className={field+" mt-1"} type="number" min="0" max="10000000" step="0.01" inputMode="decimal" value={employeeForm.dailyWage} onChange={e=>setEmployeeForm({...employeeForm,dailyWage:e.target.value})} required/></label>
-        <div className="text-sm font-semibold">Employment status
-          <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="Employment status">
-            <button type="button" aria-pressed={employeeForm.status==="active"} onClick={()=>setEmployeeForm({...employeeForm,status:"active"})} className={"min-h-11 rounded-xl border px-3 py-2 text-sm font-bold transition "+(employeeForm.status==="active"?"border-emerald-600 bg-emerald-50 text-emerald-800 ring-2 ring-emerald-100":"border-slate-200 bg-white text-slate-500 hover:bg-slate-50")}>Active</button>
-            <button type="button" aria-pressed={employeeForm.status==="inactive"} onClick={()=>{setEmployeeForm({...employeeForm,status:"inactive"});setFaceSampleFiles([]);setFaceConsentConfirmed(false);if(faceSamplesUploadInput.current)faceSamplesUploadInput.current.value="";if(faceSampleCameraInput.current)faceSampleCameraInput.current.value="";}} className={"min-h-11 rounded-xl border px-3 py-2 text-sm font-bold transition "+(employeeForm.status==="inactive"?"border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-200":"border-slate-200 bg-white text-slate-500 hover:bg-slate-50")}>Inactive</button>
-          </div>
-          <span className="mt-1 block text-xs font-normal text-slate-400">Your selected status is saved with this employee record. Inactive employees cannot sign in or take attendance.</span>
-        </div>
-        {!editing&&<label className="text-sm font-semibold sm:col-span-2">Initial password <span className="text-rose-600">*</span><input className={field+" mt-1"} type="password" minLength={12} value={employeeForm.initialPassword} onChange={e=>setEmployeeForm({...employeeForm,initialPassword:e.target.value})} required/><span className="mt-1 block text-xs font-normal text-slate-400">12+ characters · changed at first login.</span></label>}
-        <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-          <div className="text-sm font-semibold">Employee profile photo <span className="text-rose-600">{editing?"(optional while editing)":"*"}</span> · JPEG, PNG or WebP · maximum 500 KB
-            <input ref={profileUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{setProfileFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
-            <input ref={profileCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>{setProfileFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
-            <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>profileUploadInput.current?.click()}>Upload a file</button><button type="button" className={outline+" min-h-10"} onClick={()=>profileCameraInput.current?.click()}><Camera size={15}/> Take a photo</button></div>
-          </div>
-          {profilePreviewUrl?(
-            <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white p-2"><img src={profilePreviewUrl} alt="Selected employee front profile photo preview" className="mx-auto max-h-72 w-full object-contain"/></div>
-              <div className="text-sm"><p className="font-semibold text-emerald-700">New profile photo selected</p><p className="mt-1 max-w-xs break-all text-xs text-slate-500">{profileFile?.name}</p><button type="button" className={outline+" mt-3"} onClick={()=>setProfileFile(null)}>Remove photo</button></div>
+        <section className="sm:col-span-2 rounded-2xl border border-slate-200 bg-white p-4">
+          <h3 className="text-sm font-extrabold text-slate-900">1. Employee details</h3>
+          <p className="mt-1 text-xs text-slate-500">Basic information and employment details.</p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="text-sm font-semibold">Full name <span className="text-rose-600">*</span><input className={field+" mt-1"} value={employeeForm.fullName} onChange={e=>setEmployeeForm({...employeeForm,fullName:e.target.value})} required/></label>
+            <label className="text-sm font-semibold">Email <span className="text-rose-600">*</span><input className={field+" mt-1"} type="email" value={employeeForm.email} onChange={e=>setEmployeeForm({...employeeForm,email:e.target.value})} required/></label>
+            <label className="text-sm font-semibold">Phone number <span className="text-rose-600">*</span><input className={field+" mt-1"} type="tel" autoComplete="tel" inputMode="tel" value={employeeForm.phone} onChange={e=>setEmployeeForm({...employeeForm,phone:e.target.value})} required minLength={7} maxLength={30} placeholder="Employee contact number"/></label>
+            <label className="text-sm font-semibold">Designation <span className="text-rose-600">*</span><input className={field+" mt-1"} value={employeeForm.designation} onChange={e=>setEmployeeForm({...employeeForm,designation:e.target.value})} required/></label>
+            <label className="text-sm font-semibold">Joining date <span className="text-rose-600">*</span><input className={field+" mt-1"} type="date" value={employeeForm.joinedOn} onChange={e=>setEmployeeForm({...employeeForm,joinedOn:e.target.value})} required/></label>
+            <label className="text-sm font-semibold">Fixed daily wage (₹) <span className="text-rose-600">*</span><input className={field+" mt-1"} type="number" min="0" max="10000000" step="0.01" inputMode="decimal" value={employeeForm.dailyWage} onChange={e=>setEmployeeForm({...employeeForm,dailyWage:e.target.value})} required/></label>
+            <label className="text-sm font-semibold sm:col-span-2">Address <textarea className={field+" mt-1 min-h-20"} value={employeeForm.address} onChange={e=>setEmployeeForm({...employeeForm,address:e.target.value})} maxLength={500} placeholder="Employee residential address"/></label>
+            <div className="text-sm font-semibold">Employment status
+              <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="Employment status">
+                <button type="button" aria-pressed={employeeForm.status==="active"} onClick={()=>setEmployeeForm({...employeeForm,status:"active"})} className={"min-h-11 rounded-xl border px-3 py-2 text-sm font-bold transition "+(employeeForm.status==="active"?"border-emerald-600 bg-emerald-50 text-emerald-800 ring-2 ring-emerald-100":"border-slate-200 bg-white text-slate-500 hover:bg-slate-50")}>Active</button>
+                <button type="button" aria-pressed={employeeForm.status==="inactive"} onClick={()=>{setEmployeeForm({...employeeForm,status:"inactive"});setFaceSampleFiles([]);setFaceConsentConfirmed(false);if(faceSamplesUploadInput.current)faceSamplesUploadInput.current.value="";if(faceSampleCameraInput.current)faceSampleCameraInput.current.value="";}} className={"min-h-11 rounded-xl border px-3 py-2 text-sm font-bold transition "+(employeeForm.status==="inactive"?"border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-200":"border-slate-200 bg-white text-slate-500 hover:bg-slate-50")}>Inactive</button>
+              </div>
+              <span className="mt-1 block text-xs font-normal text-slate-400">Inactive employees cannot sign in or take attendance.</span>
             </div>
-          ):editing?.profile_image_key?(
-            <div className="mt-4 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3"><img src={"/api/files?key="+encodeURIComponent(editing.profile_image_key)} alt="Current saved employee profile" className="h-16 w-16 rounded-full object-cover"/><div className="min-w-0"><p className="text-xs font-bold text-slate-800">Current saved front photo</p><p className="mt-1 text-[11px] text-slate-500">Upload or take a new photo to replace it.</p></div></div>
-          ):<p className="mt-2 text-xs text-slate-500">Choose one clear, front-facing image. This is the only image shown on the employee cards.</p>}
-        </div>
-        <div id="employee-face-samples" tabIndex={-1} className="sm:col-span-2 rounded-2xl border border-slate-200 bg-white p-4">
-          <div className="text-sm font-semibold">Additional face angles <span className="text-rose-600">{!editing?"(required for enrolment)":"(optional for re-enrolment)"}</span>
-            <input ref={faceSamplesUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={employeeForm.status==="inactive"} onChange={e=>{const incoming=Array.from(e.target.files||[]);setFaceSampleFiles(current=>[...current,...incoming].slice(0,4));e.currentTarget.value="";}}/>
-            <input ref={faceSampleCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" disabled={employeeForm.status==="inactive"} onChange={e=>{const incoming=e.target.files?.[0];if(incoming)setFaceSampleFiles(current=>[...current,incoming].slice(0,4));e.currentTarget.value="";}}/>
-            <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>faceSamplesUploadInput.current?.click()} disabled={employeeForm.status==="inactive"}>Upload files</button><button type="button" className={outline+" min-h-10"} onClick={()=>faceSampleCameraInput.current?.click()} disabled={employeeForm.status==="inactive"}><Camera size={15}/> Take a photo</button></div>
+            {!editing&&<label className="text-sm font-semibold sm:col-span-2">Initial password <span className="text-rose-600">*</span><input className={field+" mt-1"} type="password" minLength={12} value={employeeForm.initialPassword} onChange={e=>setEmployeeForm({...employeeForm,initialPassword:e.target.value})} required/><span className="mt-1 block text-xs font-normal text-slate-400">12+ characters · changed at first login.</span></label>}
           </div>
-          <p className="mt-2 text-xs leading-5 text-slate-500">{employeeForm.status==="inactive"?"Face enrolment is disabled while this employee is Inactive. Change to Active before adding new views.":"Add a left-turned view first, then a right-turned view (up to four). When uploading multiple files, select the left view first and right view second. Keep the same employee and use even lighting. These private reference images are stored with the employee record; their numeric descriptors are encrypted for matching. Only the front photo appears on employee cards."}</p>
-          <p className="mt-2 text-xs font-semibold text-slate-700">{faceSampleFiles.length} additional image(s) selected · {profileFile||editing?.profile_image_key?1+faceSampleFiles.length:faceSampleFiles.length} total views</p>
-          {!!faceSamplePreviewUrls.length&&<div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">{faceSamplePreviewUrls.map((url,index)=><div key={url} className="relative min-w-0 rounded-xl border border-slate-200 p-2"><img src={url} alt={"Face angle "+(index+1)} className="aspect-square w-full rounded-lg object-cover"/><p className="mt-1 truncate text-center text-[10px] font-semibold text-slate-600">{index===0?"Left view":index===1?"Right view":"Other view"}</p><button type="button" aria-label={"Remove face image "+(index+1)} className="absolute right-1 top-1 rounded-full bg-white/95 px-2 py-1 text-[10px] font-bold text-rose-700 shadow" onClick={()=>setFaceSampleFiles(current=>current.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
-          {editing?.face_sample_count>0&&!faceSampleFiles.length&&<p className="mt-2 text-[11px] text-slate-500">{editing.face_sample_count} saved side-view reference image(s). Open the employee profile to preview these views.</p>}
-        </div>
-        <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
-          <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} disabled={employeeForm.status==="inactive"} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
-          <span><span className="font-semibold text-slate-800">I confirm the employee has agreed to face-based attendance *</span><span className="mt-1 block text-xs font-normal text-slate-600">Consent is time-stamped with the Admin account.</span></span>
-        </label>
-        <div className="sm:col-span-2 rounded-2xl border border-slate-200 p-4">
-          <p className="text-sm font-semibold">Supporting document or photo (optional)</p>
-          <input ref={documentUploadInput} className="hidden" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={e=>{setDocumentFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
-          <input ref={documentCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={e=>{setDocumentFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
-          <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>documentUploadInput.current?.click()}>Upload a file</button><button type="button" className={outline+" min-h-10"} onClick={()=>documentCameraInput.current?.click()}><Camera size={15}/> Take a photo</button></div>
-          {documentFile&&<div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-slate-50 p-2 text-xs"><span className="min-w-0 truncate font-semibold text-slate-700">{documentFile.name}</span><button type="button" className="font-bold text-rose-700" onClick={()=>setDocumentFile(null)}>Remove</button></div>}
-          <p className="mt-2 text-[11px] text-slate-500">Existing files are listed in the employee profile popup. PDFs and images are kept private.</p>
-        </div>
+        </section>
+        <section className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <h3 className="text-sm font-extrabold text-slate-900">2. Face reference photos</h3>
+          <p className="mt-1 text-xs text-slate-500">The front photo is the primary employee-card image. Add left and right views for matching. Save all photos together below.</p>
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-sm font-semibold">Front / primary photo <span className="text-rose-600">{editing?"(replace only when needed)":"*"}</span></p>
+              <p className="mt-1 text-[11px] text-slate-500">This photo appears on the Team Directory card.</p>
+              <input ref={profileUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{setProfileFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
+              <input ref={profileCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>{setProfileFile(e.target.files?.[0]||null);e.currentTarget.value="";}}/>
+              <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>profileUploadInput.current?.click()}>Upload front photo</button><button type="button" className={outline+" min-h-10"} onClick={()=>profileCameraInput.current?.click()}><Camera size={15}/> Take front photo</button></div>
+              {profilePreviewUrl?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={profilePreviewUrl} alt="New front profile preview" className="h-20 w-20 rounded-xl object-cover"/><div className="min-w-0"><p className="text-xs font-bold text-emerald-700">New front photo selected</p><p className="truncate text-[11px] text-slate-500">{profileFile?.name}</p><button type="button" className="mt-1 text-xs font-bold text-rose-700" onClick={()=>setProfileFile(null)}>Remove selection</button></div></div>
+                :editing?.profile_image_key?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={"/api/files?key="+encodeURIComponent(editing.profile_image_key)} alt="Saved front profile" className="h-20 w-20 rounded-xl object-cover"/><div><p className="text-xs font-bold text-slate-800">Saved primary photo</p><p className="text-[11px] text-slate-500">Upload a replacement only when needed.</p></div></div>
+                :<p className="mt-3 text-xs text-slate-500">No front photo selected.</p>}
+            </div>
+            <div id="employee-face-samples" tabIndex={-1} className="rounded-xl border border-slate-200 bg-white p-3">
+              <p className="text-sm font-semibold">Side-view photos <span className="text-rose-600">(left and right required)</span></p>
+              <input ref={faceSamplesUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={employeeForm.status==="inactive"} onChange={e=>{const incoming=Array.from(e.target.files||[]);setFaceSampleFiles(current=>[...current,...incoming].slice(0,4));e.currentTarget.value="";}}/>
+              <input ref={faceSampleCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" disabled={employeeForm.status==="inactive"} onChange={e=>{const incoming=e.target.files?.[0];if(incoming)setFaceSampleFiles(current=>[...current,incoming].slice(0,4));e.currentTarget.value="";}}/>
+              <div className="mt-2 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>faceSamplesUploadInput.current?.click()} disabled={employeeForm.status==="inactive"}>Upload side photos</button><button type="button" className={outline+" min-h-10"} onClick={()=>faceSampleCameraInput.current?.click()} disabled={employeeForm.status==="inactive"}><Camera size={15}/> Take side photo</button></div>
+              <p className="mt-2 text-[11px] text-slate-500">{employeeForm.status==="inactive"?"Set the employee to Active before enrolling face references.":"Choose the left-turned image first and right-turned image second. Use the same employee, bright even lighting and a clear full face."}</p>
+              <p className="mt-2 text-xs font-bold text-slate-700">Saved references: {Number(editing?.face_sample_count||0)} · New side photos selected: {faceSampleFiles.length}</p>
+              {!!faceSamplePreviewUrls.length&&<div className="mt-3 grid grid-cols-2 gap-2">{faceSamplePreviewUrls.map((url,index)=><div key={url} className="relative rounded-xl border border-slate-200 p-2"><img src={url} alt={"Side face view "+(index+1)} className="aspect-square w-full rounded-lg object-cover"/><p className="mt-1 truncate text-center text-[10px] font-semibold text-slate-600">{index===0?"Left view":index===1?"Right view":"Additional view"}</p><button type="button" aria-label={"Remove side photo "+(index+1)} className="absolute right-1 top-1 rounded-full bg-white/95 px-2 py-1 text-[10px] font-bold text-rose-700 shadow" onClick={()=>setFaceSampleFiles(current=>current.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
+            </div>
+          </div>
+          <label className="mt-4 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm">
+            <input type="checkbox" className="mt-1" checked={faceConsentConfirmed} disabled={employeeForm.status==="inactive"} onChange={e=>setFaceConsentConfirmed(e.target.checked)}/>
+            <span><span className="font-semibold text-slate-800">The employee has been informed and agreed to face-based attendance *</span><span className="mt-1 block text-xs font-normal text-slate-600">Consent is time-stamped with the Admin account. Provide a non-biometric attendance option.</span></span>
+          </label>
+        </section>
+        <section className="sm:col-span-2 rounded-2xl border border-slate-200 bg-white p-4">
+          <h3 className="text-sm font-extrabold text-slate-900">3. Supporting documents</h3>
+          <p className="mt-1 text-xs text-slate-500">Upload relevant employee documents only where the business has a clear reason and permission to retain them.</p>
+          <input ref={documentUploadInput} className="hidden" type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp" onChange={e=>{const incoming=Array.from(e.target.files||[]);setDocumentFiles(current=>[...current,...incoming].slice(0,10));e.currentTarget.value="";}}/>
+          <input ref={documentCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={e=>{const incoming=e.target.files?.[0];if(incoming)setDocumentFiles(current=>[...current,incoming].slice(0,10));e.currentTarget.value="";}}/>
+          <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={outline+" min-h-10"} onClick={()=>documentUploadInput.current?.click()}>Upload documents</button><button type="button" className={outline+" min-h-10"} onClick={()=>documentCameraInput.current?.click()}><Camera size={15}/> Take document photo</button></div>
+          {documentFiles.length>0&&<div className="mt-3 space-y-2">{documentFiles.map((file,idx)=><div key={file.name+"-"+idx} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-slate-50 p-2 text-xs"><span className="min-w-0 truncate font-semibold text-slate-700">{file.name}</span><button type="button" className="shrink-0 font-bold text-rose-700" onClick={()=>setDocumentFiles(current=>current.filter((_,i)=>i!==idx))}>Remove</button></div>)}</div>}
+          <p className="mt-3 text-[11px] text-slate-500">PDF, JPEG, PNG or WebP · up to 5 MB each. Aadhaar/PAN images contain sensitive personal data; store them only if required by the employer's approved policy.</p>
+        </section>
         {editing&&<div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 sm:col-span-2">
           {employeeForm.status==="active"&&<button type="button" className={outline} onClick={()=>void enrollFace(editing)} disabled={!editing.profile_image_key}>{editing.face_enrolled?"Re-enrol face":"Enrol face"}</button>}
           {editing.face_enrolled&&<button type="button" className={outline+" text-amber-700"} onClick={async()=>{if(!window.confirm("Remove this employee's stored face template?"))return;try{await api("employees/"+editing.id+"/face-template",{method:"DELETE"});showNotice("Face template removed.");setEmployeeModal(false);refresh();}catch(err){setFormError(err instanceof Error?err.message:"Face template could not be removed.");}}}>Remove face data</button>}
           <button type="button" className={outline+" text-rose-700"} onClick={()=>void deactivate(editing.id)}>Move to Trash</button>
         </div>}
-        <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end"><button type="button" className={outline+" w-full sm:w-auto"} onClick={()=>setEmployeeModal(false)}>Cancel</button><button className={button+" w-full sm:w-auto"} disabled={saving}>{saving?"Saving…":editing?"Save changes":"Create employee"}</button></div>
+        <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end"><button type="button" className={outline+" w-full sm:w-auto"} onClick={()=>setEmployeeModal(false)}>Cancel</button><button className={button+" w-full sm:w-auto"} disabled={saving}>{saving?"Saving…":editing?"Save changes & photos":"Save employee & photos"}</button></div>
       </form>
     </div></div>}
   </div>;
