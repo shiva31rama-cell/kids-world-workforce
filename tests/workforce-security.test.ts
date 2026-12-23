@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiError, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
+import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
   assert.equal(canAccessEmployeeFile("admin", null, "emp-a", "branch-1", "branch-1"), true);
@@ -103,4 +104,30 @@ test("Geofence accepts only points whose full accuracy circle is inside the radi
 test("Geofence rejects invalid or nonsensical measurements", () => {
   assert.deepEqual(evaluateGeofence(Number.NaN, 10, 100, 35), { allowed: false, reason: "invalid" });
   assert.deepEqual(evaluateGeofence(10, 0, 100, 35), { allowed: false, reason: "invalid" });
+});
+
+
+test("Encrypted face descriptors round-trip without changing their model-space values", async () => {
+  const secret = Buffer.alloc(32, 7).toString("base64");
+  const descriptor = Array.from({ length: FACE_DESCRIPTOR_LENGTH }, (_, index) => index === 0 ? 0.25 : 0);
+  const encrypted = await encryptFaceDescriptor(descriptor, secret);
+  assert.notEqual(encrypted.descriptorCiphertext, JSON.stringify(descriptor));
+  assert.notEqual(encrypted.descriptorIv, "");
+  assert.deepEqual(await decryptFaceDescriptor(encrypted.descriptorCiphertext, encrypted.descriptorIv, secret), descriptor);
+});
+
+test("AES-GCM face descriptors reject a wrong encryption key", async () => {
+  const secret = Buffer.alloc(32, 7).toString("base64");
+  const wrongSecret = Buffer.alloc(32, 8).toString("base64");
+  const encrypted = await encryptFaceDescriptor(new Array(FACE_DESCRIPTOR_LENGTH).fill(0), secret);
+  await assert.rejects(decryptFaceDescriptor(encrypted.descriptorCiphertext, encrypted.descriptorIv, wrongSecret));
+});
+
+test("Face descriptor similarity is deterministic but remains only a bounded matching signal", () => {
+  const same = new Array(FACE_DESCRIPTOR_LENGTH).fill(0);
+  const different = new Array(FACE_DESCRIPTOR_LENGTH).fill(1);
+  assert.equal(faceDescriptorSimilarity(same, same), 1);
+  assert.equal(faceDescriptorSimilarity(same, different), 0);
+  const partial = faceDescriptorSimilarity(same, Array.from({length:FACE_DESCRIPTOR_LENGTH},(_,index)=>index===0?0.01:0));
+  assert.ok(partial >= 0 && partial <= 1);
 });

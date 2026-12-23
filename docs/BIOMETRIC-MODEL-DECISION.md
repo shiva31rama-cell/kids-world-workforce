@@ -1,5 +1,10 @@
 # Biometric model decision and integration plan
 
+## Production scanner status clarification
+
+The scanner source contains a continuous capture queue implementation for controlled evaluation, but the operator-facing control is disabled and labelled **Continuous auto-punch paused**. The enabled attendance path is single-scan: the operator reviews the matched employee name and profile photo and explicitly confirms the suggested check-in or check-out. Do not enable the dormant continuous-session action or treat queued capture code as permission to auto-record attendance. The two-blink Human liveness flow and MiniFASNet-V2 result remain diagnostic signals; neither is tamper-proof or certified presentation-attack detection.
+
+
 This document records the current implementation boundary and the conditions required before replacing the existing face engine.
 
 ## Current implementation
