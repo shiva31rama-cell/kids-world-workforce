@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiError, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
+import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
@@ -285,4 +285,19 @@ test("GPS permission denial stops the shared monitor and clears its watch", asyn
     if (originalDescriptor) Object.defineProperty(navigator, "geolocation", originalDescriptor);
     else Reflect.deleteProperty(navigator, "geolocation");
   }
+});
+
+
+test("Rupee amounts convert to exact integer paise without floating-point drift", () => {
+  assert.equal(amountToPaise("1"), 100);
+  assert.equal(amountToPaise("1.2"), 120);
+  assert.equal(amountToPaise("2500.75"), 250075);
+  assert.equal(amountToPaise(9999999.99), 999999999);
+});
+
+test("Rupee amount parser rejects zero, excess decimals, malformed and over-limit values", () => {
+  for (const value of ["0", "0.00", "-1", "1.999", "1e3", "01.00", "10000000.01", "NaN", ""]) {
+    assert.throws(() => amountToPaise(value), ApiError, `Expected ${value} to be rejected`);
+  }
+  assert.throws(() => amountToPaise("2.00", 100), /within the allowed limit/);
 });

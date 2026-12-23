@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -781,8 +781,13 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="requests"){
    const q=user.role==="admin"?"SELECT r.*,e.employee_code,e.full_name,e.designation FROM absence_requests r JOIN employees e ON e.id=r.employee_id WHERE r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 200":"SELECT r.*,e.employee_code,e.full_name,e.designation FROM absence_requests r JOIN employees e ON e.id=r.employee_id WHERE r.employee_id=? AND r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 100";
    const wq=user.role==="admin"?"SELECT r.*,e.employee_code,e.full_name,e.designation FROM employee_workflow_requests r JOIN employees e ON e.id=r.employee_id WHERE r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 200":"SELECT r.*,e.employee_code,e.full_name,e.designation FROM employee_workflow_requests r JOIN employees e ON e.id=r.employee_id WHERE r.employee_id=? AND r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 100";
-   const [r,w]=await Promise.all([user.role==="admin"?db.prepare(q).bind(branchId).all():db.prepare(q).bind(user.employee_id,branchId).all(),user.role==="admin"?db.prepare(wq).bind(branchId).all():db.prepare(wq).bind(user.employee_id,branchId).all()]);
-   return json({requests:r.results||[],workflowRequests:w.results||[]});
+   const aq=user.role==="admin"?"SELECT r.*,e.employee_code,e.full_name,e.designation FROM employee_advance_requests r JOIN employees e ON e.id=r.employee_id WHERE r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 200":"SELECT r.*,e.employee_code,e.full_name,e.designation FROM employee_advance_requests r JOIN employees e ON e.id=r.employee_id WHERE r.employee_id=? AND r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 100";
+   const [r,w,a]=await Promise.all([
+    user.role==="admin"?db.prepare(q).bind(branchId).all():db.prepare(q).bind(user.employee_id,branchId).all(),
+    user.role==="admin"?db.prepare(wq).bind(branchId).all():db.prepare(wq).bind(user.employee_id,branchId).all(),
+    user.role==="admin"?db.prepare(aq).bind(branchId).all():db.prepare(aq).bind(user.employee_id,branchId).all()
+   ]);
+   return json({requests:r.results||[],workflowRequests:w.results||[],advanceRequests:a.results||[]});
   }
   if(method==="POST"&&path==="requests"){
    if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only employees can submit requests.");const b=await readJson<any>(req),type=b.requestType==="absence"?"absence":"leave",start=text(b.startDate,10),end=text(b.endDate,10),reason=text(b.reason,100),description=text(b.description,1000);
@@ -878,6 +883,55 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     return json({month,startDate:start,endDate:end,branchId,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,totals:{earnedWagesPaise:rows.reduce((n:any,r:any)=>n+r.earnedWagesPaise,0),overtimePaise:rows.reduce((n:any,r:any)=>n+r.overtimePaise,0),lateDeductionPaise:rows.reduce((n:any,r:any)=>n+r.lateDeductionPaise,0),advancePaise:rows.reduce((n:any,r:any)=>n+r.advancePaise,0),netPayPaise:rows.reduce((n:any,r:any)=>n+r.netPayPaise,0)},reports:rows});
   }
 
+    if(method==="POST"&&path==="payroll/advance-requests"){
+   if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only employees can request a salary advance.");
+   const b=await readJson<any>(req),amountPaise=amountToPaise(b.amount),neededBy=text(b.neededBy,10),reason=text(b.reason,500);
+   if(reason.trim().length<12)throw new ApiError(400,"Explain why the advance is needed in at least 12 characters.");
+   if(!validDate(neededBy))throw new ApiError(400,"Choose a valid date when the advance is needed.");
+   const today=todayInZone((await settings(db,branchId)).timezone||"Asia/Kolkata");
+   const days=(Date.parse(neededBy+"T00:00:00Z")-Date.parse(today+"T00:00:00Z"))/86400000;
+   if(!Number.isInteger(days)||days<0||days>30)throw new ApiError(400,"Choose today or a date within the next 30 days.");
+   const employee=await db.prepare("SELECT id FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(user.employee_id,branchId).first();
+   if(!employee)throw new ApiError(404,"Your active employee profile was not found in this branch.");
+   const id=randomId(),now=new Date().toISOString();
+   await db.prepare("INSERT INTO employee_advance_requests(id,employee_id,branch_id,amount_paise,needed_by,reason,status,submitted_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?)").bind(id,user.employee_id,branchId,amountPaise,neededBy,reason,now,now).run();
+   await audit(db,user,"Employee salary advance requested","employee_advance_request",id,{amountPaise,neededBy});
+   return json({ok:true,id,status:"pending",amountPaise,neededBy},201);
+  }
+  if(parts[0]==="payroll"&&parts[1]==="advance-requests"&&parts.length===4&&parts[3]==="cancel"&&method==="POST"){
+   if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only the requesting employee can cancel an advance request.");
+   const id=parts[2],now=new Date().toISOString();
+   const result=await db.prepare("UPDATE employee_advance_requests SET status='cancelled',updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND status='pending'").bind(now,id,user.employee_id,branchId).run();
+   if(result.meta?.changes!==1)throw new ApiError(409,"This advance request is no longer pending or does not belong to your account.");
+   await audit(db,user,"Employee cancelled salary advance request","employee_advance_request",id);
+   return json({ok:true,cancelled:true});
+  }
+  if(parts[0]==="payroll"&&parts[1]==="advance-requests"&&parts.length===4&&parts[3]==="review"&&method==="PATCH"){
+   requireAdmin(user);
+   const id=parts[2],body=await readJson<any>(req),decision=body.status==="approved"?"approved":body.status==="rejected"?"rejected":"";
+   if(!decision)throw new ApiError(400,"Select approved or rejected.");
+   const reviewNote=text(body.reviewNote,500),now=new Date().toISOString(),nonce=randomId();
+   const request=await db.prepare("SELECT r.*,e.full_name FROM employee_advance_requests r JOIN employees e ON e.id=r.employee_id WHERE r.id=? AND r.branch_id=? AND r.status='pending' AND e.deleted_at IS NULL").bind(id,branchId).first();
+   if(!request)throw new ApiError(404,"A pending salary advance request was not found in this branch.");
+   if(decision==="approved"){
+    const paidOn=text(body.paidOn,10);
+    if(!validDate(paidOn)||paidOn>todayInZone((await settings(db,branchId)).timezone||"Asia/Kolkata"))throw new ApiError(400,"Enter the actual payment date, which cannot be in the future.");
+    const advanceId=randomId(),note=("Approved request: "+String(request.reason||"")).slice(0,240);
+    const results=await db.batch([
+     db.prepare("INSERT INTO employee_advances(id,branch_id,employee_id,paid_on,amount_paise,note,status,created_by,created_at) SELECT ?,r.branch_id,r.employee_id,?,?,?,'active',?,? FROM employee_advance_requests r WHERE r.id=? AND r.branch_id=? AND r.status='pending' AND r.employee_id=?").bind(advanceId,paidOn,request.amount_paise,note,user.id,now,id,branchId,request.employee_id),
+     db.prepare("UPDATE employee_advance_requests SET status='approved',review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,created_advance_id=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending' AND EXISTS(SELECT 1 FROM employee_advances WHERE id=? AND employee_id=? AND branch_id=?)").bind(reviewNote,user.id,now,nonce,advanceId,now,id,branchId,advanceId,request.employee_id,branchId),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Employee salary advance request approved','employee_advance_request',?,?,?,? WHERE EXISTS(SELECT 1 FROM employee_advance_requests WHERE id=? AND status='approved' AND review_nonce=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeId:request.employee_id,amountPaise:Number(request.amount_paise),paidOn,advanceId,reviewNote}),now,branchId,id,nonce)
+    ]);
+    if(results[1]?.meta?.changes!==1)throw new ApiError(409,"This request was already reviewed or the advance could not be recorded.");
+    return json({ok:true,status:decision,advanceId,amountPaise:Number(request.amount_paise),paidOn});
+   }
+   const results=await db.batch([
+    db.prepare("UPDATE employee_advance_requests SET status='rejected',review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending'").bind(reviewNote,user.id,now,nonce,now,id,branchId),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Employee salary advance request rejected','employee_advance_request',?,?,?,? WHERE EXISTS(SELECT 1 FROM employee_advance_requests WHERE id=? AND status='rejected' AND review_nonce=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeId:request.employee_id,amountPaise:Number(request.amount_paise),reviewNote}),now,branchId,id,nonce)
+   ]);
+   if(results[0]?.meta?.changes!==1)throw new ApiError(409,"This request was already reviewed by another administrator.");
+   return json({ok:true,status:decision});
+  }
   if(method==="POST"&&path==="payroll/overtime"){
    requireAdmin(user);
    const b=await readJson<any>(req),employeeId=text(b.employeeId,80),workDate=text(b.workDate,10),minutes=Number(b.minutes),hourlyRate=Number(b.hourlyRate),note=text(b.note??"",240);

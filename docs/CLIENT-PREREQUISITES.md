@@ -54,6 +54,7 @@ Current browser-based liveness checks are not certified and cannot guarantee spo
 - Unapproved absence remains in the denominator.
 - Current/future dates, holidays and dates before joining are not absences.
 - Confirm the fixed daily-rate wage estimate separately from statutory payroll rules.
+- Employees may request a salary advance with an amount, required-by date and reason. Only Admin approval plus entry of the actual payment date records it in payroll; approval is not proof that cash/bank payment occurred.
 
 ## 6. Privacy and retention
 

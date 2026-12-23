@@ -18,7 +18,7 @@ Employee management and face-based attendance for two isolated branch workspaces
 - The server identifies against active, enrolled employees in the selected branch and infers the next action from that employee's daily attendance. A one-use, short-lived challenge is bound to the employee, branch and operator. The operator must visually review the match and explicitly confirm; ambiguous, stale, expired, duplicate or failed matches are not punched.
 - Each single scan obtains a fresh high-accuracy GPS fix. The Worker independently checks its timestamp (within 60 seconds), configured accuracy and uncertainty-aware workplace geofence. The continuous-session GPS monitor remains in source but its auto-punch UI is locked pending biometric validation.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
-- Daily register, monthly employee reports, leave/absence requests, employee-submitted attendance corrections and profile/general requests with Admin approval, holidays, Trash/restore/permanent deletion and attendance cleanup.
+- Daily register, monthly employee reports, leave/absence requests, employee-submitted attendance corrections, profile/general requests and salary-advance requests with Admin approval, holidays, Trash/restore/permanent deletion and attendance cleanup.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
 - Permanent employee deletion requires the exact employee ID plus an audit reason; permanent holiday deletion requires an explicit phrase and audit reason. Only records already in Trash can be permanently removed. This is irreversible and must be used in line with applicable employment/payroll record-retention rules.
 
@@ -26,7 +26,7 @@ Employee management and face-based attendance for two isolated branch workspaces
 
 The application supports **Branch 1** and **Branch 2** with separate employee, attendance, request, holiday, report, activity and settings data. Admins can switch branch workspaces; employee access is resolved from the employee's assigned branch by the Worker. The database schema and rollout steps are documented in [docs/BRANCH-WORKSPACES.md](docs/BRANCH-WORKSPACES.md).
 
-Migrations `0009_two_branch_workspaces.sql` through `0012_face_descriptor_aad.sql` are additive and must be reviewed and applied in sequence to the intended D1 environment only after a verified backup. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
+Migrations `0009_two_branch_workspaces.sql` through `0013_employee_advance_requests.sql` are additive and must be reviewed and applied in sequence to the intended D1 environment only after a verified backup. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
 
 ## Technology
 
@@ -126,7 +126,7 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 - Independent biometric accuracy and presentation-attack evaluation.
 - Evaluate InsightFace, Silent-Face-Anti-Spoofing and DeepFace only after exact model-weight provenance, model licences, inference preprocessing and target-device runtime are verified. See [BIOMETRIC-MODEL-DECISION.md](docs/BIOMETRIC-MODEL-DECISION.md).
 - Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
-- Employee-requested attendance-time corrections and phone/address updates now have an Admin approval workflow; broader status, branch-transfer and payroll-reconciliation correction coverage is still incomplete.
+- Employee-requested attendance-time corrections, phone/address updates, general requests and salary-advance requests now have Admin approval workflows; broader status, branch-transfer and payroll-reconciliation correction coverage is still incomplete.
 - Confirm retention and recovery handling for exported files and Cloudflare Time Travel snapshots; application-level employee/holiday deletion now removes linked D1 rows and tracked R2 objects while retaining a minimal audit.
 - Storage measurement/monitoring for D1 and R2.
 - Written data retention, consent and offboarding policies.
@@ -146,7 +146,7 @@ The isolated branch `feature/workforce-requirements-implementation` adds the fol
 - Employee profiles support staff category (Girls, Supervisors, Managers, Service), Service subcategory (Housekeeping, Security, Maintenance), Full-time / Part-time classification, employee shift overrides and optional employee-specific late deductions.
 - Branch settings support separate Full-time and Part-time shift windows, late grace minutes and a branch-level fixed deduction amount per late day. Shift start is used to determine late status at check-in.
 - Daily, weekly and monthly admin report ranges, category filtering and Excel payroll export are available. Employee reports remain scoped to the signed-in employee.
-- Admin payroll actions record overtime minutes/rate, employee advances and explicit additions/deductions. Reports show earned wages, overtime, late deductions, advances, adjustments and net pay. Daily wage changes are effective-dated so previous reports retain earlier rates.
+- Admin payroll actions record overtime minutes/rate, employee advances and explicit additions/deductions. Employee advance requests create a payroll advance only after Admin approval and recording the actual payment date. Reports show earned wages, overtime, late deductions, advances, adjustments and net pay. Daily wage changes are effective-dated so previous reports retain earlier rates.
 - Employees also see an earnings snapshot on their attendance dashboard, with a link to the detailed monthly attendance/payroll report. Late-deduction amounts are read from the check-in event metadata for new face-attendance entries so a later Admin rate change does not rewrite that earlier punch's deduction.
 - Front profile photos are automatically compressed in the browser to a maximum of 700 KiB and the upload API enforces the same limit.
 
@@ -160,4 +160,4 @@ The isolated branch `feature/workforce-requirements-implementation` adds the fol
 - The 50–100 employee / 10-minute throughput target has not been measured. The scanner has not passed a 100-person, 10-minute real-device benchmark.
 - Payroll entries currently support recording and reporting; a full advance repayment schedule, statutory payroll/tax calculation, overtime approval workflow and payroll settlement ledger are not included.
 
-Before release, back up D1, R2 and the face-template encryption key; review and apply migrations `0009`–`0012` in sequence; assign existing employees to the correct branch; configure and field-test each branch GPS pin; re-enrol only outdated face-model versions; and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.
+Before release, back up D1, R2 and the face-template encryption key; review and apply migrations `0009`–`0013` in sequence; assign existing employees to the correct branch; configure and field-test each branch GPS pin; re-enrol only outdated face-model versions; and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.

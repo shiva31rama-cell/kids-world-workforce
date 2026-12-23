@@ -17,7 +17,7 @@ This file describes the current source in `feature/workforce-requirements-implem
 | Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
 | Employee portal | Own profile, attendance, requests and monthly report |
-| Requests | Leave and absence-explanation submission plus employee requests for attendance-time corrections, phone/address changes and general workplace support. Requests are branch-scoped, have pending/approved/rejected/cancelled states, optional private evidence and Admin review. Approval updates protected records and creates audit events. |
+| Requests | Leave/absence, attendance-time corrections, phone/address changes, general workplace support and salary advance requests. Advance requests are branch-scoped, amount-validated, pending/approved/rejected/cancelled, and create an employee_advances payroll entry only after Admin approval with the actual payment date. |
 | Holidays | Weekly off days and special holidays |
 | Reports | Daily status and monthly employee-level summaries; rate excludes approved leave and approved excused absence |
 | Trash | Soft-delete/restore employees and holidays; guarded permanent purge of trashed records; activity-log trash, restore and guarded permanent deletion. Employee purge removes linked private R2 media and dependent attendance/face/request records while retaining a minimal deletion audit. Verify with a restore test before production. |
@@ -119,7 +119,7 @@ The branch `feature/workforce-requirements-implementation` contains these source
 - MiniFASNet-V2 remains a non-blocking shadow diagnostic and is not used as a pass/fail gate.
 - The 100-employee / 10-minute goal has not been benchmarked on the target Android phones. No speed guarantee is claimed.
 - Payroll is a basic attendance-linked wage statement. Overtime is manually recorded by Admin; advances are shown in the period in which they are recorded; the system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or full payroll ledger.
-- Payroll entry correction/void UI and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
+- Payroll entry correction/void UI, advance-repayment schedules and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
 - The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests and context-bound descriptor encryption additionally require 0011 and 0012. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
 - Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
 - Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.

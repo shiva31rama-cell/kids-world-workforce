@@ -121,6 +121,16 @@ export function validDateRange(a:string,b:string){if(!validDate(a)||!validDate(b
 export function validClockTime(value:unknown):value is string {
  return typeof value==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
+export function amountToPaise(value: unknown, maxPaise = 1_000_000_000): number {
+ if(typeof value!=="string"&&typeof value!=="number")throw new ApiError(400,"Enter an amount with at most two decimal places.");
+ const raw=String(value).trim();
+ if(!/^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(raw))throw new ApiError(400,"Enter a valid positive rupee amount with at most two decimal places.");
+ const [rupees,fraction=""]=raw.split(".");
+ const paise=Number(rupees)*100+Number((fraction+"00").slice(0,2));
+ if(!Number.isSafeInteger(paise)||paise<1||paise>maxPaise)throw new ApiError(400,"Amount must be greater than zero and within the allowed limit.");
+ return paise;
+}
+
 export function localDateTimeToIso(date:string,time:string,timeZone="Asia/Kolkata"):string {
  if(!validDate(date)||!validClockTime(time))throw new ApiError(400,"Enter a valid work date and 24-hour time.");
  const [year,month,day]=date.split("-").map(Number),[hour,minute]=time.split(":").map(Number);

@@ -57,8 +57,8 @@ Verify with test accounts before importing live employees:
 - Admin can switch branches; employee and operator users are fixed to their server-assigned branch.
 - Staff Attendance access is restricted to the authorised operator for that branch; Admin can operate attendance.
 - Employee can see only their own profile, attendance, reports and requests.
-- Employee can submit leave/absence requests, attendance-time correction requests, phone/address profile requests and general workplace requests.
-- Only an Admin in the affected branch can approve/reject a request. Test rejection notes, cancellation, stale profile changes, duplicate approval and branch-transfer edge cases.
+- Employee can submit leave/absence requests, attendance-time correction requests, phone/address profile requests, general workplace requests and salary advance requests. Advance approval must record the actual payment date in payroll.
+- Only an Admin in the affected branch can approve/reject a request. Test rejection notes, cancellation, stale profile changes, duplicate approval, actual advance payment date, and branch-transfer edge cases.
 - Admin approvals produce an audit history; an employee request never changes attendance or profile data before approval.
 - Employee profile data and uploaded evidence are private and accessible only to authorised branch-scoped users.
 
