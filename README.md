@@ -2,7 +2,7 @@
 
 Employee management and face-based attendance for two isolated branch workspaces in one application, one Cloudflare Worker and one D1 database.
 
-**Active development branch:** `feature/centralized-biometric-attendance`  
+**Active development branch:** `feature/workforce-requirements-implementation`  
 **Production status:** not approved for live employee attendance until the acceptance tests below pass.
 
 ## Product scope
@@ -13,9 +13,9 @@ Employee management and face-based attendance for two isolated branch workspaces
 - Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
 - Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
 - Front/rear camera switching, a pre-warmed and browser-cached face engine, 720px descriptor preprocessing, quality-gated 3–5-view face enrollment, a two-blink challenge, browser anti-spoof/liveness signals and per-stage diagnostics.
-- Continuous attendance mode: the scanner accepts one employee at a time only after face framing/size/brightness/blur gates and two-blink liveness checks pass. It waits until the employee leaves the camera frame before capturing the next person. A bounded in-memory queue runs up to two server matching/confirmation jobs concurrently.
-- The server identifies against all active, enrolled employees and infers each person's next action independently: check-in when no check-in exists, otherwise check-out when no check-out exists. Unique matches are automatically confirmed; uncertain, duplicate or failed matches are not punched. The one-person manual-review scan remains available.
-- One high-accuracy GPS watch runs during a visible continuous session. Each face capture reuses the freshest acceptable fix (no older than 45 seconds); the Worker independently checks its 60-second age limit, configured accuracy and workplace geofence.
+- **Current attendance operation:** single-scan mode only. Each scan checks face quality, two blinks, browser liveness signals and workplace GPS, then shows the matched employee and profile photo for explicit operator confirmation. Continuous auto-punch is disabled in the UI until the match threshold is calibrated on real, consented samples from the actual devices.
+- The server identifies against active, enrolled employees in the selected branch and infers the next action from that employee's daily attendance. A one-use, short-lived challenge is bound to the employee, branch and operator. The operator must visually review the match and explicitly confirm; ambiguous, stale, expired, duplicate or failed matches are not punched.
+- Each single scan obtains a fresh high-accuracy GPS fix. The Worker independently checks its timestamp (within 60 seconds), configured accuracy and uncertainty-aware workplace geofence. The continuous-session GPS monitor remains in source but its auto-punch UI is locked pending biometric validation.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
 - Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
@@ -60,7 +60,7 @@ The app shell uses `public/_headers` to request fresh HTML while allowing conten
 - This is a browser-side in-memory queue, not a durable Cloudflare Queue. Closing/reloading the page can interrupt captures and any jobs that have not yet been submitted. Do not close the page until the queue has drained and the register has been checked.
 - Raw live frames are processed in browser memory and are never uploaded to the server. A small cropped JPEG preview is kept only in page memory while a job is being matched; successful attendance releases it automatically. Unidentified or failed jobs retain that crop locally for Admin review until the Admin discards it or the page closes. The Worker receives only the live face descriptor and GPS data.
 - A normal web page cannot keep camera capture and continuous GPS running while the user switches to another app or backgrounds/closes the browser. Always-on background capture requires a native Android app with an Android foreground service and its own permission, notification, privacy and battery lifecycle handling.
-- The queue and capture flow have passed repository CI only. The 100-employee/10-minute target, device-specific capture speed, face false-match rate and anti-spoof performance have not been measured. Do not present the target as achieved until an onsite test with consented employees and actual phones passes.
+- The face capture, challenge and single-scan flow have passed repository CI only. The 50–100 employee/10-minute target, device-specific capture speed, face false-match rate and anti-spoof performance have not been measured. Do not present the target as achieved until an onsite test with consented employees and actual phones passes.
 
 ## Attendance rules
 
@@ -151,7 +151,7 @@ The isolated branch `feature/workforce-requirements-implementation` adds the fol
 
 ### Important attendance and release limits
 
-- Continuous capture already checks one face, image quality, two blinks, two consecutive Human liveness signals, waits for the previous employee to leave the frame, and uses a bounded two-worker server queue for branch-wide 1:N matching. Unique matches are automatically confirmed; uncertain or ambiguous matches are not punched. The face preview is held temporarily in page memory and removed after successful processing. Unidentified/failed jobs remain local for operator review.
+- The source retains a continuous capture and bounded queue implementation, but the UI is intentionally locked in this branch. Use single-scan mode so the operator sees the matched profile and confirms each record. Re-enable continuous auto-punch only after an onsite pilot demonstrates acceptable false-accept/false-reject rates across consented employees, lighting and supported phones.
 - The 1:N similarity threshold (0.62) and candidate margin (0.08) are provisional and are not calibrated on a representative workforce/device dataset. No biometric system can promise zero false accepts. Do not use it as the sole evidence for payroll or discipline.
 - MiniFASNet-V2 remains a shadow-only diagnostic. It does not gate attendance or establish certified presentation-attack resistance.
 - GPS quality is updated from device fixes and compared with the Admin-configured branch accuracy/geofence rules. The app does not automatically relax these security limits when a phone reports poor accuracy.

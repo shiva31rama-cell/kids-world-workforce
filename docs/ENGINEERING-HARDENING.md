@@ -14,7 +14,9 @@
 
 - Private file authorization is branch-scoped for Admins and additionally owner-scoped for employee accounts.
 - Employee profile edits and transfers now persist account/access changes, branch history, wage history, legacy branch assignment and audit updates in one D1 batch.
-- Effective wage calculations are selected by both work date and the branch that owned that date.
+- Effective wage calculations are selected by both work date and the branch that owned that date, with transfer timestamps interpreted in the branch's local business timezone.
+- Missing branch settings rows are initialized with safe defaults and NULL GPS coordinates; attendance remains blocked until the Admin saves the real workplace pin.
+- Continuous biometric auto-punch is disabled in the scanner UI until the model is calibrated; every current single-scan event requires operator confirmation.
 - Branch history and private-file authorization use shared, unit-tested helpers.
 
 ## Security boundaries

@@ -32,6 +32,10 @@ The server requires a complete front/left/right set for attendance. It compares 
 
 The scanner reports local measurements for total face capture, pre-blink analysis, the two-blink challenge, post-blink analysis, GPS acquisition, server matching, frame count, average/max inference latency and final face-crop quality. Continuous mode captures one person at a time, waits for the person to leave the frame, and dispatches up to two server attendance jobs concurrently. A small face crop is held in browser memory while matching; it is discarded automatically after a verified save and retained locally for Admin review if matching or processing fails. It is never uploaded as attendance evidence. Timing values are diagnostics, not confidence scores.
 
+## Operational safeguard
+
+The current scanner UI disables continuous auto-punch. The approved operational path is single-scan: verify the displayed employee/profile photo and explicitly confirm the suggested check-in or check-out. This safeguard remains until a consented onsite pilot measures false-accept and false-reject rates on the target phones and lighting conditions.
+
 ## Candidate sources reviewed
 
 ### InsightFace
