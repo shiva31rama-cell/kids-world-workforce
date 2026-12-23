@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,assertSameOrigin,audit,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){return db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();}
@@ -19,15 +19,6 @@ async function requireAttendanceOperator(db:any,user:any,branchId:string){
  if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an administrator or the branch's authorized attendance operator can use the scanner.");
  const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
  if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
-}
-function branchForWorkDate(employee:any,history:any[],date:string):string|null{
- if(!history.length)return employee.branch_id?String(employee.branch_id):null;
- const initial=history.find((entry:any)=>!entry.from_branch_id);
- let current=String(initial?.to_branch_id||history[0]?.from_branch_id||history[0]?.to_branch_id||employee.branch_id||"");
- for(const entry of history){
-  if(entry.from_branch_id&&date>=String(entry.changed_at||"").slice(0,10))current=String(entry.to_branch_id);
- }
- return current||null;
 }
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
@@ -358,24 +349,38 @@ export default defineHandler(async(event:any)=>{
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) AND (employee_id IS NULL OR employee_id<>?) LIMIT 1").bind(email,id).first()
    ]);
    if(otherEmployee||otherUser)throw new ApiError(409,"This email address is already used by another employee or account. Use a different email address.");
-   const now=new Date().toISOString(),isActive=status==="active"?1:0,statusChanged=status!==e.status;
+   const now=new Date().toISOString(),isActive=status==="active"?1:0,statusChanged=status!==e.status,previousBranchId=String(e.branch_id||""),branchChanged=!e.branch_id||previousBranchId!==nextBranchId;
    let results:any[];
    try{
-    const nextWagePaise=Math.round(dailyWage*100);
+    const nextWagePaise=Math.round(dailyWage*100),previousWagePaise=Number(e.daily_wage_paise||0),wageChanged=nextWagePaise!==previousWagePaise;
     const updateStatements:any[]=[
-     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,address=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,branch_id=?,staff_category=?,staff_subcategory=?,employment_type=?,shift_start_override=?,shift_end_override=?,late_deduction_override_paise=?,updated_at=? WHERE id=? AND deleted_at IS NULL").bind(name,email,phone,address,job,joined,nextWagePaise,status,nextBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,id),
+     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,address=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,branch_id=?,staff_category=?,staff_subcategory=?,employment_type=?,shift_start_override=?,shift_end_override=?,late_deduction_override_paise=?,updated_at=? WHERE id=? AND deleted_at IS NULL AND COALESCE(branch_id,'')=?").bind(name,email,phone,address,job,joined,nextWagePaise,status,nextBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,id,previousBranchId),
      db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(name,email,isActive,now,id,id,now),
      db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND (?='inactive' OR ?<>?) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(id,status,status,e.status,id,now),
      db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
      db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee updated','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged,branchId:nextBranchId,staffCategory,staffSubcategory,employmentType}),now,branchId,id,nextBranchId,now)
     ];
-    if(nextWagePaise!==Number(e.daily_wage_paise||0)){
-     updateStatements.push(db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) VALUES(?,?,?,?,?,?,?)").bind(randomId(),id,nextBranchId,nextWagePaise,todayInZone((await settings(db,nextBranchId))?.timezone||"Asia/Kolkata"),user.id,now));
+    if(!e.branch_id){
+     updateStatements.push(db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) SELECT ?,?,?,?,?,NULL,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?) AND NOT EXISTS(SELECT 1 FROM employee_wage_history WHERE employee_id=?)").bind(randomId(),id,nextBranchId,previousWagePaise,String(e.joined_on),now,id,nextBranchId,now,id));
     }
-    if(String(e.branch_id||"")!==nextBranchId){
-     updateStatements.push(db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND revoked_at IS NULL").bind(now,id));
+    if(wageChanged||(branchChanged&&Boolean(e.branch_id))){
+     const effectiveDate=todayInZone((await settings(db,nextBranchId))?.timezone||"Asia/Kolkata");
+     updateStatements.push(db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(randomId(),id,nextBranchId,nextWagePaise,effectiveDate,user.id,now,id,nextBranchId,now));
     }
+    if(branchChanged){
+     updateStatements.push(db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(randomId(),id,e.branch_id||null,nextBranchId,user.id,now,id,nextBranchId,now));
+     updateStatements.push(db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(now,id,id,nextBranchId,now));
+    }
+    if(!e.branch_id){
+     updateStatements.push(
+      db.prepare("UPDATE attendance_days SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
+      db.prepare("UPDATE attendance_events SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
+      db.prepare("UPDATE absence_requests SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
+      db.prepare("UPDATE audit_events SET branch_id=? WHERE branch_id IS NULL AND ((entity_type='employee' AND entity_id=?) OR entity_id IN (SELECT id FROM attendance_events WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM absence_requests WHERE employee_id=? AND branch_id=?)) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,id,nextBranchId,id,nextBranchId,id,nextBranchId,now)
+     );
+    }
+    // The employee edit, access revocation, branch history and legacy data assignment are atomic.
     results=await db.batch(updateStatements);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
@@ -384,19 +389,7 @@ export default defineHandler(async(event:any)=>{
     throw error;
    }
    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being updated. Refresh the employee list and try again.");
-   if(!e.branch_id||String(e.branch_id)!==nextBranchId){
-    await db.batch([
-     db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) VALUES(?,?,?,?,?,?)").bind(randomId(),id,e.branch_id||null,nextBranchId,user.id,now),
-      ...(!e.branch_id?[db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) SELECT ?,?,?,?,?,NULL,? WHERE NOT EXISTS(SELECT 1 FROM employee_wage_history WHERE employee_id=?)").bind(randomId(),id,nextBranchId,Number(e.daily_wage_paise||0),String(e.joined_on),now,id)]:[]),
-     ...(!e.branch_id?[
-      db.prepare("UPDATE attendance_days SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
-      db.prepare("UPDATE attendance_events SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
-      db.prepare("UPDATE absence_requests SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
-      db.prepare("UPDATE audit_events SET branch_id=? WHERE branch_id IS NULL AND ((entity_type='employee' AND entity_id=?) OR entity_id IN (SELECT id FROM attendance_events WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM absence_requests WHERE employee_id=? AND branch_id=?))").bind(nextBranchId,id,id,nextBranchId,id,nextBranchId,id,nextBranchId)
-     ]:[])
-    ]);
-   }
-   return json({ok:true,status,branchId:nextBranchId,branchChanged:String(e.branch_id||"")!==nextBranchId,legacyHistoryAssigned:!e.branch_id,accountActive:Boolean(isActive),sessionsRevoked:statusChanged||status==="inactive"});
+   return json({ok:true,status,branchId:nextBranchId,branchChanged,legacyHistoryAssigned:!e.branch_id,accountActive:Boolean(isActive),sessionsRevoked:statusChanged||status==="inactive"});
   }
    if(parts[0]==="employees"&&parts.length===2&&method==="DELETE"){
     requireAdmin(user);
@@ -674,9 +667,10 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="files"){
    if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
    const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
-   if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access this image.");
-   const mediaEmployee=m.employeeId?await db.prepare("SELECT branch_id FROM employees WHERE id=?").bind(m.employeeId).first():null;
-   if(!mediaEmployee||(user.role!=="admin"&&String(mediaEmployee.branch_id)!==branchId))throw new ApiError(403,"This file belongs to a different branch or to an unassigned employee.");
+   if(m.employeeId===undefined||m.employeeId===null)throw new ApiError(403,"This file has no valid employee owner.");
+    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
+   const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(m.employeeId).first();
+   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
   if(method==="GET"&&path==="requests"){
@@ -735,7 +729,7 @@ const es=user.role==="admin"?await db.prepare("SELECT e.id,e.branch_id,e.employe
    const reportEmployeeIds=(es.results||[]).map((e:any)=>e.id);
    const branchHistory=reportEmployeeIds.length?await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+reportEmployeeIds.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...reportEmployeeIds).all():{results:[]};
    const [wageHistoryResult,overtimeResult,advanceResult,adjustmentResult,checkInEventsResult]=await Promise.all([
-    reportEmployeeIds.length?db.prepare("SELECT employee_id,daily_wage_paise,effective_from FROM employee_wage_history WHERE employee_id IN ("+reportEmployeeIds.map(()=>"?").join(",")+") AND effective_from<=? ORDER BY employee_id,effective_from").bind(...reportEmployeeIds,end).all():Promise.resolve({results:[]}),
+    reportEmployeeIds.length?db.prepare("SELECT employee_id,branch_id,daily_wage_paise,effective_from FROM employee_wage_history WHERE employee_id IN ("+reportEmployeeIds.map(()=>"?").join(",")+") AND effective_from<=? ORDER BY employee_id,effective_from").bind(...reportEmployeeIds,end).all():Promise.resolve({results:[]}),
     user.role==="admin"?db.prepare("SELECT employee_id,minutes,amount_paise FROM overtime_entries WHERE branch_id=? AND status='approved' AND work_date BETWEEN ? AND ?").bind(branchId,start,end).all():db.prepare("SELECT employee_id,minutes,amount_paise FROM overtime_entries WHERE branch_id=? AND employee_id=? AND status='approved' AND work_date BETWEEN ? AND ?").bind(branchId,user.employee_id,start,end).all(),
     user.role==="admin"?db.prepare("SELECT employee_id,amount_paise FROM employee_advances WHERE branch_id=? AND status='active' AND paid_on BETWEEN ? AND ?").bind(branchId,start,end).all():db.prepare("SELECT employee_id,amount_paise FROM employee_advances WHERE branch_id=? AND employee_id=? AND status='active' AND paid_on BETWEEN ? AND ?").bind(branchId,user.employee_id,start,end).all(),
     user.role==="admin"?db.prepare("SELECT employee_id,direction,amount_paise FROM payroll_adjustments WHERE branch_id=? AND adjustment_date BETWEEN ? AND ?").bind(branchId,start,end).all():db.prepare("SELECT employee_id,direction,amount_paise FROM payroll_adjustments WHERE branch_id=? AND employee_id=? AND adjustment_date BETWEEN ? AND ?").bind(branchId,user.employee_id,start,end).all(),
@@ -756,7 +750,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      employeeAbsenceExplanations.forEach((r:any)=>dateList(r.start_date>start?r.start_date:start,r.end_date<end?r.end_date:end).forEach(d=>{if(employeeWorking.includes(d)&&!present.has(d)&&!leaves.has(d))excusedAbsences.add(d);}));
     const p=present.size,l=leaves.size,excused=excusedAbsences.size,w=employeeWorking.length,dailyWagePaise=Number(e.daily_wage_paise||0);
     const employeeWageHistory=wageHistoryByEmployee.get(String(e.id))||[];
-    const earnedWagesPaise=Array.from(present).reduce((total,date)=>{const applicableRates=employeeWageHistory.filter((item:any)=>item.effective_from<=date),applicable=applicableRates[applicableRates.length-1];return total+Number(applicable?.daily_wage_paise??dailyWagePaise);},0);
+    const earnedWagesPaise=Array.from(present).reduce((total,date)=>{const workBranch=branchForWorkDate(e,employeeHistory,date),applicableRates=employeeWageHistory.filter((item:any)=>item.branch_id===workBranch&&item.effective_from<=date),applicable=applicableRates[applicableRates.length-1];return total+Number(applicable?.daily_wage_paise??dailyWagePaise);},0);
     const employeeOvertime=overtimeByEmployee.get(String(e.id))||[],overtimeMinutes=employeeOvertime.reduce((sum:number,item:any)=>sum+Number(item.minutes||0),0),overtimePaise=employeeOvertime.reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0);
     const employeeAdvances=advancesByEmployee.get(String(e.id))||[],advancePaise=employeeAdvances.reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0);
     const employeeAdjustments=adjustmentsByEmployee.get(String(e.id))||[],adjustmentAdditionsPaise=employeeAdjustments.filter((item:any)=>item.direction==="addition").reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0),adjustmentDeductionsPaise=employeeAdjustments.filter((item:any)=>item.direction==="deduction").reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0);

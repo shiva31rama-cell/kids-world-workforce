@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { branchForWorkDate, canAccessEmployeeFile } from "../server/utils/workforce.ts";
+
+test("Admin file access is limited to the active branch", () => {
+  assert.equal(canAccessEmployeeFile("admin", null, "emp-a", "branch-1", "branch-1"), true);
+  assert.equal(canAccessEmployeeFile("admin", null, "emp-a", "branch-2", "branch-1"), false);
+  assert.equal(canAccessEmployeeFile("admin", null, "emp-a", null, "branch-1"), false);
+});
+
+test("Employee file access requires ownership and active branch", () => {
+  assert.equal(canAccessEmployeeFile("employee", "emp-a", "emp-a", "branch-1", "branch-1"), true);
+  assert.equal(canAccessEmployeeFile("employee", "emp-a", "emp-b", "branch-1", "branch-1"), false);
+  assert.equal(canAccessEmployeeFile("employee", "emp-a", "emp-a", "branch-2", "branch-1"), false);
+});
+
+test("Branch history returns the branch active on the requested work date", () => {
+  const employee = { branch_id: "branch-2" };
+  const history = [
+    { from_branch_id: null, to_branch_id: "branch-1", changed_at: "2025-01-01T08:00:00.000Z" },
+    { from_branch_id: "branch-1", to_branch_id: "branch-2", changed_at: "2026-05-12T09:00:00.000Z" },
+    { from_branch_id: "branch-2", to_branch_id: "branch-1", changed_at: "2026-10-03T09:00:00.000Z" },
+  ];
+  assert.equal(branchForWorkDate(employee, history, "2026-05-11"), "branch-1");
+  assert.equal(branchForWorkDate(employee, history, "2026-05-12"), "branch-2");
+  assert.equal(branchForWorkDate(employee, history, "2026-10-02"), "branch-2");
+  assert.equal(branchForWorkDate(employee, history, "2026-10-03"), "branch-1");
+});
+
+test("Branch lookup safely handles employees without migration history", () => {
+  assert.equal(branchForWorkDate({ branch_id: "branch-2" }, [], "2026-12-23"), "branch-2");
+  assert.equal(branchForWorkDate({ branch_id: null }, [], "2026-12-23"), null);
+});

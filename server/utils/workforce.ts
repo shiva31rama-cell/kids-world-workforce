@@ -55,6 +55,17 @@ export async function getSessionUser(db:any,req:Request):Promise<AuthUser|null>{
 export async function requireUser(db:any,req:Request):Promise<AuthUser>{const user=await getSessionUser(db,req);if(!user)throw new ApiError(401,"Please sign in to continue.");return user;}
 export function requireAdmin(user:AuthUser){if(user.role!=="admin")throw new ApiError(403,"Administrator permission is required.");}
 export async function audit(db:any,user:AuthUser|null,action:string,type:string,id:string|null,details:unknown={}){await db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,?,?,?,?,?,?)").bind(randomId(),user?.id||null,user?.full_name||"System",action,type,id,JSON.stringify(details),new Date().toISOString(),user?.branch_id||null).run();}
+export function branchForWorkDate(employee:{branch_id?:string|null},history:Array<{from_branch_id?:string|null;to_branch_id:string;changed_at:string}>,date:string):string|null{
+ if(!history.length)return employee.branch_id?String(employee.branch_id):null;
+ const initial=history.find(entry=>!entry.from_branch_id);
+ let current=String(initial?.to_branch_id||history[0]?.from_branch_id||history[0]?.to_branch_id||employee.branch_id||"");
+ for(const entry of history){if(entry.from_branch_id&&date>=String(entry.changed_at||"").slice(0,10))current=String(entry.to_branch_id);}
+ return current||null;
+}
+export function canAccessEmployeeFile(role:"admin"|"employee",requestingEmployeeId:string|null|undefined,targetEmployeeId:string|null|undefined,targetBranchId:string|null|undefined,activeBranchId:string):boolean{
+ if(!targetEmployeeId||!targetBranchId||!activeBranchId||targetBranchId!==activeBranchId)return false;
+ return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId);
+}
 export function haversineMeters(a:number,b:number,c:number,d:number){const r=(x:number)=>x*Math.PI/180;const dl=r(c-a),dn=r(d-b);const z=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 6371000*2*Math.atan2(Math.sqrt(z),Math.sqrt(1-z));}
 export function localMinutes(date:Date,zone="Asia/Kolkata"){const p=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date);const v:Record<string,string>={};p.forEach(x=>v[x.type]=x.value);return Number(v.hour)*60+Number(v.minute);}
 export function statusForTime(date:Date,start:string,grace:number,zone:string){const parts=start.split(":").map(Number);if(parts.length!==2||!Number.isInteger(parts[0])||!Number.isInteger(parts[1])||parts[0]<0||parts[0]>23||parts[1]<0||parts[1]>59)return "present";const startMinutes=parts[0]*60+parts[1];return localMinutes(date,zone)>startMinutes+Math.max(0,Number(grace)||0)?"late":"present";}
