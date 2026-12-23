@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { WorkplaceLocationSetup } from "@/features/settings/WorkplaceLocationSetup";
 import {
   Activity, ArrowDownToLine, CalendarDays, Camera, Check, CheckCircle2, Clock3, Database, ScanLine,
   FileBarChart, LayoutDashboard, LogOut, MapPin, Menu, Plus, Search, Settings,
@@ -118,6 +119,7 @@ function reportRange(period:ReportPeriod,month:string,anchor:string):{startDate:
 export default function Index() {
   const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState<any>(null),[booting,setBooting]=useState(true),[backendError,setBackendError]=useState("");
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
+  const [showLocationSetup,setShowLocationSetup]=useState(false);
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reportPeriod,setReportPeriod]=useState<ReportPeriod>("monthly"),[reportAnchorDate,setReportAnchorDate]=useState(todayKey()),[reportCategoryFilter,setReportCategoryFilter]=useState("all"),[reload,setReload]=useState(0);
   const [branches,setBranches]=useState<Row[]>([]),[activeBranchId,setActiveBranchId]=useState(()=>typeof window!=="undefined"?(window.localStorage.getItem("kw.activeBranchId")||"branch-1"):"branch-1");
   const [employeeSearch,setEmployeeSearch]=useState(""),[employeeCategoryFilter,setEmployeeCategoryFilter]=useState("all"),[activityView,setActivityView]=useState<"active"|"trash">("active"),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
@@ -173,6 +175,10 @@ export default function Index() {
     let timer:any=null;if(page==="Overview"&&user.role==="admin")timer=setInterval(()=>run(),45000);
     return()=>{active=false;if(timer)clearInterval(timer);};
   },[user,page,date,month,reload,activeBranchId,reportPeriod,reportAnchorDate]);
+  useEffect(()=>{
+    if(user?.role==="admin"&&page==="Overview"&&payload&&payload.configured===false)setShowLocationSetup(true);
+    if(payload?.configured===true)setShowLocationSetup(false);
+  },[user?.role,page,payload?.configured,activeBranchId]);
   const refresh=()=>setReload(x=>x+1);
   const navigateTo=(nextPage:string)=>{setPageError("");setPayload(null);setLoading(true);if(nextPage===page)setReload(x=>x+1);else setPage(nextPage);};
   const showNotice=(value:string)=>{setNotice(value);setTimeout(()=>setNotice(""),3500);};
@@ -367,6 +373,7 @@ export default function Index() {
   const exportActivityBackup=()=>{const rows=activityRows;if(!rows.length){showNotice("No activity records to export.");return;}const blob=new Blob([JSON.stringify(rows,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="kids-world-activity-backup-"+todayKey()+".json";a.click();URL.revokeObjectURL(url);};
 
   return <div className="min-h-screen bg-slate-50 text-slate-800">
+    {showLocationSetup&&admin&&<WorkplaceLocationSetup branchName={branches.find((item:Row)=>item.id===activeBranchId)?.name||"selected branch"} onSaved={()=>{setShowLocationSetup(false);showNotice("Workplace GPS pin saved for this branch.");refresh();}} onOpenSettings={()=>{setShowLocationSetup(false);navigateTo("Settings");}} onDismiss={()=>setShowLocationSetup(false)}/>} 
     {mobileOpen&&<button aria-label="Close navigation" className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden" onClick={()=>setMobileOpen(false)}/>}
     <aside className={"kw-sidebar fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col overflow-y-auto overscroll-contain border-r border-slate-200 bg-white px-5 py-6 transition-transform lg:translate-x-0 "+(mobileOpen?"translate-x-0":"-translate-x-full")}>
       <Brand/>
