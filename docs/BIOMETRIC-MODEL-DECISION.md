@@ -56,7 +56,25 @@ DeepFace is an MIT-licensed Python framework that wraps multiple detection, reco
 
 Documentation: https://onnxruntime.ai/docs/tutorials/web/
 
-ONNX Runtime Web supports browser inference with WebAssembly and browser-specific GPU execution providers. Browser/device support is not uniform. Any candidate model must be benchmarked on the actual Android devices and browsers used by this workplace. The package and a model bundle are deliberately not added until we have a selected, legally cleared model and a reproducible preprocessing/output contract.
+ONNX Runtime Web 1.31.1 is loaded lazily from a pinned CDN URL and uses the WASM execution provider with one thread for the current shadow adapter. Browser/device support is not uniform; the actual Android phones and browsers used by the workplace still need physical performance and compatibility tests.
+
+### MiniFASNet-V2 anti-spoof diagnostic (implemented, shadow-only)
+
+The canonical branch now includes `src/lib/minifasnet-shadow.ts`. The scanner invokes it asynchronously on one locally captured frame after the existing Human face/liveness check.
+
+- Model: MiniFASNet-V2 ONNX, derived from Silent-Face-Anti-Spoofing `2.7_80x80_MiniFASNetV2`.
+- Pinned artifact revision: `d29c87568ca9b5662da803b10f217c4db20b142b`.
+- Artifact size: `1,744,116` bytes.
+- SHA-256 verified in the browser before loading: `d7b3cd9ba8a7ceb13baa8c4720902e27ca3112eff52f926c08804af6b6eecc7b`.
+- Runtime: ONNX Runtime Web `1.31.1`, WASM provider, one thread.
+- Preprocessing: a face-centred `2.7×` context crop, resize to `80×80`, BGR, NCHW, float32 values in `[0, 1]`.
+- Output interpretation: three class scores ordered live, print attack, replay attack.
+- Data path: the camera frame/crop stays in browser memory. The device downloads the pinned model artifact and runtime assets; it does not upload the captured frame for this diagnostic.
+- Failure behavior: runtime, network, checksum or output errors appear as an unavailable diagnostic and do not block the existing matching or attendance flow.
+
+The UI labels this result as shadow-only and displays its scores and timing for diagnostics. The score does not control attendance, is not an identity probability, is not a calibrated attack probability, and is not certified presentation-attack detection. Do not use a vendor or sample threshold as an attendance rule. Evaluate the pinned artifact independently on consented test participants, representative phone models and lighting, genuine/impostor trials, printed photos, screen replay and recorded video before considering any decision-path integration.
+
+The adapter is intentionally separate from identity matching. It does not change the Human 1024-value descriptor, employee templates, server comparison, model-version contract or D1 schema. Existing enrolled employees do not need re-enrollment just because this shadow diagnostic was added. The artifact's licence and distribution terms still require the deploying organisation's legal review before commercial use.
 
 ## Why the production model has not been silently replaced
 
@@ -64,7 +82,7 @@ The current database stores descriptors from the Human model space. InsightFace/
 
 Likewise, an anti-spoof ONNX file cannot be safely plugged into the current flow without reproducing its expected face crop, resize, channel order, scaling and output interpretation. A wrong preprocessing pipeline can make a model appear to work while producing meaningless outputs.
 
-No InsightFace, DeepFace or Silent-Face model weights are bundled, downloaded at runtime or sent to a third party by this change.
+No InsightFace or DeepFace recognition weights are bundled or downloaded. The MiniFASNet-V2 anti-spoof artifact is the explicitly documented exception: it is fetched from its pinned public artifact URL, checksum-verified and processed locally in the browser. The live camera frame is not uploaded by this adapter.
 
 ## Required gate before a model migration
 
