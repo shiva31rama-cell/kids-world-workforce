@@ -239,6 +239,14 @@ export default function Index() {
     document.getElementById("employee-face-samples")?.scrollIntoView({behavior:"smooth",block:"center"});
     document.getElementById("employee-face-samples")?.focus();
   };
+  const setAttendanceOperator=async(employee:Row,grant:boolean)=>{
+    try{
+      await api("employees/"+employee.id+"/operator",{method:grant?"PUT":"DELETE",body:grant?"{}":"{}"});
+      setEditing(current=>current&&current.id===employee.id?{...current,can_operate_attendance:grant?1:0}:current);
+      showNotice(grant?"Staff Attendance access granted for this branch.":"Staff Attendance access revoked for this branch.");
+      refresh();
+    }catch(error){setFormError(error instanceof Error?error.message:"Attendance operator access could not be changed.");}
+  };
   const restoreEmployee=async(id:string)=>{
     try{
       const result=await api<any>("employees/"+id+"/restore",{method:"POST",body:"{}"});
@@ -703,8 +711,9 @@ export default function Index() {
           {documentFiles.length>0&&<div className="mt-3 space-y-2">{documentFiles.map((file,idx)=><div key={file.name+"-"+idx} className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-slate-50 p-2 text-xs"><span className="min-w-0 truncate font-semibold text-slate-700">{file.name}</span><button type="button" className="shrink-0 font-bold text-rose-700" onClick={()=>setDocumentFiles(current=>current.filter((_,i)=>i!==idx))}>Remove</button></div>)}</div>}
           <p className="mt-3 text-[11px] text-slate-500">PDF, JPEG, PNG or WebP · up to 5 MB each. Aadhaar/PAN images contain sensitive personal data; store them only if required by the employer's approved policy.</p>
         </section>
-        {editing&&<div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 sm:col-span-2">
+        {editing&&<div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4 sm:col-span-2"><p className="w-full text-xs text-slate-500">Staff Attendance is a branch-specific permission. Only one active operator can be assigned per branch.</p>
           {employeeForm.status==="active"&&<button type="button" className={outline} onClick={()=>void enrollFace(editing)} disabled={!editing.profile_image_key}>{editing.face_enrolled?"Re-enrol face":"Enrol face"}</button>}
+          {employeeForm.status==="active"&&<button type="button" className={outline+(editing.can_operate_attendance?" text-emerald-700":" text-blue-700")} onClick={()=>void setAttendanceOperator(editing,!Boolean(editing.can_operate_attendance))}>{editing.can_operate_attendance?"Revoke Staff Attendance access":"Grant Staff Attendance access"}</button>}
           {editing.face_enrolled&&<button type="button" className={outline+" text-amber-700"} onClick={async()=>{if(!window.confirm("Remove this employee's stored face template?"))return;try{await api("employees/"+editing.id+"/face-template",{method:"DELETE"});showNotice("Face template removed.");setEmployeeModal(false);refresh();}catch(err){setFormError(err instanceof Error?err.message:"Face template could not be removed.");}}}>Remove face data</button>}
           <button type="button" className={outline+" text-rose-700"} onClick={()=>void deactivate(editing.id)}>Move to Trash</button>
         </div>}
