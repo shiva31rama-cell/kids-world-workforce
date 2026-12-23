@@ -4,9 +4,10 @@ import { Brand, Notice, field, button, card } from "@/components/workforce/primi
 
 type AccessMode = "attendance" | "employee" | "admin";
 
-export function Gate({onLogin,onBootstrap,setup,backendError}:{onLogin:(email:string,password:string,accessMode:AccessMode)=>Promise<void>;onBootstrap:(v:any)=>Promise<void>;setup:any;backendError:string}) {
+export function Gate({onLogin,onBootstrap,setup,backendError}:{onLogin:(email:string,password:string,accessMode:AccessMode,branchId:string)=>Promise<void>;onBootstrap:(v:any)=>Promise<void>;setup:any;backendError:string}) {
   const [mode,setMode]=useState<"login"|"setup">("login");
   const [accessMode,setAccessMode]=useState<AccessMode>("admin");
+  const [selectedBranch,setSelectedBranch]=useState(()=>typeof window!=="undefined"?(window.localStorage.getItem("kw.activeBranchId")||"branch-1"):"branch-1");
   const [email,setEmail]=useState(""),[password,setPassword]=useState(""),[fullName,setFullName]=useState(""),[secret,setSecret]=useState("");
   const [busy,setBusy]=useState(false),[error,setError]=useState("");
   const accessOptions=[
@@ -18,7 +19,7 @@ export function Gate({onLogin,onBootstrap,setup,backendError}:{onLogin:(email:st
     e.preventDefault();setBusy(true);setError("");
     try{
       if(mode==="setup")await onBootstrap({email,password,fullName,bootstrapSecret:secret});
-      else await onLogin(email,password,accessMode);
+      else await onLogin(email,password,accessMode,selectedBranch);
     }catch(err){setError(err instanceof Error?err.message:"Unable to continue.");}
     finally{setBusy(false);}
   };
@@ -44,6 +45,19 @@ export function Gate({onLogin,onBootstrap,setup,backendError}:{onLogin:(email:st
           <span className="mt-1 block text-[10px] leading-4 opacity-80">{detail}</span>
         </button>)}
       </div>}
+      {mode==="login"&&<section className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><p className="text-xs font-extrabold uppercase tracking-wide text-slate-700">Select branch workspace</p><p className="mt-1 text-[11px] leading-4 text-slate-500">Admins choose the branch to manage. Employee and operator accounts remain tied to their assigned branch.</p></div>
+          <span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-slate-500">One shared database</span>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          {([{id:"branch-1",name:"Branch 1",detail:"First workplace",tone:"blue"},{id:"branch-2",name:"Branch 2",detail:"Second workplace",tone:"violet"}] as const).map(item=><button key={item.id} type="button" aria-pressed={selectedBranch===item.id} onClick={()=>{setSelectedBranch(item.id);setError("");}} className={"rounded-xl border p-3 text-left transition "+(selectedBranch===item.id?"border-slate-800 bg-white ring-2 ring-slate-800/10":"border-slate-200 bg-white/60 hover:bg-white")}>
+            <span className={"block text-sm font-extrabold "+(item.tone==="blue"?"text-blue-800":"text-violet-800")}>{item.name}</span>
+            <span className="mt-1 block text-[11px] text-slate-500">{item.detail}</span>
+            {selectedBranch===item.id&&<span className="mt-2 block text-[10px] font-bold text-emerald-700">Selected</span>}
+          </button>)}
+        </div>
+      </section>}
       {backendError&&<div className="mt-5"><Notice tone="error" message={backendError}/></div>}
       {error&&<div className="mt-5"><Notice tone="error" message={error}/></div>}
       {mode==="setup"&&setup?.bootstrapAvailable===false&&<div className="mt-5"><Notice tone="error" message="The one-time BOOTSTRAP_SECRET has not been configured in Cloudflare."/></div>}
