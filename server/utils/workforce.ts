@@ -2,6 +2,18 @@ export type AuthUser = { id:string; employee_id:string|null; email:string; full_
 export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string; FACE_TEMPLATE_ENCRYPTION_KEY?:string };
 export class ApiError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 
+/** Parameterized insert used when an Admin permanently removes a trashed activity event. */
+export const ACTIVITY_DELETION_LEDGER_INSERT_SQL = `INSERT INTO activity_deletion_ledger(
+ id,branch_id,target_event_id,target_action,target_entity_type,target_created_at,
+ deleted_by,deleted_by_name,reason,deleted_at
+)
+SELECT ?,branch_id,id,action,entity_type,created_at,?,?,?,?
+FROM audit_events
+WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL`;
+export const ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY = `SELECT id,employee_code,full_name,designation,status,joined_on,branch_id,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,staff_category,staff_subcategory
+FROM employees
+WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL`;
+
 export function getEnv(event:any):AppEnv {
  const env=event?.req?.runtime?.cloudflare?.env ?? event?.context?.cloudflare?.env;
  if(!env) throw new ApiError(503,"Cloudflare runtime bindings are unavailable. Check the Nitro Cloudflare configuration.");
@@ -152,3 +164,9 @@ export function localDateTimeToIso(date:string,time:string,timeZone="Asia/Kolkat
  throw new ApiError(400,"That local time does not exist in the selected business timezone.");
 }
 
+
+/** Count non-working days only across the dates this employee belonged to the selected branch. */
+export function countBranchHolidaysForEmployee(assignedDates: readonly string[], branchWorkingDates: readonly string[]): number {
+ const working = new Set(branchWorkingDates);
+ return assignedDates.filter((date) => !working.has(date)).length;
+}

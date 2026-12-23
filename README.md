@@ -2,7 +2,7 @@
 
 Employee management and face-based attendance for two isolated branch workspaces in one application, one Cloudflare Worker and one D1 database.
 
-**Active development branch:** `feature/workforce-requirements-implementation`  
+**Active hardening branch:** `feature/production-hardening` (includes the requirements implementation plus migration 0014 and additional deletion/media safeguards)  
 **Release branch:** `release/kids-world-workforce` (release candidate; requires all handover gates)  
 **Production status:** not approved for live employee attendance until the acceptance tests below pass.
 
@@ -26,7 +26,7 @@ Employee management and face-based attendance for two isolated branch workspaces
 
 The application supports **Branch 1** and **Branch 2** with separate employee, attendance, request, holiday, report, activity and settings data. Admins can switch branch workspaces; employee access is resolved from the employee's assigned branch by the Worker. The database schema and rollout steps are documented in [docs/BRANCH-WORKSPACES.md](docs/BRANCH-WORKSPACES.md).
 
-Migrations `0009_two_branch_workspaces.sql` through `0013_employee_advance_requests.sql` are additive and must be reviewed and applied in sequence to the intended D1 environment only after a verified backup. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
+Migrations `0009_two_branch_workspaces.sql` through `0014_media_cleanup_and_activity_deletion_ledger.sql` are additive and must be reviewed and applied in sequence to the intended D1 environment only after a verified backup. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
 
 ## Technology
 
@@ -160,4 +160,4 @@ The isolated branch `feature/workforce-requirements-implementation` adds the fol
 - The 50–100 employee / 10-minute throughput target has not been measured. The scanner has not passed a 100-person, 10-minute real-device benchmark.
 - Payroll entries currently support recording and reporting; a full advance repayment schedule, statutory payroll/tax calculation, overtime approval workflow and payroll settlement ledger are not included.
 
-Before release, back up D1, R2 and the face-template encryption key; review and apply migrations `0009`–`0013` in sequence; assign existing employees to the correct branch; configure and field-test each branch GPS pin; re-enrol only outdated face-model versions; and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.
+Before release, back up D1, R2 and the face-template encryption key; review and apply migrations `0009`–`0014` in sequence; assign existing employees to the correct branch; configure and field-test each branch GPS pin; re-enrol only outdated face-model versions; and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.

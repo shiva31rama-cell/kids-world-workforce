@@ -1,9 +1,10 @@
 # Engineering hardening and reference patterns
 
-**Scope:** Kids World Workforce, branch `feature/workforce-requirements-implementation`. This is an engineering hardening record, not a production-security certification.
+**Scope:** Kids World Workforce, branch `feature/production-hardening`. This is an engineering hardening record, not a production-security certification.
 
 ## External reference patterns
 
+- **eGov DIGIT** is a useful Indian digital-public-infrastructure reference for shared registries, common authentication/authorization, workflow and notification services, and role-based multi-tenant service delivery. We reuse the service-boundary and workflow principles at this app’s smaller scale; we are not importing DIGIT’s distributed platform. See [DIGIT platform overview](https://docs.digit.org/platform) and [eGov DIGIT](https://egov.org.in/digit/).
 - **Frappe HRMS** is a useful workflow reference for employee lifecycle, onboarding, leave, attendance, shifts, advances and payroll. We use workflow concepts, not its framework or database model. See [Frappe HR documentation](https://docs.frappe.io/hr/introduction).
 - **OpenCRVS** is a useful high-assurance workflow reference: auditable history, controlled correction requests and authorization, and privacy controls. Attendance corrections should include a reason, actor identity, before/after state and durable audit entry. See [OpenCRVS features](https://www.opencrvs.org/product/features) and [security architecture](https://www.opencrvs.org/product/technology).
 - **MOSIP** is a useful architecture reference for modular boundaries, open standards, data privacy and secure-by-default design. Our Cloudflare Worker/D1 deployment remains a small monolith; do not introduce distributed services without a measured need. See [MOSIP principles](https://www.mosip.io/mosip_project) and [MOSIP architecture](https://docs.mosip.io/1.2.0/readme/technology/architecture).
@@ -31,3 +32,10 @@
 ## Release gates
 
 Before handover: apply migrations to a backed-up staging database; run schema and API tests; verify branch isolation with two Admin workspaces and employee accounts; verify request approval/correction audit; exercise attendance idempotency and recovery; test face false-accept/false-reject behaviour on target phones; test GPS indoors and outdoors; and prove D1 plus R2 restore from backup. Do not promote a feature merely because it compiles.
+
+
+## Additional hardening in the production-hardening branch
+
+- Employee Trash records face-sample R2 cleanup work in a D1 outbox in the same batch that disables the account and removes biometric references. R2 deletion is attempted after the database commit; failures remain retryable and are retried when the Admin opens Trash. This avoids deleting an image before the database's Trash transition commits.
+- Permanently removed activity entries are copied into a separate deletion ledger in the same D1 batch that removes the trashed event. SQLite triggers reject normal application UPDATE and DELETE statements against this ledger. The Admin Activity page exposes the target action, original date, deletion administrator and reason. A database owner with direct D1 privileges remains outside this in-app control boundary; this is not a cryptographic or external WORM audit service.
+- Per-employee holiday totals are calculated only across dates the employee was assigned to the selected branch, rather than subtracting the branch-wide working-day count from an individual's tenure. This avoids inflated holiday totals for new joiners and branch transfers.
