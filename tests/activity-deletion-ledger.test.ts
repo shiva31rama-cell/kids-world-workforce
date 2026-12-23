@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { ACTIVITY_DELETION_LEDGER_INSERT_SQL } from "../server/utils/workforce.ts";
+import { ACTIVITY_DELETION_LEDGER_INSERT_SQL, ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY } from "../server/utils/workforce.ts";
 
 test("permanent activity deletion writes a durable append-only ledger before deleting the event", () => {
   const db = new DatabaseSync(":memory:");
@@ -126,6 +126,33 @@ test("activity deletion ledger cannot be created for an active or cross-branch e
     assert.equal(active.changes, 0);
     assert.equal(crossBranch.changes, 0);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM activity_deletion_ledger").get()?.count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("face confirmation cannot punch an employee moved to Trash after matching", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE employees (
+        id TEXT PRIMARY KEY, employee_code TEXT, full_name TEXT, designation TEXT,
+        status TEXT, joined_on TEXT, branch_id TEXT, employment_type TEXT,
+        shift_start_override TEXT, shift_end_override TEXT,
+        late_deduction_override_paise INTEGER, staff_category TEXT,
+        staff_subcategory TEXT, deleted_at TEXT
+      );
+      INSERT INTO employees(id,employee_code,full_name,designation,status,joined_on,branch_id,employment_type,staff_category,staff_subcategory,deleted_at)
+      VALUES
+        ('active','KW-0001','Active Staff','Staff','active','2026-01-01','branch-1','full_time','service','',''),
+        ('trashed','KW-0002','Trashed Staff','Staff','active','2026-01-01','branch-1','full_time','service','','2026-12-23T10:00:00.000Z'),
+        ('inactive','KW-0003','Inactive Staff','Staff','inactive','2026-01-01','branch-1','full_time','service','',''),
+        ('other-branch','KW-0004','Other Branch','Staff','active','2026-01-01','branch-2','full_time','service','','');
+    `);
+    assert.equal(db.prepare(ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY).get("active", "branch-1")?.id, "active");
+    assert.equal(db.prepare(ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY).get("trashed", "branch-1"), undefined);
+    assert.equal(db.prepare(ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY).get("inactive", "branch-1"), undefined);
+    assert.equal(db.prepare(ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY).get("other-branch", "branch-1"), undefined);
   } finally {
     db.close();
   }
