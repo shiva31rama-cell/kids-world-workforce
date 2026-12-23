@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS employee_advance_requests (
   reviewed_by TEXT REFERENCES users(id),
   reviewed_at TEXT,
   review_nonce TEXT,
-  created_advance_id TEXT REFERENCES employee_advances(id),
+  created_advance_id TEXT REFERENCES employee_advances(id) ON DELETE SET NULL,
   submitted_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
