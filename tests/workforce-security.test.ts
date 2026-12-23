@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { branchForWorkDate, canAccessEmployeeFile } from "../server/utils/workforce.ts";
+import { branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation } from "../server/utils/workforce.ts";
 
 test("Admin file access is limited to the active branch", () => {
   assert.equal(canAccessEmployeeFile("admin", null, "emp-a", "branch-1", "branch-1"), true);
@@ -30,4 +30,15 @@ test("Branch history returns the branch active on the requested work date", () =
 test("Branch lookup safely handles employees without migration history", () => {
   assert.equal(branchForWorkDate({ branch_id: "branch-2" }, [], "2026-12-23"), "branch-2");
   assert.equal(branchForWorkDate({ branch_id: null }, [], "2026-12-23"), null);
+});
+
+test("Workplace GPS is configured only when both finite coordinates exist", () => {
+  assert.equal(hasConfiguredWorkplaceLocation(undefined), false);
+  assert.equal(hasConfiguredWorkplaceLocation(null), false);
+  assert.equal(hasConfiguredWorkplaceLocation({ latitude: null, longitude: null }), false);
+  assert.equal(hasConfiguredWorkplaceLocation({ latitude: 16.5449, longitude: null }), false);
+  assert.equal(hasConfiguredWorkplaceLocation({ latitude: 16.5449, longitude: 81.5212 }), true);
+  assert.equal(hasConfiguredWorkplaceLocation({ latitude: 0, longitude: 0 }), true);
+  assert.equal(hasConfiguredWorkplaceLocation({ latitude: "16.5", longitude: "81.5" }), false);
+  assert.equal(hasConfiguredWorkplaceLocation({ latitude: Number.NaN, longitude: 81 }), false);
 });

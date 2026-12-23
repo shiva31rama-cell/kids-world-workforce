@@ -62,6 +62,9 @@ export function branchForWorkDate(employee:{branch_id?:string|null},history:Arra
  for(const entry of history){if(entry.from_branch_id&&date>=String(entry.changed_at||"").slice(0,10))current=String(entry.to_branch_id);}
  return current||null;
 }
+export function hasConfiguredWorkplaceLocation(settings:{latitude?:unknown;longitude?:unknown}|null|undefined):boolean{
+ return typeof settings?.latitude==="number"&&Number.isFinite(settings.latitude)&&typeof settings?.longitude==="number"&&Number.isFinite(settings.longitude);
+}
 export function canAccessEmployeeFile(role:"admin"|"employee",requestingEmployeeId:string|null|undefined,targetEmployeeId:string|null|undefined,targetBranchId:string|null|undefined,activeBranchId:string):boolean{
  if(!targetEmployeeId||!targetBranchId||!activeBranchId||targetBranchId!==activeBranchId)return false;
  return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId);
