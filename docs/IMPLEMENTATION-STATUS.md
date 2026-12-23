@@ -51,6 +51,13 @@ This file describes the current source in `feature/workforce-requirements-implem
 - InsightFace source code is MIT, while published pretrained model packs are non-commercial research only unless separately licensed. DeepFace is an MIT framework, but wrapped recognition/detector models carry their own licences. Silent-Face-Anti-Spoofing source is Apache 2.0; each converted ONNX artifact still requires provenance, checksum, preprocessing and target-device validation.
 - MiniFASNet-V2 artifact revision, checksum, preprocessing, data path and licence caveats are documented in [BIOMETRIC-MODEL-DECISION.md](BIOMETRIC-MODEL-DECISION.md). The adapter's public model artifact is downloaded and checksum-verified; the live frame remains on-device. Do not promote it to a pass/fail attendance rule without independent evaluation.
 
+## Biometric descriptor encryption hardening (added with migration 0012)
+
+- New face templates and left/right samples use AES-GCM additional authenticated data bound to employee ID, model version, face view and encryption version.
+- Existing version 1 descriptors remain readable without AAD; new enrollments use version 2. This keeps current staff from losing recognition during the migration.
+- Wrong employee/view/model context rejects decryption, preventing a database row swap from silently reassigning a valid encrypted descriptor.
+- New version 2 behavior is covered by unit tests; production key rotation, actual enrollment migration and restore verification still require an operational test.
+
 ## Employee workflow requests (added with migration 0011)
 
 - Employees can submit auditable requests for attendance-time correction, phone/address updates and general workplace support.

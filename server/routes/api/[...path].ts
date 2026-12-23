@@ -267,7 +267,7 @@ export default defineHandler(async(event:any)=>{
     const object=await env.MEDIA.head(storageKey);
     if(object?.customMetadata?.viewType!==viewType)throw new ApiError(400,"The uploaded face sample view does not match its registration.");
     try{
-     const encryptedSample=await encryptFaceDescriptor(descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     const encryptedSample=await encryptFaceDescriptor(descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId,modelVersion:FACE_MODEL_VERSION,viewType:viewType as "left"|"right"|"other"});
      preparedSamples.push({id:randomId(),storageKey,viewType,...encryptedSample});
     }catch(error){throw new ApiError(400,error instanceof Error?error.message:"A face sample descriptor could not be secured.");}
    }
@@ -276,14 +276,14 @@ export default defineHandler(async(event:any)=>{
    }
 
    let encrypted:any;
-   try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY);}
+   try{encrypted=await encryptFaceDescriptor(body.descriptor,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId,modelVersion:FACE_MODEL_VERSION,viewType:"front"});}
    catch(error){throw new ApiError(400,error instanceof Error?error.message:"The front-view face descriptor could not be secured.");}
    const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
    const now=new Date().toISOString();
    const statements=[
-    db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,now,user.id,now,now),
+    db.prepare("INSERT INTO employee_face_templates(employee_id,descriptor_ciphertext,descriptor_iv,model_version,encryption_version,consent_confirmed_at,consent_confirmed_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET descriptor_ciphertext=excluded.descriptor_ciphertext,descriptor_iv=excluded.descriptor_iv,model_version=excluded.model_version,encryption_version=excluded.encryption_version,consent_confirmed_at=excluded.consent_confirmed_at,consent_confirmed_by=excluded.consent_confirmed_by,updated_at=excluded.updated_at").bind(employeeId,encrypted.descriptorCiphertext,encrypted.descriptorIv,FACE_MODEL_VERSION,encrypted.encryptionVersion,now,user.id,now,now),
     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
-    ...preparedSamples.map(sample=>db.prepare("INSERT INTO employee_face_samples(id,employee_id,storage_key,view_type,descriptor_ciphertext,descriptor_iv,model_version,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(sample.id,employeeId,sample.storageKey,sample.viewType,sample.descriptorCiphertext,sample.descriptorIv,FACE_MODEL_VERSION,now)),
+    ...preparedSamples.map(sample=>db.prepare("INSERT INTO employee_face_samples(id,employee_id,storage_key,view_type,descriptor_ciphertext,descriptor_iv,model_version,encryption_version,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(sample.id,employeeId,sample.storageKey,sample.viewType,sample.descriptorCiphertext,sample.descriptorIv,FACE_MODEL_VERSION,sample.encryptionVersion,now)),
     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
    ];
    await db.batch(statements);
@@ -491,13 +491,13 @@ export default defineHandler(async(event:any)=>{
    // complete front + left + right template. Never trust a client-selected ID.
    const enrolledRows=await db.prepare(`
     SELECT e.id employee_id,e.employee_code,e.full_name,e.designation,e.profile_image_key,
-     'front' view_type,ft.descriptor_ciphertext,ft.descriptor_iv
+     'front' view_type,ft.descriptor_ciphertext,ft.descriptor_iv,ft.model_version,ft.encryption_version
     FROM employees e
     JOIN employee_face_templates ft ON ft.employee_id=e.id AND ft.model_version=?
     WHERE e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL
     UNION ALL
     SELECT e.id employee_id,e.employee_code,e.full_name,e.designation,e.profile_image_key,
-     fs.view_type,fs.descriptor_ciphertext,fs.descriptor_iv
+     fs.view_type,fs.descriptor_ciphertext,fs.descriptor_iv,fs.model_version,fs.encryption_version
     FROM employees e
     JOIN employee_face_samples fs ON fs.employee_id=e.id AND fs.model_version=?
     WHERE e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL AND fs.view_type IN ('left','right')
@@ -511,7 +511,7 @@ export default defineHandler(async(event:any)=>{
    let decryptFailures=0;
    const decoded=await Promise.all(rows.map(async(row:any)=>{
     try{
-     const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY);
+     const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId:String(row.employee_id),modelVersion:String(row.model_version),viewType:row.view_type as "front"|"left"|"right"|"other"},Number(row.encryption_version||1));
      return {row,face};
     }catch(error){
      decryptFailures+=1;

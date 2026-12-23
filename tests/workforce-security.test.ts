@@ -131,3 +131,24 @@ test("Face descriptor similarity is deterministic but remains only a bounded mat
   const partial = faceDescriptorSimilarity(same, Array.from({length:FACE_DESCRIPTOR_LENGTH},(_,index)=>index===0?0.01:0));
   assert.ok(partial >= 0 && partial <= 1);
 });
+
+
+test("Version 2 face descriptors are cryptographically bound to employee, model and view", async () => {
+  const secret = Buffer.alloc(32, 9).toString("base64");
+  const descriptor = Array.from({ length: FACE_DESCRIPTOR_LENGTH }, (_, index) => index === 3 ? 0.125 : 0);
+  const context = { employeeId: "employee-17", modelVersion: "human-3.3.6-faceres-720-v1", viewType: "left" as const };
+  const encrypted = await encryptFaceDescriptor(descriptor, secret, context);
+  assert.equal(encrypted.encryptionVersion, 2);
+  assert.deepEqual(await decryptFaceDescriptor(encrypted.descriptorCiphertext, encrypted.descriptorIv, secret, context, 2), descriptor);
+  await assert.rejects(decryptFaceDescriptor(encrypted.descriptorCiphertext, encrypted.descriptorIv, secret, { ...context, employeeId: "employee-18" }, 2));
+  await assert.rejects(decryptFaceDescriptor(encrypted.descriptorCiphertext, encrypted.descriptorIv, secret, { ...context, viewType: "right" }, 2));
+  await assert.rejects(decryptFaceDescriptor(encrypted.descriptorCiphertext, encrypted.descriptorIv, secret, { ...context, modelVersion: "another-model" }, 2));
+});
+
+test("Version 1 legacy face descriptors remain decryptable during gradual migration", async () => {
+  const secret = Buffer.alloc(32, 10).toString("base64");
+  const descriptor = new Array(FACE_DESCRIPTOR_LENGTH).fill(0.015);
+  const legacy = await encryptFaceDescriptor(descriptor, secret);
+  assert.equal(legacy.encryptionVersion, 1);
+  assert.deepEqual(await decryptFaceDescriptor(legacy.descriptorCiphertext, legacy.descriptorIv, secret, undefined, 1), descriptor);
+});

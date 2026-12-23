@@ -34,18 +34,71 @@ async function encryptionKey(secret: string | undefined): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 }
 
-export async function encryptFaceDescriptor(descriptorValue: unknown, secret: string | undefined) {
+export type FaceDescriptorContext = {
+  employeeId: string;
+  modelVersion: string;
+  viewType: "front" | "left" | "right" | "other";
+};
+export const FACE_DESCRIPTOR_ENCRYPTION_VERSION = 2;
+
+function additionalAuthenticatedData(context: FaceDescriptorContext): Uint8Array {
+  if (!context.employeeId || !context.modelVersion || !["front", "left", "right", "other"].includes(context.viewType)) {
+    throw new Error("A valid employee, model version and face view are required to bind this descriptor.");
+  }
+  return new TextEncoder().encode(JSON.stringify([
+    "kids-world-face-descriptor",
+    context.employeeId,
+    context.modelVersion,
+    context.viewType,
+    FACE_DESCRIPTOR_ENCRYPTION_VERSION,
+  ]));
+}
+
+export async function encryptFaceDescriptor(
+  descriptorValue: unknown,
+  secret: string | undefined,
+  context?: FaceDescriptorContext,
+) {
   const descriptor = readDescriptor(descriptorValue);
   const key = await encryptionKey(secret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = new TextEncoder().encode(JSON.stringify(descriptor));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
-  return { descriptorIv: encodeBase64(iv), descriptorCiphertext: encodeBase64(new Uint8Array(ciphertext)) };
+  const encryptionVersion = context ? FACE_DESCRIPTOR_ENCRYPTION_VERSION : 1;
+  const algorithm: AesGcmParams = {
+    name: "AES-GCM",
+    iv,
+    ...(context ? { additionalData: additionalAuthenticatedData(context) } : {}),
+  };
+  const ciphertext = await crypto.subtle.encrypt(algorithm, key, plaintext);
+  return {
+    descriptorIv: encodeBase64(iv),
+    descriptorCiphertext: encodeBase64(new Uint8Array(ciphertext)),
+    encryptionVersion,
+  };
 }
 
-export async function decryptFaceDescriptor(ciphertext: string, ivValue: string, secret: string | undefined): Promise<number[]> {
+export async function decryptFaceDescriptor(
+  ciphertext: string,
+  ivValue: string,
+  secret: string | undefined,
+  context?: FaceDescriptorContext,
+  encryptionVersion = 1,
+): Promise<number[]> {
   const key = await encryptionKey(secret);
-  const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decodeBase64(ivValue) }, key, decodeBase64(ciphertext));
+  if (encryptionVersion !== 1 && encryptionVersion !== FACE_DESCRIPTOR_ENCRYPTION_VERSION) {
+    throw new Error("This face descriptor uses an unsupported encryption version.");
+  }
+  if (encryptionVersion === FACE_DESCRIPTOR_ENCRYPTION_VERSION && !context) {
+    throw new Error("The employee and view context is required to decrypt this face descriptor.");
+  }
+  const algorithm: AesGcmParams = {
+    name: "AES-GCM",
+    iv: decodeBase64(ivValue),
+    ...(encryptionVersion === FACE_DESCRIPTOR_ENCRYPTION_VERSION && context
+      ? { additionalData: additionalAuthenticatedData(context) }
+      : {}),
+  };
+  const plaintext = await crypto.subtle.decrypt(algorithm, key, decodeBase64(ciphertext));
   return readDescriptor(JSON.parse(new TextDecoder().decode(plaintext)));
 }
 

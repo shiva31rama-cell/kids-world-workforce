@@ -37,6 +37,12 @@ The server requires a complete front/left/right set for attendance. It compares 
 
 The scanner reports local measurements for total face capture, pre-blink analysis, the two-blink challenge, post-blink analysis, GPS acquisition, server matching, frame count, average/max inference latency and final face-crop quality. Continuous mode captures one person at a time, waits for the person to leave the frame, and dispatches up to two server attendance jobs concurrently. A small face crop is held in browser memory while matching; it is discarded automatically after a verified save and retained locally for Admin review if matching or processing fails. It is never uploaded as attendance evidence. Timing values are diagnostics, not confidence scores.
 
+## Descriptor encryption context binding (migration 0012)
+
+Newly enrolled descriptors use AES-256-GCM with additional authenticated data binding ciphertext to the employee ID, model version, face view and encryption version. Moving a valid ciphertext to another employee or swapping front/left/right views therefore fails authentication. The D1 encryption_version columns distinguish new context-bound records (version 2) from existing legacy records (version 1).
+
+Migration 0012 is additive. Existing version 1 descriptors remain decryptable during rollout; the next successful re-enrollment writes version 2 descriptors and updates that employee's template set. Do not remove version 1 decryption until a verified re-enrollment and backup/restore plan proves no legacy templates remain.
+
 ## Operational safeguard
 
 The current scanner UI disables continuous auto-punch. The approved operational path is single-scan: verify the displayed employee/profile photo and explicitly confirm the suggested check-in or check-out. This safeguard remains until a consented onsite pilot measures false-accept and false-reject rates on the target phones and lighting conditions.
