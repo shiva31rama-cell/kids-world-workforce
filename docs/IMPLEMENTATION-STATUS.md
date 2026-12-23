@@ -120,6 +120,6 @@ The branch `feature/workforce-requirements-implementation` contains these source
 - The 100-employee / 10-minute goal has not been benchmarked on the target Android phones. No speed guarantee is claimed.
 - Payroll is a basic attendance-linked wage statement. Overtime is manually recorded by Admin; advances are shown in the period in which they are recorded; the system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or full payroll ledger.
 - Payroll entry correction/void UI and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
-- The branch selection and operator grant UI/API depend on the additive production migrations 0009 and 0010. Do not deploy the new UI against production before reviewing and applying them in the correct order.
+- The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests and context-bound descriptor encryption additionally require 0011 and 0012. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
 - Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
 - Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.

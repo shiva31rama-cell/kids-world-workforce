@@ -190,3 +190,66 @@ test("GPS timeout and temporary unavailability do not terminate a location searc
   assert.match(locationErrorMessage(3), /timeout/i);
   assert.match(locationErrorMessage(2), /temporarily unavailable/i);
 });
+
+
+test("GPS capture recovers after transient timeout and continues watching for a better fix", async () => {
+  const { captureBestLocation } = await import("../src/lib/location.ts");
+  const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, "geolocation");
+  let cleared = false;
+  const geolocation = {
+    watchPosition(
+      success: PositionCallback,
+      error: PositionErrorCallback,
+    ) {
+      setTimeout(() => error({ code: 3, message: "temporary timeout" } as GeolocationPositionError), 2);
+      setTimeout(() => success({
+        coords: {
+          latitude: 16.5449, longitude: 81.5212, accuracy: 8,
+          altitude: null, altitudeAccuracy: null, heading: null, speed: null,
+        },
+        timestamp: Date.now(),
+      } as GeolocationPosition), 20);
+      return 42;
+    },
+    clearWatch(id: number) {
+      assert.equal(id, 42);
+      cleared = true;
+    },
+  };
+  Object.defineProperty(navigator, "geolocation", { configurable: true, value: geolocation });
+  try {
+    const fix = await captureBestLocation(250, 10);
+    assert.equal(fix.latitude, 16.5449);
+    assert.equal(fix.longitude, 81.5212);
+    assert.equal(fix.accuracy, 8);
+    assert.equal(cleared, true);
+  } finally {
+    if (originalDescriptor) Object.defineProperty(navigator, "geolocation", originalDescriptor);
+    else Reflect.deleteProperty(navigator, "geolocation");
+  }
+});
+
+test("GPS attendance capture rejects a fix that is worse than the branch accuracy limit", async () => {
+  const { captureLocation } = await import("../src/lib/location.ts");
+  const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, "geolocation");
+  const geolocation = {
+    watchPosition(success: PositionCallback) {
+      setTimeout(() => success({
+        coords: {
+          latitude: 16.5449, longitude: 81.5212, accuracy: 60,
+          altitude: null, altitudeAccuracy: null, heading: null, speed: null,
+        },
+        timestamp: Date.now(),
+      } as GeolocationPosition), 5);
+      return 43;
+    },
+    clearWatch() {},
+  };
+  Object.defineProperty(navigator, "geolocation", { configurable: true, value: geolocation });
+  try {
+    await assert.rejects(captureLocation(35, undefined, 60), /accuracy is currently about ±60 m/i);
+  } finally {
+    if (originalDescriptor) Object.defineProperty(navigator, "geolocation", originalDescriptor);
+    else Reflect.deleteProperty(navigator, "geolocation");
+  }
+});
