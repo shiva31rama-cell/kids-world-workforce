@@ -11,6 +11,7 @@ export type User = {
   email: string;
   fullName: string;
   role: "admin" | "employee";
+  canOperateAttendance?: boolean;
   mustChangePassword: boolean;
 };
 export type Row = Record<string, any>;
