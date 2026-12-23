@@ -41,7 +41,7 @@ This file describes the current source in `feature/centralized-biometric-attenda
 - The current Trash feature is reversible soft deletion, not permanent erasure.
 - Attendance cleanup does not provide a complete D1/R2 backup or restore.
 - Activity export covers the recent API result window (currently up to 250 events), not a full database backup.
-- No full attendance correction workflow.
+- A limited Admin attendance correction route supports check-in/check-out time correction with a reason and audit record; broader status, branch-transfer and payroll reconciliation correction workflows remain incomplete.
 - No complete automated unit, integration or end-to-end test suite.
 - No certified offline mode, multiple workplace support, overnight shifts, breaks, split shifts or full payroll calculation.
 
@@ -87,6 +87,8 @@ The branch `feature/workforce-requirements-implementation` contains these source
 | Per-employee OT, advance and payroll adjustment entry | Implemented in source; requires migration 0010 |
 | Daily / weekly / monthly admin reporting, category filter and export | Implemented in source; API/UI tests still required |
 | Employee monthly payroll summary and attendance breakdown bars | Implemented in source; API/UI tests still required |
+| Employee attendance dashboard earnings snapshot (earned wages, OT, late deductions, advances, additions and net estimate) | Implemented in source; API/UI tests still required |
+| Historical late-deduction amount captured at check-in | Implemented in source for new face-attendance punches; older records without metadata use the current configured rate as a fallback |
 | 700 KiB profile-photo auto-compression and matching API limit | Implemented in source |
 | Permanently spinning scanner indicator | Fixed in source by limiting the camera overlay to active capture stages |
 | Today's verified attendance in date-range reports | Fixed in source; needs report fixtures and device/API verification |
