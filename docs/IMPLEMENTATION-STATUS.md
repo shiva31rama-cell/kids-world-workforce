@@ -85,7 +85,7 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Verification status
 
-- GitHub Actions run 51371899942 passed on commit `09a8f92876feeef16131590077a61a883389cf11`: dependency installation, D1 migrations through 0014, TypeScript, focused unit tests, production build and ESLint. Later hardening commits are being re-verified separately.
+- GitHub Actions runs 51373215814 and 51373204863 passed on commit `8eac5e10807f7b08acf82a5a8c7ef20a9f49c72e`: dependency installation, D1 migrations through 0014, TypeScript, all 29 unit tests, production build and ESLint.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
