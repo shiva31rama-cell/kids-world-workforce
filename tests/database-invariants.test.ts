@@ -74,10 +74,22 @@ test("media cleanup outbox survives employee-row deletion for retry after R2 fai
   const db = migratedDatabase();
   try {
     addUser(db, "admin", "admin");
-    db.exec(`
-      CREATE TABLE employees_for_outbox_test (id TEXT PRIMARY KEY);
-      INSERT INTO employees_for_outbox_test(id) VALUES('employee-already-purged');
-    `);
+    db.prepare(`
+      INSERT INTO employees(id,employee_code,full_name,email,designation,joined_on,daily_wage_paise,status,created_at,updated_at,branch_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    `).run(
+      "employee-already-purged",
+      "KW-9001",
+      "Temporary Employee",
+      "temporary@example.test",
+      "Staff",
+      "2026-01-01",
+      100000,
+      "active",
+      "2026-12-23T09:00:00.000Z",
+      "2026-12-23T09:00:00.000Z",
+      "branch-1",
+    );
     db.prepare(`
       INSERT INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at)
       VALUES(?,?,?,?,?,?)
@@ -89,7 +101,7 @@ test("media cleanup outbox survives employee-row deletion for retry after R2 fai
       "admin",
       "2026-12-23T10:00:00.000Z",
     );
-    db.prepare("DELETE FROM employees_for_outbox_test WHERE id=?").run("employee-already-purged");
+    db.prepare("DELETE FROM employees WHERE id=?").run("employee-already-purged");
 
     const pending = db.prepare("SELECT employee_id,storage_key,attempts,completed_at FROM media_cleanup_jobs WHERE id='cleanup-1'").get();
     assert.equal(pending?.employee_id, "employee-already-purged");
