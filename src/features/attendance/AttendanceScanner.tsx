@@ -923,7 +923,7 @@ export function AttendanceScanner({
 
           <div className="flex min-w-0 flex-wrap items-stretch gap-2">
             {!open && !candidate && !result && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void start("user")} disabled={busy || sessionStopping || activeJobs > 0 || queueItems.some((item) => item.status === "queued" || item.status === "processing")}><Camera size={16}/> {sessionStopping || activeJobs > 0 ? "Finishing attendance queue…" : "Open face camera"}</button>}
-            {open && !sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={() => void startContinuousSession()} disabled={busy || !modelReady || sessionStopping || activeJobs > 0 || queueItems.some((item) => item.status === "queued" || item.status === "processing")}>{!modelReady ? "Preparing face model…" : <><ScanFace size={16}/> Start continuous attendance</>}</button>}
+            {open && !sessionActive && <button type="button" className={outline + " min-h-11 flex-1"} disabled title="Disabled until face matching has been calibrated on representative, consented staff samples"><ShieldCheck size={16}/> Continuous auto-punch paused</button>}
             {open && sessionActive && <button type="button" className={button + " min-h-11 flex-1"} onClick={stopContinuousSession}><CheckCircle2 size={16}/> Stop capture & finish queue</button>}
             {open && !sessionActive && <button type="button" className={outline + " min-h-11"} onClick={() => void findEmployee()} disabled={busy || !modelReady || sessionStopping || activeJobs > 0 || queueItems.some((item) => item.status === "queued" || item.status === "processing")}><ScanFace size={15}/> Single scan</button>}
             {open && <button type="button" className={outline + " min-h-11"} onClick={() => void switchCamera()} disabled={busy || sessionActive}><RotateCcw size={15}/> Switch camera</button>}
@@ -1033,7 +1033,7 @@ export function AttendanceScanner({
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Attendance method</p>
             <p className="mt-1 text-sm font-bold text-slate-900">Face recognition only</p>
-            <p className="mt-1 text-xs leading-5 text-slate-500">Continuous mode automatically records only a unique server-side match after live face checks and fresh workplace GPS validation. Unidentified, ambiguous, duplicate or failed records are not automatically punched. A single-scan review path remains available.</p>
+            <p className="mt-1 text-xs leading-5 text-slate-500">Use Single scan for each employee: the operator reviews the matched name and profile photo, then explicitly confirms check-in or check-out. Continuous auto-punch is paused until the face threshold and false-accept/false-reject rates are validated on consented samples from the actual devices.</p>
           </div>
         </aside>
       </div>

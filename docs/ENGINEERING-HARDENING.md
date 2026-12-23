@@ -20,7 +20,7 @@
 ## Security boundaries
 
 - A browser-generated face descriptor can be modified or replayed by a hostile client. Browser-side blink and anti-spoof checks are defence-in-depth, not trusted camera attestation. High-assurance identity proof requires trusted capture hardware or a managed native app and a separately evaluated biometric service.
-- Face similarity thresholds are provisional until false-accept and false-reject rates are measured on consented, representative staff/device samples.
+- Face similarity thresholds are provisional until false-accept and false-reject rates are measured on consented, representative staff/device samples. Continuous auto-punch is therefore disabled in the scanner; use the single-scan flow, visually review the matched employee and explicitly confirm each attendance event until the pilot gate is passed.
 - GPS coordinates come from the client device. Server timestamp, accuracy and geofence checks help, but a browser client can potentially spoof location. GPS alone is not tamper-proof proof of presence.
 - D1 and R2 cannot participate in one atomic transaction. Permanent deletion still needs a durable cleanup/outbox design and tested retries before it can be described as crash-proof.
 - Basic wage statements are not statutory payroll, payslip settlement or a complete accounting ledger.
