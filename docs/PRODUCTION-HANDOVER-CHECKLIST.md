@@ -37,7 +37,7 @@ pnpm install --frozen-lockfile
 pnpm db:migrate:remote
 ```
 
-The migration history is additive through `0012_face_descriptor_aad.sql`. Do not use D1 reset/recreate commands, delete the migration history or apply migrations against an unverified database binding. The latest migrations add employee workflow requests and context-bound face-descriptor encryption metadata. Existing encryption-version-1 descriptors remain readable; newly enrolled descriptors use version 2.
+The migration history is additive through `0014_media_cleanup_and_activity_deletion_ledger.sql` on `feature/production-hardening`. Do not use D1 reset/recreate commands, delete the migration history or apply migrations against an unverified database binding. Migrations `0011`–`0013` add employee workflow requests, context-bound face-descriptor encryption metadata and salary-advance approvals. Migration `0014` adds a retryable private-media cleanup outbox and an append-only activity-deletion ledger. Existing encryption-version-1 descriptors remain readable; newly enrolled descriptors use version 2.
 
 After migration, verify the D1 migration history and the expected tables/columns before deploying the Worker. The repository CI applies migrations only to its isolated local test database; it has not changed the production database.
 
