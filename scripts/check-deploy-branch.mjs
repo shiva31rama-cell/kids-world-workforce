@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 
-const allowedBranch = "feature/centralized-biometric-attendance";
+const allowedBranch = "release/kids-world-workforce";
 let currentBranch = "";
 
 try {
@@ -14,10 +14,10 @@ try {
 if (currentBranch !== allowedBranch) {
   console.error(
     [
-      "Deployment blocked: this repository contains legacy and experimental branches with different attendance implementations.",
+      "Deployment blocked: only the reviewed Kids World Workforce release branch may be deployed.",
       `Current branch: ${currentBranch || "(detached HEAD)"}`,
       `Required branch: ${allowedBranch}`,
-      "Switch to the verified implementation branch before building or deploying. This guard does not apply database migrations.",
+      "Switch to release/kids-world-workforce after the release review. This guard does not apply database migrations.",
     ].join("\n"),
   );
   process.exit(1);

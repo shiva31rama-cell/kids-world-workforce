@@ -3,6 +3,7 @@
 Employee management and face-based attendance for two isolated branch workspaces in one application, one Cloudflare Worker and one D1 database.
 
 **Active development branch:** `feature/workforce-requirements-implementation`  
+**Release branch:** `release/kids-world-workforce` (release candidate; requires all handover gates)  
 **Production status:** not approved for live employee attendance until the acceptance tests below pass.
 
 ## Product scope
@@ -112,7 +113,7 @@ Do not deploy until the active branch, bindings, secrets, migration history, suc
 - Worker: `kids-world-workforce`
 - D1: `kids-world-workforce`, binding `DB`
 - R2: `kids-world-workforce-media`, binding `MEDIA`
-- Required secrets: `BOOTSTRAP_SECRET` for initial owner provisioning and `FACE_TEMPLATE_ENCRYPTION_KEY` for face templates. Remove the one-time bootstrap secret after initial setup if it is still present.
+- Required secrets: `BOOTSTRAP_SECRET` for initial owner provisioning and `FACE_TEMPLATE_ENCRYPTION_KEY` for face templates. The face key must be base64-encoded 32 random bytes. Remove the one-time bootstrap secret after initial setup if it is still present.
 
 D1 data and R2 files use separate storage quotas. Employee photos and documents are stored in R2; attendance rows, face descriptors and metadata are stored in D1. Do not estimate total storage from D1 alone.
 
