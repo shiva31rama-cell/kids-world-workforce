@@ -11,7 +11,12 @@ type SettingsForm = {
   radiusMeters: number;
   maxAccuracyMeters: number;
   shiftStart: string;
+  fullTimeShiftStart: string;
+  fullTimeShiftEnd: string;
+  partTimeShiftStart: string;
+  partTimeShiftEnd: string;
   lateGraceMinutes: number;
+  lateDeduction: number;
 };
 
 export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
@@ -26,7 +31,12 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
     radiusMeters:Number(data.radiusMeters??100),
     maxAccuracyMeters:Number(data.maxAccuracyMeters??35),
     shiftStart:data.shiftStart||"09:00",
+    fullTimeShiftStart:data.fullTimeShiftStart||data.shiftStart||"09:00",
+    fullTimeShiftEnd:data.fullTimeShiftEnd||"18:00",
+    partTimeShiftStart:data.partTimeShiftStart||data.shiftStart||"09:00",
+    partTimeShiftEnd:data.partTimeShiftEnd||"14:00",
     lateGraceMinutes:Number(data.lateGraceMinutes??10),
+    lateDeduction:Number(data.lateDeductionPaise||0)/100,
   });
   const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
   const update=<K extends keyof SettingsForm>(key:K,value:SettingsForm[K])=>setForm(current=>({...current,[key]:value}));
@@ -66,7 +76,12 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
         radiusMeters:form.radiusMeters,
         maxAccuracyMeters:form.maxAccuracyMeters,
         shiftStart:form.shiftStart,
+        fullTimeShiftStart:form.fullTimeShiftStart,
+        fullTimeShiftEnd:form.fullTimeShiftEnd,
+        partTimeShiftStart:form.partTimeShiftStart,
+        partTimeShiftEnd:form.partTimeShiftEnd,
         lateGraceMinutes:form.lateGraceMinutes,
+        lateDeductionPaise:Math.round(form.lateDeduction*100),
         weeklyHolidays:weekly
       })});
       onSaved();
@@ -130,13 +145,27 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
         <div><h3 className="font-bold text-slate-900">Shift and weekly off days</h3></div>
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <label className="text-sm font-semibold">Shift start time
+        <label className="text-sm font-semibold">Legacy / general shift start
           <input name="shiftStart" type="time" className={field+" mt-1"} value={form.shiftStart} onChange={e=>update("shiftStart",e.target.value)} required/>
-          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Used to calculate late arrival.</span>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Fallback for older records without an employment type.</span>
         </label>
         <label className="text-sm font-semibold">Late grace period (minutes)
           <input name="lateGraceMinutes" type="number" min="0" max="180" className={field+" mt-1"} value={form.lateGraceMinutes} onChange={e=>update("lateGraceMinutes",Number(e.target.value))} required/>
-          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Minutes allowed after shift start.</span>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Minutes allowed after the assigned shift starts.</span>
+        </label>
+        <div className="sm:col-span-2 grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2">
+          <div><p className="text-sm font-bold text-slate-800">Full-time shift</p><div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-xs font-semibold">Starts<input type="time" className={field+" mt-1"} value={form.fullTimeShiftStart} onChange={e=>update("fullTimeShiftStart",e.target.value)} required/></label>
+            <label className="text-xs font-semibold">Ends<input type="time" className={field+" mt-1"} value={form.fullTimeShiftEnd} onChange={e=>update("fullTimeShiftEnd",e.target.value)} required/></label>
+          </div></div>
+          <div><p className="text-sm font-bold text-slate-800">Part-time shift</p><div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-xs font-semibold">Starts<input type="time" className={field+" mt-1"} value={form.partTimeShiftStart} onChange={e=>update("partTimeShiftStart",e.target.value)} required/></label>
+            <label className="text-xs font-semibold">Ends<input type="time" className={field+" mt-1"} value={form.partTimeShiftEnd} onChange={e=>update("partTimeShiftEnd",e.target.value)} required/></label>
+          </div></div>
+        </div>
+        <label className="text-sm font-semibold sm:col-span-2">Late deduction per late day (₹)
+          <input type="number" min="0" max="1000000" step="0.01" inputMode="decimal" className={field+" mt-1"} value={form.lateDeduction} onChange={e=>update("lateDeduction",Number(e.target.value))}/>
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Applied only to late attendance days. Employee-specific overrides can be set in their profile. Administrator controlled.</span>
         </label>
       </div>
       <div className="mt-4">
