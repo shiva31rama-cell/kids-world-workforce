@@ -14,6 +14,7 @@ on:
       - main
       - feature/centralized-biometric-attendance
       - feature/workforce-requirements-implementation
+      - feature/production-hardening
       - release/kids-world-workforce
 
 permissions:
