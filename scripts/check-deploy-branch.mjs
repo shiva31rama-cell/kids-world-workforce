@@ -18,7 +18,7 @@ if (currentBranch !== allowedBranch) {
       `Current branch: ${currentBranch || "(detached HEAD)"}`,
       `Required branch: ${allowedBranch}`,
       "Switch to the verified implementation branch before building or deploying. This guard does not apply database migrations.",
-    ].join("\\n"),
+    ].join("\n"),
   );
   process.exit(1);
 }
