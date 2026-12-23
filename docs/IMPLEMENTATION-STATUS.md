@@ -69,9 +69,17 @@ This file describes the current source in `feature/workforce-requirements-implem
 
 This is an application-level request workflow, not a statutory HR grievance system. It still needs integration tests for concurrent approvals, cancellation/review races, R2 evidence authorization, and branch isolation before production use.
 
+## Employee salary advance requests (added with migration 0013)
+
+- Employees can request a rupee amount, a date needed and a reason. The server converts the amount to integer paise, rejects malformed amounts, limits the request to ₹10,000,000 and validates the needed-by date.
+- Requests are tied to the authenticated employee and server-selected branch. The employee can see and cancel only their own pending requests.
+- Admin can review requests only in the selected branch. Approval asks for the actual payment date, writes a single active `employee_advances` payroll record and links it to the request in a D1 batch. Repeated approval cannot create a second advance.
+- Rejection and approval store reviewer, review timestamp, note and an audit event. A request approval is not itself proof that the money was physically paid; the Admin must enter the actual payment date after disbursement.
+- Focused unit tests cover rupee-to-paise conversion, precision and invalid/over-limit values. The D1 CI migration job applies migration 0013 to its isolated test database.
+
 ## Verification status
 
-- GitHub Actions runs dependency installation, D1 migration tests, TypeScript project check, focused unit tests, production build and ESLint. The latest biometric-encryption migration commit passed all these jobs.
+- GitHub Actions run 51370334874 (feature branch) and 51370347630 (release branch) passed on commit 93d4563e525665601d35030a5063bfd1a120cb6c: dependency installation, D1 migration tests through 0013, TypeScript, 25 focused unit tests, production build and ESLint.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
@@ -118,8 +126,8 @@ The branch `feature/workforce-requirements-implementation` contains these source
 - The face threshold (0.62) and top-candidate margin (0.08) remain provisional. No representative false-accept/false-reject calibration or certification has been performed.
 - MiniFASNet-V2 remains a non-blocking shadow diagnostic and is not used as a pass/fail gate.
 - The 100-employee / 10-minute goal has not been benchmarked on the target Android phones. No speed guarantee is claimed.
-- Payroll is a basic attendance-linked wage statement. Overtime is manually recorded by Admin; advances are shown in the period in which they are recorded; the system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or full payroll ledger.
+- Payroll is a basic attendance-linked wage statement. Admin can record overtime and advances; employees can request advances, which only become payroll deductions after Admin approval and actual payment-date entry. The system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or a full payroll ledger.
 - Payroll entry correction/void UI, advance-repayment schedules and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
-- The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests and context-bound descriptor encryption additionally require 0011 and 0012. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
+- The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests, context-bound descriptor encryption and salary-advance request approvals additionally require 0011, 0012 and 0013. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
 - Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
 - Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.
