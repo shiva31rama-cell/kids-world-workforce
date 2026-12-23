@@ -38,6 +38,7 @@ Migration `0009_two_branch_workspaces.sql` is committed but must be reviewed and
 - AES-GCM encryption for stored face descriptors
 - Server-side Haversine distance and GPS-accuracy validation
 - SheetJS for Excel exports
+- A separately versioned MiniFASNet-V2 ONNX anti-spoof research diagnostic through ONNX Runtime Web 1.31.1. It runs in shadow-only mode and never replaces the Human identity descriptor or changes an attendance decision.
 
 ## Face verification limitations
 
@@ -46,6 +47,12 @@ The Human library is MIT-licensed, but verify the licence of any model weights o
 The library author describes its anti-spoof/liveness models as quick checks with room for improvement, not a certified liveness guarantee. Face similarity and GPS are signals, not proof of identity or physical presence. A printed photo, screen replay, recorded video, twins/lookalikes, lighting variation and device differences must be tested. Do not promise that the app is spoof-proof or use the current browser-only signals as the sole basis for payroll or disciplinary decisions.
 
 The server decrypts stored reference descriptors only for comparison and does not send them to the browser. Live camera frames are processed in browser memory; only the live descriptor and GPS fix are sent to the authenticated Worker. During matching, a cropped JPEG preview is held temporarily in page memory: it is released when attendance is saved, or retained locally for Admin review when the employee cannot be identified or processing fails. That failed-scan preview is not uploaded to R2 or persisted in D1. Enrollment reference images are different: the main profile photo and the additional left/right face samples are uploaded to private R2 storage, while their descriptors are encrypted with AES-GCM in D1. Verify actual network traffic and obtain consent for this enrollment-image storage before onboarding employees. The descriptor space remains `human-3.3.6-faceres-720-v1`; front/left/right descriptors remain 1024 values, so these changes do not require a D1 schema migration. The current quality gates and similarity thresholds are provisional and must be calibrated on representative phones and lighting before use in consequential decisions.
+
+## Same-build check across devices
+
+The authenticated app header shows a build fingerprint in the form `branch@commit`. Compare this exact value on the laptop and phone while both are opened at the same Worker URL. A different value means the devices are not running the same release (for example, one is on a local development server, an older Worker deployment, or a different URL/branch). The fingerprint is generated from the Git branch and commit at build time.
+
+The app shell uses `public/_headers` to request fresh HTML while allowing content-hashed Vite assets to be cached. After a release, close the old tab and reopen the exact Worker URL; on mobile Chrome, use Reload from the browser menu. Do not clear browser storage while an attendance queue is still processing. This cache policy does not deploy new code by itself: the Worker must still be deployed from the canonical branch.
 
 ## Continuous scanner behavior and limits
 
