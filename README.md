@@ -135,3 +135,27 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 See [docs/EMPLOYEE-RECORD-LIFECYCLE.md](docs/EMPLOYEE-RECORD-LIFECYCLE.md), [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) and [docs/CLIENT-PREREQUISITES.md](docs/CLIENT-PREREQUISITES.md).
 
 Never commit employee records, photos, descriptors, passwords, tokens or secrets.
+
+## Workforce requirements implementation track
+
+The isolated branch `feature/workforce-requirements-implementation` adds the following work on top of the centralized attendance branch while retaining its existing blue/white workspace layout and navigation pattern:
+
+- The sign-in screen offers **Staff Attendance**, **Employee** and **Admin** entry choices, plus Branch 1 / Branch 2 selection. Admins choose their active workspace; employee and operator accounts are resolved to their assigned branch by the Worker.
+- One branch-scoped attendance operator can be granted to an active employee account per branch. Admins can always operate attendance. Operator access is audited and is revoked when an employee is deactivated, moved to Trash or transferred to another branch.
+- Employee profiles support staff category (Girls, Supervisors, Managers, Service), Service subcategory (Housekeeping, Security, Maintenance), Full-time / Part-time classification, employee shift overrides and optional employee-specific late deductions.
+- Branch settings support separate Full-time and Part-time shift windows, late grace minutes and a branch-level fixed deduction amount per late day. Shift start is used to determine late status at check-in.
+- Daily, weekly and monthly admin report ranges, category filtering and Excel payroll export are available. Employee reports remain scoped to the signed-in employee.
+- Admin payroll actions record overtime minutes/rate, employee advances and explicit additions/deductions. Reports show earned wages, overtime, late deductions, advances, adjustments and net pay. Daily wage changes are effective-dated so previous reports retain earlier rates.
+- Front profile photos are automatically compressed in the browser to a maximum of 700 KiB and the upload API enforces the same limit.
+
+### Important attendance and release limits
+
+- Continuous capture already checks one face, image quality, two blinks, two consecutive Human liveness signals, waits for the previous employee to leave the frame, and uses a bounded two-worker server queue for branch-wide 1:N matching. Unique matches are automatically confirmed; uncertain or ambiguous matches are not punched. The face preview is held temporarily in page memory and removed after successful processing. Unidentified/failed jobs remain local for operator review.
+- The 1:N similarity threshold (0.62) and candidate margin (0.08) are provisional and are not calibrated on a representative workforce/device dataset. No biometric system can promise zero false accepts. Do not use it as the sole evidence for payroll or discipline.
+- MiniFASNet-V2 remains a shadow-only diagnostic. It does not gate attendance or establish certified presentation-attack resistance.
+- GPS quality is updated from device fixes and compared with the Admin-configured branch accuracy/geofence rules. The app does not automatically relax these security limits when a phone reports poor accuracy.
+- A browser/PWA cannot continue camera and GPS capture reliably after the page is hidden, the browser is closed or another application is foregrounded. The web scanner intentionally pauses when hidden. True background scanning requires a separate Android foreground-service application, with Android camera/location permissions, a persistent notification, lifecycle handling and physical-device tests. That native app is not included in this web branch.
+- The 50–100 employee / 10-minute throughput target has not been measured. The scanner has not passed a 100-person, 10-minute real-device benchmark.
+- Payroll entries currently support recording and reporting; a full advance repayment schedule, statutory payroll/tax calculation, overtime approval workflow and payroll settlement ledger are not included.
+
+Before release, review migrations `0009_two_branch_workspaces.sql` and `0010_staff_categories_shifts_payroll.sql` in the intended environment, back up D1 and R2, assign existing employees to the correct branch, configure Branch 2 GPS, and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.
