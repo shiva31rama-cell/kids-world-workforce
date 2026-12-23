@@ -1,6 +1,18 @@
 export type LocationFix = { latitude: number; longitude: number; accuracy: number; capturedAt: string };
 export type LocationProgress = (accuracyMeters: number) => void;
 
+/** Only explicit permission denial is terminal; timeout/unavailable readings can recover. */
+export function isFatalLocationError(code: number): boolean {
+  return code === 1; // GeolocationPositionError.PERMISSION_DENIED
+}
+
+export function locationErrorMessage(code: number | null): string {
+  if (code === 1) return "Location permission was denied. Allow location access for this website in your browser settings.";
+  if (code === 3) return "The device could not get a GPS fix before timeout. Turn on Location/GPS, allow browser access, and retry outdoors.";
+  if (code === 2) return "Your device location is temporarily unavailable. Check that Location/GPS is on and retry in an open area.";
+  return "Your device did not return a location. Turn on Location/GPS, allow browser location access, and retry.";
+}
+
 /** Collect successive GPS fixes and retain the most accurate reading. */
 export function captureBestLocation(
   timeoutMs = 22000,
@@ -13,6 +25,7 @@ export function captureBestLocation(
 
   return new Promise((resolve, reject) => {
     let best: GeolocationPosition | null = null;
+    let lastErrorCode: number | null = null;
     let watchId: number | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let settled = false;
@@ -29,7 +42,7 @@ export function captureBestLocation(
       settled = true;
       cleanup();
       if (!best) {
-        reject(new Error("Your device did not return a location. Turn on Location/GPS, allow browser location access, and retry."));
+        reject(new Error(locationErrorMessage(lastErrorCode)));
         return;
       }
       resolve({
@@ -41,19 +54,17 @@ export function captureBestLocation(
     };
 
     const fail = (error: GeolocationPositionError) => {
-      if (best) {
-        finish();
+      if (settled) return;
+      lastErrorCode = error.code;
+      if (!isFatalLocationError(error.code)) {
+        // A transient timeout/unavailable callback must not freeze the first,
+        // low-accuracy reading. Keep the watch alive until a better fix arrives
+        // or the caller's overall timeout expires.
         return;
       }
-      if (settled) return;
       settled = true;
       cleanup();
-      const message = error.code === error.PERMISSION_DENIED
-        ? "Location permission was denied. Allow location access for this website in your browser settings."
-        : error.code === error.TIMEOUT
-          ? "The device could not get a GPS fix. Turn on Location/GPS and try again outdoors."
-          : "Your device location is unavailable. Check that Location/GPS is turned on.";
-      reject(new Error(message));
+      reject(new Error(locationErrorMessage(error.code)));
     };
 
     abortHandler = () => {

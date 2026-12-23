@@ -180,3 +180,13 @@ test("Concurrent first-owner bootstrap inserts exactly one administrator", async
   assert.equal(results.filter(Boolean).length, 1);
   assert.equal(results.filter((created) => !created).length, 1);
 });
+
+
+test("GPS timeout and temporary unavailability do not terminate a location search", async () => {
+  const { isFatalLocationError, locationErrorMessage } = await import("../src/lib/location.ts");
+  assert.equal(isFatalLocationError(1), true);
+  assert.equal(isFatalLocationError(2), false);
+  assert.equal(isFatalLocationError(3), false);
+  assert.match(locationErrorMessage(3), /timeout/i);
+  assert.match(locationErrorMessage(2), /temporarily unavailable/i);
+});
