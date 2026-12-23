@@ -17,7 +17,7 @@ Employee management and face-based attendance for two isolated branch workspaces
 - The server identifies against active, enrolled employees in the selected branch and infers the next action from that employee's daily attendance. A one-use, short-lived challenge is bound to the employee, branch and operator. The operator must visually review the match and explicitly confirm; ambiguous, stale, expired, duplicate or failed matches are not punched.
 - Each single scan obtains a fresh high-accuracy GPS fix. The Worker independently checks its timestamp (within 60 seconds), configured accuracy and uncertainty-aware workplace geofence. The continuous-session GPS monitor remains in source but its auto-punch UI is locked pending biometric validation.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
-- Daily register, monthly employee reports, approved leave/absence requests, holidays, Trash/restore and attendance cleanup.
+- Daily register, monthly employee reports, leave/absence requests, employee-submitted attendance corrections and profile/general requests with Admin approval, holidays, Trash/restore/permanent deletion and attendance cleanup.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
 - Permanent employee deletion requires the exact employee ID plus an audit reason; permanent holiday deletion requires an explicit phrase and audit reason. Only records already in Trash can be permanently removed. This is irreversible and must be used in line with applicable employment/payroll record-retention rules.
 
@@ -25,7 +25,7 @@ Employee management and face-based attendance for two isolated branch workspaces
 
 The application supports **Branch 1** and **Branch 2** with separate employee, attendance, request, holiday, report, activity and settings data. Admins can switch branch workspaces; employee access is resolved from the employee's assigned branch by the Worker. The database schema and rollout steps are documented in [docs/BRANCH-WORKSPACES.md](docs/BRANCH-WORKSPACES.md).
 
-Migration `0009_two_branch_workspaces.sql` is committed but must be reviewed and applied to the intended D1 environment before the new branch UI can operate against production. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
+Migrations `0009_two_branch_workspaces.sql` through `0012_face_descriptor_aad.sql` are additive and must be reviewed and applied in sequence to the intended D1 environment only after a verified backup. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
 
 ## Technology
 
@@ -46,7 +46,7 @@ The Human library is MIT-licensed, but verify the licence of any model weights o
 
 The library author describes its anti-spoof/liveness models as quick checks with room for improvement, not a certified liveness guarantee. Face similarity and GPS are signals, not proof of identity or physical presence. A printed photo, screen replay, recorded video, twins/lookalikes, lighting variation and device differences must be tested. Do not promise that the app is spoof-proof or use the current browser-only signals as the sole basis for payroll or disciplinary decisions.
 
-The server decrypts stored reference descriptors only for comparison and does not send them to the browser. Live camera frames are processed in browser memory; only the live descriptor and GPS fix are sent to the authenticated Worker. During matching, a cropped JPEG preview is held temporarily in page memory: it is released when attendance is saved, or retained locally for Admin review when the employee cannot be identified or processing fails. That failed-scan preview is not uploaded to R2 or persisted in D1. Enrollment reference images are different: the main profile photo and the additional left/right face samples are uploaded to private R2 storage, while their descriptors are encrypted with AES-GCM in D1. Verify actual network traffic and obtain consent for this enrollment-image storage before onboarding employees. The descriptor space remains `human-3.3.6-faceres-720-v1`; front/left/right descriptors remain 1024 values, so these changes do not require a D1 schema migration. The current quality gates and similarity thresholds are provisional and must be calibrated on representative phones and lighting before use in consequential decisions.
+The server decrypts stored reference descriptors only for comparison and does not send them to the browser. Live camera frames are processed in browser memory; only the live descriptor and GPS fix are sent to the authenticated Worker. During matching, a cropped JPEG preview is held temporarily in page memory: it is released when attendance is saved, or retained locally for Admin review when the employee cannot be identified or processing fails. That failed-scan preview is not uploaded to R2 or persisted in D1. Enrollment reference images are different: the main profile photo and the additional left/right face samples are uploaded to private R2 storage, while their descriptors are encrypted with AES-GCM in D1. Verify actual network traffic and obtain consent for this enrollment-image storage before onboarding employees. The descriptor space remains `human-3.3.6-faceres-720-v1`; front/left/right descriptors remain 1024 values. Migration `0012_face_descriptor_aad.sql` adds encryption-version metadata for context-bound AES-GCM authentication. Existing version 1 descriptors remain readable; new enrollments use version 2 bound to employee ID, model version and face view. The current quality gates and similarity thresholds are provisional and must be calibrated on representative phones and lighting before use in consequential decisions.
 
 ## Same-build check across devices
 
@@ -118,14 +118,14 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 
 ## Known work still required
 
-- Automated unit, integration and browser tests; current CI checks TypeScript, build and lint, not end-to-end attendance correctness.
-- Re-enrol every existing employee face template after deploying the `human-3.3.6-faceres-720-v1` preprocessing version.
+- CI now applies all D1 migrations to a local test database and runs focused unit tests, TypeScript, build and lint. API integration, full browser end-to-end and physical-device tests are still incomplete.
+- Check each stored template model version before pilot. Re-enrol only employees whose template version differs from `human-3.3.6-faceres-720-v1`; retain version 1 encryption compatibility until all required migrations and backups are verified.
 - Physical phone testing of live face matching, first-load and cached-load timing, printed-photo and screen/video replay attempts, camera switching and GPS.
 - Calibrate face-size, brightness and blur heuristics on a representative, consented device/image test set.
 - Independent biometric accuracy and presentation-attack evaluation.
 - Evaluate InsightFace, Silent-Face-Anti-Spoofing and DeepFace only after exact model-weight provenance, model licences, inference preprocessing and target-device runtime are verified. See [BIOMETRIC-MODEL-DECISION.md](docs/BIOMETRIC-MODEL-DECISION.md).
 - Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
-- Broader attendance correction and recovery coverage: the current source supports Admin correction of check-in/check-out times with an audit reason, but not every attendance state, employee transfer or payroll-reconciliation correction.
+- Employee-requested attendance-time corrections and phone/address updates now have an Admin approval workflow; broader status, branch-transfer and payroll-reconciliation correction coverage is still incomplete.
 - Confirm retention and recovery handling for exported files and Cloudflare Time Travel snapshots; application-level employee/holiday deletion now removes linked D1 rows and tracked R2 objects while retaining a minimal audit.
 - Storage measurement/monitoring for D1 and R2.
 - Written data retention, consent and offboarding policies.
@@ -159,4 +159,4 @@ The isolated branch `feature/workforce-requirements-implementation` adds the fol
 - The 50–100 employee / 10-minute throughput target has not been measured. The scanner has not passed a 100-person, 10-minute real-device benchmark.
 - Payroll entries currently support recording and reporting; a full advance repayment schedule, statutory payroll/tax calculation, overtime approval workflow and payroll settlement ledger are not included.
 
-Before release, review migrations `0009_two_branch_workspaces.sql` and `0010_staff_categories_shifts_payroll.sql` in the intended environment, back up D1 and R2, assign existing employees to the correct branch, configure Branch 2 GPS, and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.
+Before release, back up D1, R2 and the face-template encryption key; review and apply migrations `0009`–`0012` in sequence; assign existing employees to the correct branch; configure and field-test each branch GPS pin; re-enrol only outdated face-model versions; and complete the acceptance/pilot tests. These migrations have only been applied to the isolated CI local D1 database; they have not been applied to production.

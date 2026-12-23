@@ -17,12 +17,12 @@ This file describes the current source in `feature/workforce-requirements-implem
 | Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
 | Employee portal | Own profile, attendance, requests and monthly report |
-| Requests | Leave and absence-explanation submission and Admin review. Employee-submitted attendance corrections/profile-change requests are not yet implemented. |
+| Requests | Leave and absence-explanation submission plus employee requests for attendance-time corrections, phone/address changes and general workplace support. Requests are branch-scoped, have pending/approved/rejected/cancelled states, optional private evidence and Admin review. Approval updates protected records and creates audit events. |
 | Holidays | Weekly off days and special holidays |
 | Reports | Daily status and monthly employee-level summaries; rate excludes approved leave and approved excused absence |
-| Trash | Soft-delete and restore employees/holidays; face templates and active account access are disabled on employee trashing |
+| Trash | Soft-delete/restore employees and holidays; guarded permanent purge of trashed records; activity-log trash, restore and guarded permanent deletion. Employee purge removes linked private R2 media and dependent attendance/face/request records while retaining a minimal deletion audit. Verify with a restore test before production. |
 | Attendance cleanup | Admin-only, date-range preview and deletion of D1 attendance rows/events for completed dates; separate deletion audit log |
-| Activity | Recent application audit list and export of the recent log |
+| Activity | Branch-scoped audit list, recent export, trash/restore and guarded permanent deletion. Export is not a full database backup. |
 
 ## Important limitations
 
@@ -38,12 +38,12 @@ This file describes the current source in `feature/workforce-requirements-implem
 - GPS can be spoofed on compromised devices and validates the scanner device location, not the employee's physical location.
 - No QR or employee self-punch fallback is offered.
 - No standalone manager role or dashboard exists.
-- The current Trash feature is reversible soft deletion, not permanent erasure.
+- Trash supports restore and guarded permanent deletion. Permanent deletion is destructive and must be tested on a production-like D1/R2 backup before live use; it is not a substitute for a documented retention policy.
 - Attendance cleanup does not provide a complete D1/R2 backup or restore.
 - Activity export covers the recent API result window (currently up to 250 events), not a full database backup.
-- A limited Admin attendance correction route supports check-in/check-out time correction with a reason and audit record; broader status, branch-transfer and payroll reconciliation correction workflows remain incomplete.
-- No complete automated unit, integration or end-to-end test suite.
-- No certified offline mode, multiple workplace support, overnight shifts, breaks, split shifts or full payroll calculation.
+- Admins can directly correct check-in/check-out times with a reason and audit trail. Employees can now request time corrections through the approval workflow; branch-transfer and payroll-reconciliation correction flows remain incomplete.
+- CI now runs D1 migration application, TypeScript project checks, focused unit tests (including request-body caps, timezone/geofence rules and biometric crypto), production build and lint. Route-level integration, browser end-to-end and real-device suites are still incomplete.
+- The product currently supports exactly two fixed branch workspaces. It does not yet support arbitrary workplace counts, certified offline mode, overnight shifts, breaks, split shifts or statutory/full payroll processing.
 
 ## Biometric model integration status
 
@@ -71,7 +71,7 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Verification status
 
-- GitHub Actions currently runs dependency installation, TypeScript project check, production build and ESLint.
+- GitHub Actions runs dependency installation, D1 migration tests, TypeScript project check, focused unit tests, production build and ESLint. The latest biometric-encryption migration commit passed all these jobs.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
