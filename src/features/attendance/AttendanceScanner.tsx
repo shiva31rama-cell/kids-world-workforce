@@ -6,6 +6,7 @@ import {
 import { api, jsonBody } from "@/lib/api";
 import { captureLocation, startLocationMonitor, type LocationFix, type LocationMonitor } from "@/lib/location";
 import { captureLiveFaceDescriptor, prepareFaceRecognition, waitForFaceToLeave, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
+import type { MiniFasNetShadowResult } from "@/lib/minifasnet-shadow";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -55,6 +56,8 @@ type AttendanceReceipt = {
 type ScanDiagnostics = FaceCaptureDiagnostics & {
   gpsMs: number;
   serverMatchMs: number | null;
+  captureId: string;
+  miniFasNetShadow: MiniFasNetShadowResult | { status: "pending" };
 };
 
 type QueueStatus = "queued" | "processing" | "saved" | "saved_unverified" | "unidentified" | "failed" | "already_complete";
@@ -454,6 +457,18 @@ export function AttendanceScanner({
           if (!sessionActiveRef.current || controller.signal.aborted) break;
 
           const id = crypto.randomUUID();
+          setScanDiagnostics({
+            ...faceCapture.diagnostics,
+            gpsMs: locationResult.gpsMs,
+            serverMatchMs: null,
+            captureId: id,
+            miniFasNetShadow: { status: "pending" },
+          });
+          void faceCapture.miniFasNetShadow.then((shadow) => {
+            setScanDiagnostics((current) => current?.captureId === id
+              ? { ...current, miniFasNetShadow: shadow }
+              : current);
+          });
           queueRef.current.push({ id, descriptor: faceCapture.descriptor, fix: locationResult.fix, previewFrame: faceCapture.previewFrame });
           setQueueItems((current) => [
             ...current,
@@ -468,7 +483,6 @@ export function AttendanceScanner({
             maxAccuracyMeters: Number(rules.maxAccuracyMeters) || 35,
             withinGeofence: false,
           });
-          setScanDiagnostics({ ...faceCapture.diagnostics, gpsMs: locationResult.gpsMs, serverMatchMs: null });
           faceScanStartedAt.current = null;
           setFaceScanClockActive(false);
           setStage("ready");
@@ -707,10 +721,18 @@ export function AttendanceScanner({
         maxAccuracyMeters: Number(rules.maxAccuracyMeters) || 35,
         withinGeofence: false,
       });
+      const captureId = crypto.randomUUID();
       setScanDiagnostics({
         ...faceCapture.diagnostics,
         gpsMs,
         serverMatchMs: null,
+        captureId,
+        miniFasNetShadow: { status: "pending" },
+      });
+      void faceCapture.miniFasNetShadow.then((shadow) => {
+        setScanDiagnostics((current) => current?.captureId === captureId
+          ? { ...current, miniFasNetShadow: shadow }
+          : current);
       });
       stop();
 
@@ -1027,6 +1049,24 @@ export function AttendanceScanner({
           </div>
           <p className="mt-2 text-slate-500">Frames analysed: {scanDiagnostics.framesAnalysed} · Average inference: {scanDiagnostics.averageInferenceMs} ms · Slowest frame: {scanDiagnostics.maxInferenceMs} ms · Face crop: {scanDiagnostics.finalQuality.faceWidthPx} × {scanDiagnostics.finalQuality.faceHeightPx} px · Brightness: {scanDiagnostics.finalQuality.brightnessMean} · Sharpness variance: {scanDiagnostics.finalQuality.sharpnessVariance}</p>
           <p className="mt-1 text-[11px] text-slate-500">These timings are diagnostic measurements from this device, not a recognition-confidence score.</p>
+          <div className="mt-3 rounded-xl border border-violet-200 bg-white p-3">
+            <p className="font-bold text-violet-950">MiniFASNet-V2 · shadow-only anti-spoof diagnostic</p>
+            {scanDiagnostics.miniFasNetShadow.status === "pending" ? (
+              <p className="mt-1 text-xs text-slate-600">Loading the pinned model and analysing one captured frame in the background. Attendance does not wait for this result.</p>
+            ) : scanDiagnostics.miniFasNetShadow.status === "ok" ? (
+              <>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                  <p>Live class<br/><strong>{scanDiagnostics.miniFasNetShadow.liveScore?.toFixed(1)}%</strong></p>
+                  <p>Print attack<br/><strong>{scanDiagnostics.miniFasNetShadow.printAttackScore?.toFixed(1)}%</strong></p>
+                  <p>Replay attack<br/><strong>{scanDiagnostics.miniFasNetShadow.replayAttackScore?.toFixed(1)}%</strong></p>
+                </div>
+                <p className="mt-2 text-[11px] text-slate-500">Model load: {scanDiagnostics.miniFasNetShadow.modelLoadMs} ms · Inference: {scanDiagnostics.miniFasNetShadow.inferenceMs} ms</p>
+              </>
+            ) : (
+              <p className="mt-1 text-xs text-amber-800">Shadow model unavailable: {scanDiagnostics.miniFasNetShadow.reason || "No diagnostic result."}</p>
+            )}
+            <p className="mt-2 text-[11px] leading-4 text-violet-800">Research diagnostic only. Scores are not identity probabilities, calibrated risk scores, certified liveness, or attendance decisions. Human 3.3.6 remains the identity-descriptor model for existing employee templates.</p>
+          </div>
         </div>
       )}
 
