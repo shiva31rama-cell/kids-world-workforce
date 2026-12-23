@@ -54,3 +54,12 @@ test("Branch transfer date is interpreted in the branch timezone, not UTC", () =
   assert.equal(branchForWorkDate(employee, history, "2026-05-12", "Asia/Kolkata"), "branch-2");
   assert.equal(branchForWorkDate(employee, history, "2026-05-11", "UTC"), "branch-2");
 });
+
+test("Invalid branch history timestamps do not change the inferred branch", () => {
+  const employee = { branch_id: "branch-2" };
+  const history = [
+    { from_branch_id: null, to_branch_id: "branch-1", changed_at: "2025-01-01T08:00:00.000Z" },
+    { from_branch_id: "branch-1", to_branch_id: "branch-2", changed_at: "not-a-timestamp" },
+  ];
+  assert.equal(branchForWorkDate(employee, history, "2026-12-23", "Asia/Kolkata"), "branch-1");
+});
