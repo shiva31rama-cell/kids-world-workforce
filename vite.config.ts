@@ -5,7 +5,14 @@ import path from "path";
 
 import { nitro } from "nitro/vite";
 
+const buildRef = process.env.GITHUB_REF_NAME || process.env.VITE_BUILD_REF || "local";
+const buildCommit = (process.env.GITHUB_SHA || process.env.VITE_BUILD_SHA || `dev-${Date.now().toString(36)}`).slice(0, 12);
+const appBuildId = `${buildRef}@${buildCommit}`;
+
 export default defineConfig(() => ({
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(appBuildId),
+  },
   server: {
     host: "::",
     port: 8080,
