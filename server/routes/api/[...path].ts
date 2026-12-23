@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -137,11 +137,9 @@ export default defineHandler(async(event:any)=>{
    const supplied=text(b.bootstrapSecret,256);if(!supplied||await sha256Hex(supplied)!==await sha256Hex(env.BOOTSTRAP_SECRET))throw new ApiError(403,"The one-time setup secret is incorrect.");
    const email=text(b.email,254).toLowerCase(),name=text(b.fullName,120);if(!validEmail(email)||name.length<2)throw new ApiError(400,"Enter a valid owner name and email.");
    const pass=await hashPassword(String(b.password||"")),id=randomId(),now=new Date().toISOString();
-   // Keep the first-owner check and insert in one SQLite statement. A separate
-   // SELECT followed by INSERT lets two simultaneous bootstrap requests create
-   // two owner accounts before either request observes the other.
-   const created=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,pass,now,now).run();
-   if(created.meta?.changes!==1)throw new ApiError(409,"The owner account already exists. Initial setup is closed.");
+   // The conditional INSERT is atomic, so concurrent bootstrap requests cannot
+   // create more than one initial owner account.
+   if(!await insertInitialAdmin(db,id,email,name,pass,now))throw new ApiError(409,"The owner account already exists. Initial setup is closed.");
    const setCookie=await createSession(db,id,req);await audit(db,{id,employee_id:null,email,full_name:name,role:"admin",must_change_password:0},"Initial owner created","user",id);
    return json({ok:true,user:{id,email,fullName:name,role:"admin",mustChangePassword:false}},201,{"Set-Cookie":setCookie});
   }

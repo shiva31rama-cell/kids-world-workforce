@@ -152,3 +152,31 @@ test("Version 1 legacy face descriptors remain decryptable during gradual migrat
   assert.equal(legacy.encryptionVersion, 1);
   assert.deepEqual(await decryptFaceDescriptor(legacy.descriptorCiphertext, legacy.descriptorIv, secret, undefined, 1), descriptor);
 });
+
+test("Concurrent first-owner bootstrap inserts exactly one administrator", async () => {
+  let adminExists = false;
+  const db = {
+    prepare(sql: string) {
+      assert.match(sql, /INSERT INTO users[\\s\\S]*SELECT[\\s\\S]*WHERE NOT EXISTS/);
+      return {
+        bind(..._values: unknown[]) {
+          return {
+            async run() {
+              // Model SQLite's serialized atomic write statement.
+              if (adminExists) return { meta: { changes: 0 } };
+              adminExists = true;
+              return { meta: { changes: 1 } };
+            },
+          };
+        },
+      };
+    },
+  };
+  const { insertInitialAdmin } = await import("../server/utils/workforce.ts");
+  const results = await Promise.all([
+    insertInitialAdmin(db, "owner-a", "a@example.test", "Owner A", "hash-a", "2026-12-23T00:00:00.000Z"),
+    insertInitialAdmin(db, "owner-b", "b@example.test", "Owner B", "hash-b", "2026-12-23T00:00:00.000Z"),
+  ]);
+  assert.equal(results.filter(Boolean).length, 1);
+  assert.equal(results.filter((created) => !created).length, 1);
+});

@@ -51,6 +51,12 @@ export function randomId(){return crypto.randomUUID();}
 export async function sha256Hex(v:string){const h=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return Array.from(new Uint8Array(h)).map(x=>x.toString(16).padStart(2,"0")).join("");}
 function b64(bytes:Uint8Array){let s="";bytes.forEach(x=>s+=String.fromCharCode(x));return btoa(s);}
 function unb64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
+export async function insertInitialAdmin(db:any,id:string,email:string,name:string,passwordHash:string,now:string):Promise<boolean>{
+ // SQLite evaluates NOT EXISTS and performs this INSERT as one write statement.
+ // This is safe against concurrent first-owner bootstrap requests.
+ const result=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,passwordHash,now,now).run();
+ return result?.meta?.changes===1;
+}
 export async function hashPassword(password:string){
  if(password.length<12||password.length>128)throw new ApiError(400,"Password must contain between 12 and 128 characters.");
  const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const iterations=100000;
