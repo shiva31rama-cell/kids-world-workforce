@@ -440,22 +440,20 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    const attendanceId=parts[1],body=await readJson<any>(req),reason=text(body.reason,500);
    if(reason.length<12)throw new ApiError(400,"Enter a correction reason of at least 12 characters.");
-   const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=? AND e.branch_id=?").bind(attendanceId,branchId).first();
+   const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name,e.employment_type,e.shift_start_override FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=? AND e.branch_id=?").bind(attendanceId,branchId).first();
    if(!existing)throw new ApiError(404,"Attendance record was not found.");
    const hasIn=Object.prototype.hasOwnProperty.call(body,"checkInTime"),hasOut=Object.prototype.hasOwnProperty.call(body,"checkOutTime");
    if(!hasIn&&!hasOut)throw new ApiError(400,"Change the check-in or check-out time.");
-   const toTimestamp=(value:unknown)=>{
-    if(typeof value!=="string"||value.length!==5||value[2]!==":"||![0,1,3,4].every(index=>value.charCodeAt(index)>=48&&value.charCodeAt(index)<=57)||Number(value.slice(0,2))>23||Number(value.slice(3,5))>59)throw new ApiError(400,"Enter a valid time in HH:MM format.");
-    return new Date(existing.work_date+"T"+value+":00+05:30").toISOString();
-   };
+   const s=await settings(db,branchId),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
+   const toTimestamp=(value:unknown)=>localDateTimeToIso(String(existing.work_date),String(value),timezone);
    const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
    const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
    if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(checkInAt))throw new ApiError(400,"Check-out must be later than check-in.");
-   const s=await settings(db,branchId),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
    if(existing.work_date>today)throw new ApiError(400,"Future attendance records cannot be corrected.");
    if(existing.work_date===today&&(Date.parse(checkInAt)>nowDate.getTime()||(checkOutAt&&Date.parse(checkOutAt)>nowDate.getTime())))throw new ApiError(400,"A corrected time cannot be in the future.");
    if(checkInAt===existing.check_in_at&&checkOutAt===existing.check_out_at)throw new ApiError(400,"No attendance time has changed.");
-   const state=statusForTime(new Date(checkInAt),s?.shift_start||"09:00",Number(s?.late_grace_minutes||0),timezone);
+   const effectiveShiftStart=String(existing.shift_start_override||(existing.employment_type==="part_time"?s?.part_time_shift_start:s?.full_time_shift_start)||s?.shift_start||"09:00");
+   const state=statusForTime(new Date(checkInAt),effectiveShiftStart,Number(s?.late_grace_minutes||0),timezone);
    const before={checkInAt:existing.check_in_at,checkOutAt:existing.check_out_at,state:existing.state};
    const after={checkInAt,checkOutAt,state};
    const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
