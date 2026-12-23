@@ -16,10 +16,10 @@ import { AttendanceScanner } from "@/features/attendance/AttendanceScanner";
 import { Brand, Notice, StatusPill, card, button, outline, field, todayKey, monthKey, labelDate, labelTime } from "@/components/workforce/primitives";
 import type { User, Row } from "@/types/workforce";
 
-const PROFILE_PHOTO_MAX_BYTES = 500 * 1024;
+const PROFILE_PHOTO_MAX_BYTES = 700 * 1024;
 
 /**
- * Front/primary employee photos are limited to 500 KB by the upload API.
+ * Front/primary employee photos are limited to 700 KB by the upload API.
  * Large camera and gallery photos are resized and converted to JPEG in the
  * browser before they are selected for saving. Face-angle samples and
  * supporting documents keep their own separate size limits.
@@ -91,7 +91,7 @@ async function compressProfilePhoto(file: File): Promise<File> {
       }
     }
 
-    throw new Error("This photo could not be reduced below 500 KB. Please choose another photo.");
+    throw new Error("This photo could not be reduced below 700 KB. Please choose another photo.");
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -173,7 +173,7 @@ export default function Index() {
   const startEdit=(employee?:Row)=>{setEditing(employee||null);setEmployeeForm(employee?{employeeCode:employee.employee_code,fullName:employee.full_name,email:employee.email,phone:employee.phone||"",address:employee.address||"",designation:employee.designation||"Employee",joinedOn:employee.joined_on,dailyWage:String((Number(employee.daily_wage_paise||0)/100).toFixed(2)),status:employee.status==="inactive"?"inactive":"active",initialPassword:"",branchId:employee.branch_id||activeBranchId}:{employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:"",branchId:activeBranchId});setProfileFile(null);setCompressingProfile(false);setDocumentFiles([]);setFaceSampleFiles([]);setFaceConsentConfirmed(false);setFormError("");setEmployeeModal(true);};
   const saveEmployee=async(e:React.FormEvent)=>{e.preventDefault();if(editing&&employeeForm.branchId!==String(editing.branch_id||"")){const target=branches.find((item:Row)=>item.id===employeeForm.branchId);if(!window.confirm("Transfer "+editing.full_name+" to "+(target?.name||"the selected branch")+"? New attendance and requests will use the new branch. Existing attendance history will remain in the branch where it was recorded."))return;}setSaving(true);setFormError("");try{
     if(compressingProfile)throw new Error("Wait for the front photo compression to finish.");
-    if(profileFile&&profileFile.size>PROFILE_PHOTO_MAX_BYTES)throw new Error("The front photo must be 500 KB or smaller.");
+    if(profileFile&&profileFile.size>PROFILE_PHOTO_MAX_BYTES)throw new Error("The front photo must be 700 KB or smaller.");
     if(!editing&&!profileFile)throw new Error("Select the employee's front profile photo.");
     if(employeeForm.status==="inactive"&&faceSampleFiles.length)throw new Error("Face samples cannot be enrolled while the employee is Inactive. Set their status to Active first.");
     const wantsFaceEnrollment=employeeForm.status==="active"&&Boolean(profileFile||faceSampleFiles.length);
@@ -673,8 +673,8 @@ export default function Index() {
               <p className="mt-1 text-[11px] text-slate-500">This photo appears on the Team Directory card.</p>
               <input ref={profileUploadInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const selected=e.currentTarget.files?.[0]||null;e.currentTarget.value="";void chooseProfilePhoto(selected);}}/>
               <input ref={profileCameraInput} className="hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="user" onChange={e=>{const selected=e.currentTarget.files?.[0]||null;e.currentTarget.value="";void chooseProfilePhoto(selected);}}/>
-              <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={compressingProfile} className={outline+" min-h-10"} onClick={()=>profileUploadInput.current?.click()}>Upload front photo</button><button type="button" disabled={compressingProfile} className={outline+" min-h-10"} onClick={()=>profileCameraInput.current?.click()}><Camera size={15}/> Take front photo</button></div><p className="mt-2 text-[11px] text-slate-500">{compressingProfile?"Optimizing photo for upload…":"Photos larger than 500 KB are automatically compressed to fit the upload limit."}</p>
-              {profilePreviewUrl?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={profilePreviewUrl} alt="New front profile preview" className="h-20 w-20 rounded-xl object-cover"/><div className="min-w-0"><p className="text-xs font-bold text-emerald-700">New front photo selected</p><p className="truncate text-[11px] text-slate-500">{profileFile?.name} · {profileFile?Math.ceil(profileFile.size/1024):0} KB / 500 KB</p><button type="button" className="mt-1 text-xs font-bold text-rose-700" onClick={()=>setProfileFile(null)}>Remove selection</button></div></div>
+              <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={compressingProfile} className={outline+" min-h-10"} onClick={()=>profileUploadInput.current?.click()}>Upload front photo</button><button type="button" disabled={compressingProfile} className={outline+" min-h-10"} onClick={()=>profileCameraInput.current?.click()}><Camera size={15}/> Take front photo</button></div><p className="mt-2 text-[11px] text-slate-500">{compressingProfile?"Optimizing photo for upload…":"Photos larger than 700 KB are automatically compressed to fit the upload limit."}</p>
+              {profilePreviewUrl?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={profilePreviewUrl} alt="New front profile preview" className="h-20 w-20 rounded-xl object-cover"/><div className="min-w-0"><p className="text-xs font-bold text-emerald-700">New front photo selected</p><p className="truncate text-[11px] text-slate-500">{profileFile?.name} · {profileFile?Math.ceil(profileFile.size/1024):0} KB / 700 KB</p><button type="button" className="mt-1 text-xs font-bold text-rose-700" onClick={()=>setProfileFile(null)}>Remove selection</button></div></div>
                 :editing?.profile_image_key?<div className="mt-3 flex items-center gap-3 rounded-xl bg-slate-50 p-2"><img src={"/api/files?key="+encodeURIComponent(editing.profile_image_key)} alt="Saved front profile" className="h-20 w-20 rounded-xl object-cover"/><div><p className="text-xs font-bold text-slate-800">Saved primary photo</p><p className="text-[11px] text-slate-500">Upload a replacement only when needed.</p></div></div>
                 :<p className="mt-3 text-xs text-slate-500">No front photo selected.</p>}
             </div>
