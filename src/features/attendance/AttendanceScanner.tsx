@@ -57,7 +57,7 @@ type ScanDiagnostics = FaceCaptureDiagnostics & {
   serverMatchMs: number | null;
 };
 
-type QueueStatus = "queued" | "processing" | "saved" | "saved_unverified" | "unidentified" | "failed";
+type QueueStatus = "queued" | "processing" | "saved" | "saved_unverified" | "unidentified" | "failed" | "already_complete";
 type QueueItem = {
   id: string;
   status: QueueStatus;
@@ -226,6 +226,17 @@ export function AttendanceScanner({
       });
 
       if (!match.matched) {
+        if (match.reasonCode === "already_complete" && match.employee?.id) {
+          const completedEmployee = match.employee as Pick<EmployeeMatch, "id" | "employeeCode" | "fullName">;
+          seenEmployeeIdsRef.current.add(completedEmployee.id);
+          updateQueueItem(job.id, {
+            status: "already_complete",
+            employeeName: completedEmployee.fullName,
+            employeeCode: completedEmployee.employeeCode,
+            message: "This employee has already completed both attendance actions today. No new event was created and no review image was retained.",
+          });
+          return;
+        }
         const previewUrl = job.previewFrame ? URL.createObjectURL(job.previewFrame) : undefined;
         if (previewUrl) previewUrlsRef.current.add(previewUrl);
         updateQueueItem(job.id, {
@@ -261,10 +272,22 @@ export function AttendanceScanner({
         message: `Unique match found. Saving ${eventType === "check_in" ? "check-in" : "check-out"}…`,
       });
 
-      const saved = await api<ScanResult>("operator/face-confirm", {
-        method: "POST",
-        body: jsonBody({ ...fix, confirmationToken: match.confirmationToken }),
-      });
+      const confirmationBody = jsonBody({ ...fix, confirmationToken: match.confirmationToken });
+      let saved: ScanResult;
+      try {
+        saved = await api<ScanResult>("operator/face-confirm", { method: "POST", body: confirmationBody });
+      } catch (firstError) {
+        // Retrying the same one-use challenge is safe: the Worker returns the
+        // original event if the first request committed but its response was lost.
+        const status = firstError && typeof firstError === "object" && "status" in firstError
+          ? Number((firstError as { status?: unknown }).status)
+          : null;
+        const retryable = status === null || status === 408 || status === 429 || status >= 500;
+        if (!retryable) throw firstError;
+        updateQueueItem(job.id, { status: "processing", message: "Connection interrupted. Safely retrying the same attendance confirmation…" });
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        saved = await api<ScanResult>("operator/face-confirm", { method: "POST", body: confirmationBody });
+      }
 
       let receipt: AttendanceReceipt | null = null;
       try {
@@ -939,7 +962,7 @@ export function AttendanceScanner({
                       </div>}
                     </div>
                     <span className={"shrink-0 rounded-full px-2 py-1 font-bold " + (
-                      item.status === "saved" ? "bg-emerald-100 text-emerald-800" :
+                      item.status === "saved" || item.status === "already_complete" ? "bg-emerald-100 text-emerald-800" :
                       item.status === "queued" || item.status === "processing" ? "bg-blue-100 text-blue-800" :
                       item.status === "unidentified" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"
                     )}>{item.status.replace("_", " ")}</span>
