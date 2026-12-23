@@ -42,3 +42,15 @@ test("Workplace GPS is configured only when both finite coordinates exist", () =
   assert.equal(hasConfiguredWorkplaceLocation({ latitude: "16.5", longitude: "81.5" }), false);
   assert.equal(hasConfiguredWorkplaceLocation({ latitude: Number.NaN, longitude: 81 }), false);
 });
+
+test("Branch transfer date is interpreted in the branch timezone, not UTC", () => {
+  const employee = { branch_id: "branch-2" };
+  const history = [
+    { from_branch_id: null, to_branch_id: "branch-1", changed_at: "2025-01-01T08:00:00.000Z" },
+    { from_branch_id: "branch-1", to_branch_id: "branch-2", changed_at: "2026-05-11T20:00:00.000Z" },
+  ];
+  // 20:00 UTC on May 11 is 01:30 on May 12 in India.
+  assert.equal(branchForWorkDate(employee, history, "2026-05-11", "Asia/Kolkata"), "branch-1");
+  assert.equal(branchForWorkDate(employee, history, "2026-05-12", "Asia/Kolkata"), "branch-2");
+  assert.equal(branchForWorkDate(employee, history, "2026-05-11", "UTC"), "branch-2");
+});

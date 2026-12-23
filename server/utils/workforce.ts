@@ -55,11 +55,21 @@ export async function getSessionUser(db:any,req:Request):Promise<AuthUser|null>{
 export async function requireUser(db:any,req:Request):Promise<AuthUser>{const user=await getSessionUser(db,req);if(!user)throw new ApiError(401,"Please sign in to continue.");return user;}
 export function requireAdmin(user:AuthUser){if(user.role!=="admin")throw new ApiError(403,"Administrator permission is required.");}
 export async function audit(db:any,user:AuthUser|null,action:string,type:string,id:string|null,details:unknown={}){await db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,?,?,?,?,?,?)").bind(randomId(),user?.id||null,user?.full_name||"System",action,type,id,JSON.stringify(details),new Date().toISOString(),user?.branch_id||null).run();}
-export function branchForWorkDate(employee:{branch_id?:string|null},history:Array<{from_branch_id?:string|null;to_branch_id:string;changed_at:string}>,date:string):string|null{
+function dateInZone(timestamp:string,timeZone:string):string{
+ const instant=new Date(timestamp);
+ if(!Number.isFinite(instant.getTime()))return String(timestamp).slice(0,10);
+ const format=(zone:string)=>{
+  const parts=new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(instant);
+  const values:Record<string,string>={};for(const part of parts)values[part.type]=part.value;
+  return `${values.year}-${values.month}-${values.day}`;
+ };
+ try{return format(timeZone||"Asia/Kolkata");}catch{return format("Asia/Kolkata");}
+}
+export function branchForWorkDate(employee:{branch_id?:string|null},history:Array<{from_branch_id?:string|null;to_branch_id:string;changed_at:string}>,date:string,timeZone="Asia/Kolkata"):string|null{
  if(!history.length)return employee.branch_id?String(employee.branch_id):null;
  const initial=history.find(entry=>!entry.from_branch_id);
  let current=String(initial?.to_branch_id||history[0]?.from_branch_id||history[0]?.to_branch_id||employee.branch_id||"");
- for(const entry of history){if(entry.from_branch_id&&date>=String(entry.changed_at||"").slice(0,10))current=String(entry.to_branch_id);}
+ for(const entry of history){if(entry.from_branch_id&&date>=dateInZone(String(entry.changed_at||""),timeZone))current=String(entry.to_branch_id);}
  return current||null;
 }
 export function hasConfiguredWorkplaceLocation(settings:{latitude?:unknown;longitude?:unknown}|null|undefined):boolean{
