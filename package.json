@@ -10,9 +10,9 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "start": "node .output/server/index.mjs",
-    "deploy": "pnpm build && pnpm dlx wrangler deploy",
-    "db:migrate:local": "pnpm dlx wrangler d1 migrations apply kids-world-workforce --local",
-    "db:migrate:remote": "pnpm dlx wrangler d1 migrations apply kids-world-workforce --remote",
+    "deploy": "node scripts/check-deploy-branch.mjs && pnpm build && pnpm exec wrangler deploy",
+    "db:migrate:local": "pnpm exec wrangler d1 migrations apply kids-world-workforce --local",
+    "db:migrate:remote": "pnpm exec wrangler d1 migrations apply kids-world-workforce --remote",
     "typecheck": "tsc -b"
   },
   "dependencies": {
