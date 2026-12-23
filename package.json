@@ -10,10 +10,11 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "start": "node .output/server/index.mjs",
-    "deploy": "pnpm build && pnpm dlx wrangler deploy",
-    "db:migrate:local": "pnpm dlx wrangler d1 migrations apply kids-world-workforce --local",
-    "db:migrate:remote": "pnpm dlx wrangler d1 migrations apply kids-world-workforce --remote",
-    "typecheck": "tsc -b"
+    "deploy": "node scripts/check-deploy-branch.mjs && pnpm build && pnpm exec wrangler deploy",
+    "db:migrate:local": "pnpm exec wrangler d1 migrations apply kids-world-workforce --local",
+    "db:migrate:remote": "pnpm exec wrangler d1 migrations apply kids-world-workforce --remote",
+    "typecheck": "tsc -b",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",
@@ -84,10 +85,12 @@
     "eslint-plugin-react-hooks": "^5.1.0-rc.0",
     "eslint-plugin-react-refresh": "^0.4.9",
     "globals": "^15.9.0",
+    "miniflare": "^4.20260730.0",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.11",
     "typescript": "^5.5.3",
     "typescript-eslint": "^8.0.1",
-    "vite": "^8.0.0"
+    "vite": "^8.0.0",
+    "wrangler": "4.173.1"
   }
 }

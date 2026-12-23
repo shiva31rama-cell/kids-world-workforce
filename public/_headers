@@ -1,0 +1,10 @@
+# Keep the app shell fresh so devices do not retain an older HTML entry point.
+/
+  Cache-Control: no-store
+
+/index.html
+  Cache-Control: no-store
+
+# Vite emits content-hashed asset names; those files are safe to cache immutably.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
