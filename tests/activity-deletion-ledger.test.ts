@@ -70,7 +70,7 @@ test("permanent activity deletion writes a durable append-only ledger before del
              deleted_by,deleted_by_name,reason
       FROM activity_deletion_ledger WHERE id=?
     `).get("ledger-1");
-    assert.deepEqual(ledger, {
+    assert.deepEqual({ ...ledger }, {
       target_event_id: "event-1",
       target_action: "Employee profile changed",
       target_entity_type: "employee",
