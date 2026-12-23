@@ -373,6 +373,9 @@ export default defineHandler(async(event:any)=>{
     if(nextWagePaise!==Number(e.daily_wage_paise||0)){
      updateStatements.push(db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) VALUES(?,?,?,?,?,?,?)").bind(randomId(),id,nextBranchId,nextWagePaise,todayInZone((await settings(db,nextBranchId))?.timezone||"Asia/Kolkata"),user.id,now));
     }
+    if(String(e.branch_id||"")!==nextBranchId){
+     updateStatements.push(db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND revoked_at IS NULL").bind(now,id));
+    }
     results=await db.batch(updateStatements);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.email/i.test(error.message)){
