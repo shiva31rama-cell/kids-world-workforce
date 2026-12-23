@@ -1,6 +1,6 @@
 # Engineering hardening and reference patterns
 
-**Scope:** Kids World Workforce, branch `feature/workforce-requirements-implementation`. This is an engineering hardening record, not a production-security certification.
+**Scope:** Kids World Workforce, branch `feature/production-hardening`. This is an engineering hardening record, not a production-security certification.
 
 ## External reference patterns
 
