@@ -51,6 +51,12 @@ This file describes the current source in `feature/production-hardening`. A sour
 - InsightFace source code is MIT, while published pretrained model packs are non-commercial research only unless separately licensed. DeepFace is an MIT framework, but wrapped recognition/detector models carry their own licences. Silent-Face-Anti-Spoofing source is Apache 2.0; each converted ONNX artifact still requires provenance, checksum, preprocessing and target-device validation.
 - MiniFASNet-V2 artifact revision, checksum, preprocessing, data path and licence caveats are documented in [BIOMETRIC-MODEL-DECISION.md](BIOMETRIC-MODEL-DECISION.md). The adapter's public model artifact is downloaded and checksum-verified; the live frame remains on-device. Do not promote it to a pass/fail attendance rule without independent evaluation.
 
+## Production hardening additions (migration 0014)
+
+- Employee Trash writes R2 media-cleanup jobs in the same D1 batch as the Trash transition. The Admin Trash view retries pending object deletion and leaves failures queued for another attempt.
+- Permanent activity deletion copies the original action, entity, timestamp, administrator and reason into an append-only D1 ledger before deleting the trashed event. SQLite triggers reject ordinary UPDATE and DELETE operations against that ledger.
+- The ledger insert and employee face-confirmation eligibility queries are covered by focused SQLite tests; API-level concurrency, Cloudflare D1/R2 integration and production restore tests remain required.
+
 ## Biometric descriptor encryption hardening (added with migration 0012)
 
 - New face templates and left/right samples use AES-GCM additional authenticated data bound to employee ID, model version, face view and encryption version.
@@ -75,11 +81,11 @@ This is an application-level request workflow, not a statutory HR grievance syst
 - Requests are tied to the authenticated employee and server-selected branch. The employee can see and cancel only their own pending requests.
 - Admin can review requests only in the selected branch. Approval asks for the actual payment date, writes a single active `employee_advances` payroll record and links it to the request in a D1 batch. Repeated approval cannot create a second advance.
 - Rejection and approval store reviewer, review timestamp, note and an audit event. A request approval is not itself proof that the money was physically paid; the Admin must enter the actual payment date after disbursement.
-- Focused unit tests cover rupee-to-paise conversion, precision and invalid/over-limit values. The D1 CI migration job applies migration 0013 to its isolated test database.
+- Focused unit tests cover rupee-to-paise conversion, precision and invalid/over-limit values. The D1 CI migration job applies migrations through 0014 to its isolated test database.
 
 ## Verification status
 
-- GitHub Actions run 51371899942 (`feature/production-hardening`) passed on commit `09a8f92876feeef16131590077a61a883389cf11` passed on commit 93d4563e525665601d35030a5063bfd1a120cb6c: dependency installation, D1 migration tests through 0014, TypeScript, 25 focused unit tests, production build and ESLint.
+- GitHub Actions run 51371899942 passed on commit `09a8f92876feeef16131590077a61a883389cf11`: dependency installation, D1 migrations through 0014, TypeScript, focused unit tests, production build and ESLint. Later hardening commits are being re-verified separately.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
