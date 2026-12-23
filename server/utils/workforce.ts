@@ -2,6 +2,15 @@ export type AuthUser = { id:string; employee_id:string|null; email:string; full_
 export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string; FACE_TEMPLATE_ENCRYPTION_KEY?:string };
 export class ApiError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 
+/** Parameterized insert used when an Admin permanently removes a trashed activity event. */
+export const ACTIVITY_DELETION_LEDGER_INSERT_SQL = `INSERT INTO activity_deletion_ledger(
+ id,branch_id,target_event_id,target_action,target_entity_type,target_created_at,
+ deleted_by,deleted_by_name,reason,deleted_at
+)
+SELECT ?,branch_id,id,action,entity_type,created_at,?,?,?,?
+FROM audit_events
+WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL`;
+
 export function getEnv(event:any):AppEnv {
  const env=event?.req?.runtime?.cloudflare?.env ?? event?.context?.cloudflare?.env;
  if(!env) throw new ApiError(503,"Cloudflare runtime bindings are unavailable. Check the Nitro Cloudflare configuration.");
