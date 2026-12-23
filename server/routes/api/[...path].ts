@@ -14,6 +14,12 @@ async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>
  if(!selected)throw new ApiError(400,"Select a valid active branch before opening this workspace.");
  return String(selected.id);
 }
+async function requireAttendanceOperator(db:any,user:any,branchId:string){
+ if(user.role==="admin")return;
+ if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an administrator or the branch's authorized attendance operator can use the scanner.");
+ const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
+ if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
+}
 function branchForWorkDate(employee:any,history:any[],date:string):string|null{
  if(!history.length)return employee.branch_id?String(employee.branch_id):null;
  const initial=history.find((entry:any)=>!entry.from_branch_id);
@@ -144,7 +150,8 @@ export default defineHandler(async(event:any)=>{
    await db.prepare("DELETE FROM login_attempts WHERE ip_hash=?").bind(ipHash).run();
    const setCookie=await createSession(db,u.id,req);
    const employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:employee?.branch_id||null,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}},200,{"Set-Cookie":setCookie});
+   const canOperateAttendance=u.role==="admin"||Boolean(employee?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,employee.branch_id).first());
+   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:employee?.branch_id||null,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
@@ -154,7 +161,8 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="auth/me"){
    const u=await getSessionUser(db,req);if(!u)throw new ApiError(401,"You are not signed in.");
    const e=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId:e?.branch_id||null,branchName:e?.branch_name||null,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password)}});
+   const canOperateAttendance=u.role==="admin"||Boolean(e?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,e.branch_id).first());
+   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId:e?.branch_id||null,branchName:e?.branch_name||null,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance:Boolean(canOperateAttendance)}});
   }
   if(method==="POST"&&path==="auth/change-password"){assertSameOrigin(req);
    const u=await requireUser(db,req),b=await readJson<any>(req),row=await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first();
@@ -306,10 +314,27 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);
    throw new ApiError(410,"QR attendance has been retired. Use face attendance from the central scanner.");
   }
-  // Employee logins never receive centralized scanning permissions. Admin credentials are used for the single scanner.
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&(method==="PUT"||method==="DELETE")){
    requireAdmin(user);
-   throw new ApiError(410,"Central attendance scanning is available only through an Admin account.");
+   const employeeId=parts[1],employee=await db.prepare("SELECT id,branch_id,status,deleted_at FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
+   if(!employee||employee.deleted_at||employee.status!=="active")throw new ApiError(404,"Only an active employee in this branch can be the attendance operator.");
+   const account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
+   if(!account)throw new ApiError(409,"This employee needs an active login before operator access can be granted.");
+   const now=new Date().toISOString();
+   if(method==="PUT"){
+    try{
+     await db.prepare("INSERT INTO attendance_operator_access(user_id,granted_by,granted_at,revoked_at,branch_id) VALUES(?,?,?,NULL,?) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL,branch_id=excluded.branch_id").bind(account.id,user.id,now,branchId).run();
+    }catch(error){
+     if(String(error).includes("idx_single_active_attendance_operator_per_branch")||String(error).includes("UNIQUE constraint failed: attendance_operator_access.branch_id"))throw new ApiError(409,"This branch already has an active attendance operator. Revoke that operator first.");
+     throw error;
+    }
+    await audit(db,user,"Attendance operator access granted","attendance_operator",String(account.id),{employeeId,branchId});
+    return json({ok:true,granted:true,branchId,employeeId});
+   }
+   const revoked=await db.prepare("UPDATE attendance_operator_access SET revoked_at=? WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(now,account.id,branchId).run();
+   if(revoked.meta?.changes!==1)throw new ApiError(404,"This employee does not have active attendance operator access in this branch.");
+   await audit(db,user,"Attendance operator access revoked","attendance_operator",String(account.id),{employeeId,branchId});
+   return json({ok:true,revoked:true,branchId,employeeId});
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);
@@ -419,7 +444,7 @@ export default defineHandler(async(event:any)=>{
    throw new ApiError(403,"Employees cannot submit their own attendance. Use the central face attendance scanner.");
   }
   if(method==="GET"&&parts.length===3&&parts[0]==="attendance"&&parts[1]==="receipt"){
-   requireAdmin(user);
+   await requireAttendanceOperator(db,user,branchId);
    const eventId=text(parts[2],100);
    if(!eventId)throw new ApiError(400,"An attendance event reference is required.");
    const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ad.id attendance_id FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date WHERE ae.id=? AND e.branch_id=? AND ae.branch_id=? AND ad.branch_id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId,branchId,branchId,branchId).first();
@@ -429,7 +454,7 @@ export default defineHandler(async(event:any)=>{
    return json({verified:true,attendanceId:row.attendance_id,eventId:row.event_id,eventType:row.event_type,workDate:row.work_date,occurredAt:row.occurred_at,employeeCode:row.employee_code,employeeName:row.full_name,gpsAccuracyMeters:Number(row.accuracy_meters),distanceMeters:Math.round(Number(row.distance_meters)),operatorName:auditRow.actor_name,auditAction:auditRow.action,auditAt:auditRow.created_at});
   }
   if(method==="POST"&&path==="operator/face-match"){
-   requireAdmin(user);
+   await requireAttendanceOperator(db,user,branchId);
    const body=await readJson<any>(req);
    const descriptor=body.descriptor;
    if(!Array.isArray(descriptor)||descriptor.length!==FACE_DESCRIPTOR_LENGTH||!descriptor.every((value:any)=>Number.isFinite(Number(value))&&Math.abs(Number(value))<=10))throw new ApiError(400,"A valid live face descriptor is required.");
@@ -529,7 +554,7 @@ export default defineHandler(async(event:any)=>{
    return json({matched:true,employee:best.employee,eventType:kind,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
   if(method==="POST"&&path==="operator/face-confirm"){
-   requireAdmin(user);
+   await requireAttendanceOperator(db,user,branchId);
    const body=await readJson<any>(req),ticket=text(body.confirmationToken,100);
    if(ticket.length<32||ticket.length>100)throw new ApiError(400,"Face confirmation token is invalid. Scan the employee again.");
    const tokenHash=await sha256Hex(ticket),now=new Date(),timestamp=now.toISOString();
