@@ -597,9 +597,9 @@ export default defineHandler(async(event:any)=>{
         :await db.prepare("SELECT id FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first()
     :null;
    if(!targetEmployee)throw new ApiError(404,"Employee was not found, is Inactive, or is in Trash.");
-   const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument||isFaceSample?5*1024*1024:purpose==="profile"?500*1024:4*1024*1024;
+   const isDocument=purpose==="employee-document",isFaceSample=purpose==="face-sample",viewType=text(form.get("viewType"),12),maxBytes=isDocument||isFaceSample?5*1024*1024:purpose==="profile"?700*1024:4*1024*1024;
    if(isFaceSample&&!["left","right","other"].includes(viewType))throw new ApiError(400,"Choose a left, right or additional face view.");
-   if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 500 KB or smaller.":"The uploaded file is too large.");
+   if(file.size>maxBytes)throw new ApiError(413,isDocument?"Documents must be 5 MB or smaller.":purpose==="profile"?"Profile photos must be 700 KB or smaller.":"The uploaded file is too large.");
    const bytes=new Uint8Array(await file.arrayBuffer());
    const jpeg=file.type==="image/jpeg"&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
    const png=file.type==="image/png"&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
