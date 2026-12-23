@@ -253,3 +253,36 @@ test("GPS attendance capture rejects a fix that is worse than the branch accurac
     else Reflect.deleteProperty(navigator, "geolocation");
   }
 });
+
+
+test("GPS permission denial stops the shared monitor and clears its watch", async () => {
+  const { startLocationMonitor } = await import("../src/lib/location.ts");
+  const originalDescriptor = Object.getOwnPropertyDescriptor(navigator, "geolocation");
+  let errorCallback: PositionErrorCallback | undefined;
+  let clearCount = 0;
+  const geolocation = {
+    watchPosition(_success: PositionCallback, error: PositionErrorCallback) {
+      errorCallback = error;
+      return 44;
+    },
+    clearWatch(id: number) {
+      assert.equal(id, 44);
+      clearCount += 1;
+    },
+  };
+  Object.defineProperty(navigator, "geolocation", { configurable: true, value: geolocation });
+  try {
+    const monitor = startLocationMonitor();
+    const pending = monitor.getFix(35, 500);
+    assert.ok(errorCallback);
+    errorCallback!({ code: 1, message: "permission denied" } as GeolocationPositionError);
+    await assert.rejects(pending, /permission was denied/i);
+    assert.equal(clearCount, 1);
+    await assert.rejects(monitor.getFix(35, 500), /monitor is stopped/i);
+    monitor.stop();
+    assert.equal(clearCount, 1);
+  } finally {
+    if (originalDescriptor) Object.defineProperty(navigator, "geolocation", originalDescriptor);
+    else Reflect.deleteProperty(navigator, "geolocation");
+  }
+});

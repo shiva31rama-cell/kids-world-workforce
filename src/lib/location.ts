@@ -199,9 +199,13 @@ export function startLocationMonitor(onProgress?: LocationProgress): LocationMon
   };
 
   const handleError = (error: GeolocationPositionError) => {
-    if (error.code === error.PERMISSION_DENIED) {
-      const message = "Location permission was denied. Allow location access for this website and restart attendance.";
+    if (isFatalLocationError(error.code)) {
+      stopped = true;
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+      const message = locationErrorMessage(error.code);
       for (const waiter of Array.from(waiters)) rejectWaiter(waiter, new Error(message));
+      return;
     }
     // Position-unavailable and timeout errors are transient on some phones.
     // Keep the watch alive and let each waiter reach its own bounded timeout.
