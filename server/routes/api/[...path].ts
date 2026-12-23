@@ -135,10 +135,13 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="setup/bootstrap"){assertSameOrigin(req);
    const b=await readJson<any>(req);if(!env.BOOTSTRAP_SECRET)throw new ApiError(503,"Set BOOTSTRAP_SECRET before creating the first owner.");
    const supplied=text(b.bootstrapSecret,256);if(!supplied||await sha256Hex(supplied)!==await sha256Hex(env.BOOTSTRAP_SECRET))throw new ApiError(403,"The one-time setup secret is incorrect.");
-   if(Number((await db.prepare("SELECT COUNT(*) count FROM users WHERE role='admin'").first())?.count||0)>0)throw new ApiError(409,"The owner account already exists.");
    const email=text(b.email,254).toLowerCase(),name=text(b.fullName,120);if(!validEmail(email)||name.length<2)throw new ApiError(400,"Enter a valid owner name and email.");
    const pass=await hashPassword(String(b.password||"")),id=randomId(),now=new Date().toISOString();
-   await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,NULL,?,?,'admin',?,1,0,?,?)").bind(id,email,name,pass,now,now).run();
+   // Keep the first-owner check and insert in one SQLite statement. A separate
+   // SELECT followed by INSERT lets two simultaneous bootstrap requests create
+   // two owner accounts before either request observes the other.
+   const created=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,pass,now,now).run();
+   if(created.meta?.changes!==1)throw new ApiError(409,"The owner account already exists. Initial setup is closed.");
    const setCookie=await createSession(db,id,req);await audit(db,{id,employee_id:null,email,full_name:name,role:"admin",must_change_password:0},"Initial owner created","user",id);
    return json({ok:true,user:{id,email,fullName:name,role:"admin",mustChangePassword:false}},201,{"Set-Cookie":setCookie});
   }
