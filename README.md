@@ -125,7 +125,7 @@ D1 data and R2 files use separate storage quotas. Employee photos and documents 
 - Independent biometric accuracy and presentation-attack evaluation.
 - Evaluate InsightFace, Silent-Face-Anti-Spoofing and DeepFace only after exact model-weight provenance, model licences, inference preprocessing and target-device runtime are verified. See [BIOMETRIC-MODEL-DECISION.md](docs/BIOMETRIC-MODEL-DECISION.md).
 - Stronger server-verifiable liveness; current client-side liveness is not tamper-resistant.
-- Attendance correction workflow and safe recovery if a scan fails or is recorded incorrectly.
+- Broader attendance correction and recovery coverage: the current source supports Admin correction of check-in/check-out times with an audit reason, but not every attendance state, employee transfer or payroll-reconciliation correction.
 - Confirm retention and recovery handling for exported files and Cloudflare Time Travel snapshots; application-level employee/holiday deletion now removes linked D1 rows and tracked R2 objects while retaining a minimal audit.
 - Storage measurement/monitoring for D1 and R2.
 - Written data retention, consent and offboarding policies.
@@ -146,6 +146,7 @@ The isolated branch `feature/workforce-requirements-implementation` adds the fol
 - Branch settings support separate Full-time and Part-time shift windows, late grace minutes and a branch-level fixed deduction amount per late day. Shift start is used to determine late status at check-in.
 - Daily, weekly and monthly admin report ranges, category filtering and Excel payroll export are available. Employee reports remain scoped to the signed-in employee.
 - Admin payroll actions record overtime minutes/rate, employee advances and explicit additions/deductions. Reports show earned wages, overtime, late deductions, advances, adjustments and net pay. Daily wage changes are effective-dated so previous reports retain earlier rates.
+- Employees also see an earnings snapshot on their attendance dashboard, with a link to the detailed monthly attendance/payroll report. Late-deduction amounts are read from the check-in event metadata for new face-attendance entries so a later Admin rate change does not rewrite that earlier punch's deduction.
 - Front profile photos are automatically compressed in the browser to a maximum of 700 KiB and the upload API enforces the same limit.
 
 ### Important attendance and release limits
