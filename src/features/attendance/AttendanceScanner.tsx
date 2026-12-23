@@ -7,6 +7,7 @@ import { api, jsonBody } from "@/lib/api";
 import { captureLocation, startLocationMonitor, type LocationFix, type LocationMonitor } from "@/lib/location";
 import { captureLiveFaceDescriptor, prepareFaceRecognition, waitForFaceToLeave, type FaceCaptureDiagnostics, type LiveFaceProgressUpdate } from "@/lib/face-recognition";
 import type { MiniFasNetShadowResult } from "@/lib/minifasnet-shadow";
+import { FACE_IDENTITY_MODEL_VERSION, FACE_ANTI_SPOOF_MODEL_VERSION } from "@/lib/build-info";
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
@@ -882,6 +883,7 @@ export function AttendanceScanner({
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 lg:col-span-2">
           {modelReady ? <span className="font-semibold text-emerald-700">Face engine ready · model cached on this device</span> : <span className="font-semibold text-slate-700">Preparing face engine · first load downloads and compiles the face models</span>}
           <span className="ml-1">The first scan may take longer; later scans reuse the prepared model.</span>
+          <p className="mt-1 text-[10px] leading-4 text-slate-500">Identity: {FACE_IDENTITY_MODEL_VERSION} · Anti-spoof: {FACE_ANTI_SPOOF_MODEL_VERSION}</p>
         </div>
         <div className="space-y-3">
           <div className="relative overflow-hidden rounded-3xl border border-slate-800 bg-slate-950">
