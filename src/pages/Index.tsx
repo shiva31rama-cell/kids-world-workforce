@@ -166,7 +166,7 @@ export default function Index() {
       setCompressingProfile(false);
     }
   };
-  const login=async(email:string,password:string)=>{const result=await api<any>("auth/login",{method:"POST",body:jsonBody({email,password})});setUser(result.user);setPage(result.user.role==="admin"?"Overview":"My Attendance");};
+  const login=async(email:string,password:string,accessMode:"attendance"|"employee"|"admin")=>{const result=await api<any>("auth/login",{method:"POST",body:jsonBody({email,password})});const signedIn=result.user as User;if(accessMode==="admin"&&signedIn.role!=="admin")throw new Error("This account is not an administrator account. Choose Employee or Staff Attendance.");if(accessMode==="employee"&&signedIn.role!=="employee")throw new Error("This is an administrator account. Choose Admin or Staff Attendance.");if(accessMode==="attendance"&&signedIn.role!=="admin"&&!signedIn.canOperateAttendance)throw new Error("This employee has not been authorized as the attendance operator. Ask the Admin to grant Staff Attendance access.");setUser(signedIn);setPage(accessMode==="attendance"?"Scanner":signedIn.role==="admin"?"Overview":"My Attendance");};
   const bootstrap=async(value:any)=>{const result=await api<any>("setup/bootstrap",{method:"POST",body:jsonBody(value)});setUser(result.user);setPage("Overview");};
   const logout=async()=>{try{await api("auth/logout",{method:"POST",body:"{}"});}catch{}setUser(null);setPayload(null);setPage("Overview");};
   const changePassword=async(currentPassword:string,newPassword:string)=>{await api("auth/change-password",{method:"POST",body:jsonBody({currentPassword,newPassword})});setUser(u=>u?{...u,mustChangePassword:false}:u);showNotice("Password updated successfully.");};
@@ -317,6 +317,7 @@ export default function Index() {
   const navigation=admin?[
     ["Overview",LayoutDashboard],["Employees",Users],["Team Directory",Users],["Scanner",ScanLine],["Attendance",Clock3],["Requests",CalendarDays],["Holidays",CalendarDays],["Reports",FileBarChart],["Settings",Settings],["Trash",Trash2],["Attendance cleanup",Database],["Activity",Activity]
   ] as const:[
+    ...(user.canOperateAttendance?[["Scanner",ScanLine] as const]:[]),
     ["My Attendance",Clock3],["My Requests",CalendarDays],["Monthly Report",FileBarChart],["My Profile",UserRound]
   ] as const;
   const heading=page==="Overview"?"Business overview":page==="Employees"?"Employee management":page==="Team Directory"?"Team directory":page==="Attendance"?"Attendance records":page==="Scanner"?"Central attendance scanner":page==="My Attendance"?"My attendance":page==="Requests"?"Leave and absence requests":page==="My Requests"?"My requests":page==="Holidays"?"Holiday calendar":page==="Reports"?"Monthly attendance report":page==="Monthly Report"?"My attendance history":page==="Settings"?"Business settings":page==="Trash"?"Trash and restore":page==="Attendance cleanup"?"Attendance cleanup":"Activity log";
@@ -561,7 +562,7 @@ export default function Index() {
           </div>
         </section>}
         {page==="Attendance cleanup"&&admin&&<AttendanceDataManagement onNotice={showNotice}/>} 
-        {page==="Scanner"&&admin&&<AttendanceScanner employee={attendanceTarget?{id:attendanceTarget.id,employeeCode:attendanceTarget.employee_code,fullName:attendanceTarget.full_name,designation:attendanceTarget.designation||"Employee",profileImageUrl:attendanceTarget.profile_image_key?"/api/files?key="+encodeURIComponent(attendanceTarget.profile_image_key):null}:undefined} onDone={refresh} onCancel={()=>{const returnPage=attendanceTarget?"Employees":"Overview";setAttendanceTarget(null);setPage(returnPage);}}/>} 
+        {page==="Scanner"&&(admin||user.canOperateAttendance)&&<AttendanceScanner employee={attendanceTarget?{id:attendanceTarget.id,employeeCode:attendanceTarget.employee_code,fullName:attendanceTarget.full_name,designation:attendanceTarget.designation||"Employee",profileImageUrl:attendanceTarget.profile_image_key?"/api/files?key="+encodeURIComponent(attendanceTarget.profile_image_key):null}:undefined} onDone={refresh} onCancel={()=>{const returnPage=attendanceTarget?"Employees":"Overview";setAttendanceTarget(null);setPage(returnPage);}}/>} 
         {page==="Activity"&&admin&&payload&&<section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div><h2 className="font-bold text-slate-900">Activity log</h2><p className="mt-1 text-xs text-slate-500">Move records to Trash, restore them, or permanently remove a trashed log with an audit reason.</p></div>
