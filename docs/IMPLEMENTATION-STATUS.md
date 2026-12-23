@@ -70,3 +70,36 @@ This file describes the current source in `feature/centralized-biometric-attenda
 8. Verify employee photo privacy and D1/R2 deletion behaviour.
 9. Add and test an attendance correction and recovery path.
 10. Export and restore a test database and R2 objects, then complete a limited pilot alongside the existing attendance process.
+
+## Additional workforce requirements implementation track
+
+The branch `feature/workforce-requirements-implementation` contains these source changes in addition to the centralized face-attendance work:
+
+| Requirement | Source status |
+|---|---|
+| Separate Staff Attendance / Employee / Admin login choices | Implemented in source |
+| Branch 1 / Branch 2 selection on the login screen | Implemented in source; production requires migration 0009 |
+| One authorized attendance operator per branch, with Admin override | Implemented in source; production requires migration 0010 |
+| Employee categories and Service subcategories | Implemented in source; production requires migration 0010 |
+| Full-time / Part-time shift defaults and employee overrides | Implemented in source; production requires migration 0010 |
+| Admin-configured flat late deduction per late day | Implemented in source; not a statutory payroll engine |
+| Effective-dated daily wage history | Implemented in source; requires migration 0010 |
+| Per-employee OT, advance and payroll adjustment entry | Implemented in source; requires migration 0010 |
+| Daily / weekly / monthly admin reporting, category filter and export | Implemented in source; API/UI tests still required |
+| Employee monthly payroll summary and attendance breakdown bars | Implemented in source; API/UI tests still required |
+| 700 KiB profile-photo auto-compression and matching API limit | Implemented in source |
+| Permanently spinning scanner indicator | Fixed in source by limiting the camera overlay to active capture stages |
+| Today's verified attendance in date-range reports | Fixed in source; needs report fixtures and device/API verification |
+
+### Explicit limitations / not complete
+
+- The browser scanner cannot continue camera/GPS when the browser is hidden, closed or another app is in the foreground. It stops the camera and GPS watcher when the page becomes hidden. A native Android foreground-service app is required for the requested multitasking/background workflow; it is not part of this branch.
+- GPS reports current device accuracy dynamically, but the acceptance ceiling and geofence remain Admin-controlled. The app does not silently widen these limits.
+- The face threshold (0.62) and top-candidate margin (0.08) remain provisional. No representative false-accept/false-reject calibration or certification has been performed.
+- MiniFASNet-V2 remains a non-blocking shadow diagnostic and is not used as a pass/fail gate.
+- The 100-employee / 10-minute goal has not been benchmarked on the target Android phones. No speed guarantee is claimed.
+- Payroll is a basic attendance-linked wage statement. Overtime is manually recorded by Admin; advances are shown in the period in which they are recorded; the system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or full payroll ledger.
+- Payroll entry correction/void UI and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
+- The branch selection and operator grant UI/API depend on the additive production migrations 0009 and 0010. Do not deploy the new UI against production before reviewing and applying them in the correct order.
+- Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
+- Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.
