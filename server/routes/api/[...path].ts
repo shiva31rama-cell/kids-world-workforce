@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,countBranchHolidaysForEmployee,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,countBranchHolidaysForEmployee,hasConfiguredWorkplaceLocation,ACTIVITY_DELETION_LEDGER_INSERT_SQL,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -1150,7 +1150,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
    if(reason.length<12)throw new ApiError(400,"Enter a permanent-deletion reason of at least 12 characters.");
    const now=new Date().toISOString(),deletionAuditId=randomId(),ledgerId=randomId();
     const r=await db.batch([
-      db.prepare("INSERT INTO activity_deletion_ledger(id,branch_id,target_event_id,target_action,target_entity_type,target_created_at,deleted_by,deleted_by_name,reason,deleted_at) SELECT ?,branch_id,id,action,entity_type,created_at,?,?,?,?,? FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(ledgerId,user.id,user.full_name,reason,now,id,branchId),
+      db.prepare(ACTIVITY_DELETION_LEDGER_INSERT_SQL).bind(ledgerId,user.id,user.full_name,reason,now,id,branchId),
       db.prepare("DELETE FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL AND EXISTS(SELECT 1 FROM activity_deletion_ledger WHERE id=? AND branch_id=?)").bind(id,branchId,ledgerId,branchId),
       db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,?,? WHERE EXISTS(SELECT 1 FROM activity_deletion_ledger WHERE id=? AND branch_id=?)").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason,ledgerId}),now,branchId,ledgerId,branchId)
     ]);
