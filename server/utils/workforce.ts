@@ -10,6 +10,9 @@ export const ACTIVITY_DELETION_LEDGER_INSERT_SQL = `INSERT INTO activity_deletio
 SELECT ?,branch_id,id,action,entity_type,created_at,?,?,?,?
 FROM audit_events
 WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL`;
+export const ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY = `SELECT id,employee_code,full_name,designation,status,joined_on,branch_id,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,staff_category,staff_subcategory
+FROM employees
+WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL`;
 
 export function getEnv(event:any):AppEnv {
  const env=event?.req?.runtime?.cloudflare?.env ?? event?.context?.cloudflare?.env;
