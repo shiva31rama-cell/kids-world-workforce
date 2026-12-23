@@ -908,7 +908,7 @@ export function AttendanceScanner({
                 <div className="absolute bottom-3 left-3 rounded-full border border-white/15 bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur">
                   {cameraFacing === "user" ? "Front camera" : "Rear camera"} · Live
                 </div>
-                {busy && <div className="absolute right-3 top-3 inline-flex items-center gap-2 rounded-full bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-white"><LoaderCircle size={13} className="animate-spin"/> Analysing</div>}
+                {busy && stage !== "ready" && <div className="absolute right-3 top-3 inline-flex items-center gap-2 rounded-full bg-slate-950/75 px-3 py-1.5 text-xs font-semibold text-white"><LoaderCircle size={13} className="animate-spin"/> {stage === "matching" ? "Identifying" : stage === "saving" ? "Saving attendance" : stage === "location" ? "Checking GPS" : "Analysing face"}</div>}
               </div>
             ) : (
               <div className="grid aspect-[4/3] min-h-[230px] place-items-center p-4 text-center text-slate-300 sm:min-h-[320px] sm:p-8">
