@@ -584,7 +584,7 @@ export default function Index() {
               <div className="rounded-xl border border-slate-100 p-3"><p className="text-xs text-slate-500">Absent</p><p className="mt-1 text-2xl font-extrabold text-rose-700">{payload.reports[0].absentDays}</p></div>
               <div className="rounded-xl border border-slate-100 p-3"><p className="text-xs text-slate-500">Attendance rate</p><p className="mt-1 text-2xl font-extrabold text-blue-700">{payload.reports[0].attendancePercentage===null?"N/A":payload.reports[0].attendancePercentage+"%"}</p></div>
             </div>}
-            {!admin&&payload.reports?.[0]&&<div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {!admin&&payload.reports?.[0]&&<section className="mt-3 space-y-3"><div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Late days</p><p className="mt-1 text-xl font-bold">{payload.reports[0].lateDays}</p></div>
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Excused</p><p className="mt-1 text-xl font-bold">{payload.reports[0].excusedAbsenceDays||0}</p></div>
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Daily wage</p><p className="mt-1 text-xl font-bold">₹{(Number(payload.reports[0].dailyWagePaise||0)/100).toFixed(2)}</p></div>
@@ -595,7 +595,7 @@ export default function Index() {
               <div className="rounded-xl bg-amber-50 p-3"><p className="text-xs text-amber-700">Late deduction</p><p className="mt-1 text-lg font-extrabold text-amber-900">₹{(Number(payload.reports[0].lateDeductionPaise||0)/100).toFixed(2)}</p></div>
               <div className="rounded-xl bg-rose-50 p-3"><p className="text-xs text-rose-700">Advances</p><p className="mt-1 text-lg font-extrabold text-rose-900">₹{(Number(payload.reports[0].advancePaise||0)/100).toFixed(2)}</p></div>
               <div className="rounded-xl bg-blue-50 p-3"><p className="text-xs text-blue-700">Net pay</p><p className="mt-1 text-lg font-extrabold text-blue-900">₹{(Number(payload.reports[0].netPayPaise||0)/100).toFixed(2)}</p></div>
-            </div>}
+            </div></section>}
             {admin&&<div className="mt-5 space-y-3 md:hidden">
               {reportRows.map((r:Row)=><article key={r.employeeId} className="min-w-0 rounded-xl border border-slate-200 bg-white p-3">
                 <div className="flex min-w-0 items-start justify-between gap-2"><button type="button" onClick={()=>setSelectedReportEmployee(r)} className="min-w-0 text-left"><span className="block break-words text-sm font-bold text-slate-900">{r.employeeName}</span><span className="mt-1 block break-words text-xs text-slate-500">{r.employeeCode} · {r.designation}</span></button><span className="shrink-0 text-sm font-extrabold text-blue-700">{r.attendancePercentage===null?"N/A":r.attendancePercentage+"%"}</span></div>
