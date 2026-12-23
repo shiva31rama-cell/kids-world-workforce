@@ -384,6 +384,7 @@ export default defineHandler(async(event:any)=>{
    if(!e.branch_id||String(e.branch_id)!==nextBranchId){
     await db.batch([
      db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) VALUES(?,?,?,?,?,?)").bind(randomId(),id,e.branch_id||null,nextBranchId,user.id,now),
+      ...(!e.branch_id?[db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) SELECT ?,?,?,?,?,NULL,? WHERE NOT EXISTS(SELECT 1 FROM employee_wage_history WHERE employee_id=?)").bind(randomId(),id,nextBranchId,Number(e.daily_wage_paise||0),String(e.joined_on),now,id)]:[]),
      ...(!e.branch_id?[
       db.prepare("UPDATE attendance_days SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
       db.prepare("UPDATE attendance_events SET branch_id=? WHERE employee_id=? AND branch_id IS NULL").bind(nextBranchId,id),
@@ -750,7 +751,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      employeeAbsenceExplanations.forEach((r:any)=>dateList(r.start_date>start?r.start_date:start,r.end_date<end?r.end_date:end).forEach(d=>{if(employeeWorking.includes(d)&&!present.has(d)&&!leaves.has(d))excusedAbsences.add(d);}));
     const p=present.size,l=leaves.size,excused=excusedAbsences.size,w=employeeWorking.length,dailyWagePaise=Number(e.daily_wage_paise||0),attendanceByDate=new Map(er.map((r:any)=>[r.work_date,r]));
     const employeeWageHistory=wageHistoryByEmployee.get(String(e.id))||[];
-    const earnedWagesPaise=Array.from(present).reduce((total,date)=>{const applicable=employeeWageHistory.filter((item:any)=>item.effective_from<=date).at(-1);return total+Number(applicable?.daily_wage_paise??dailyWagePaise);},0);
+    const earnedWagesPaise=Array.from(present).reduce((total,date)=>{const applicableRates=employeeWageHistory.filter((item:any)=>item.effective_from<=date),applicable=applicableRates[applicableRates.length-1];return total+Number(applicable?.daily_wage_paise??dailyWagePaise);},0);
     const employeeOvertime=overtimeByEmployee.get(String(e.id))||[],overtimeMinutes=employeeOvertime.reduce((sum:number,item:any)=>sum+Number(item.minutes||0),0),overtimePaise=employeeOvertime.reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0);
     const employeeAdvances=advancesByEmployee.get(String(e.id))||[],advancePaise=employeeAdvances.reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0);
     const employeeAdjustments=adjustmentsByEmployee.get(String(e.id))||[],adjustmentAdditionsPaise=employeeAdjustments.filter((item:any)=>item.direction==="addition").reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0),adjustmentDeductionsPaise=employeeAdjustments.filter((item:any)=>item.direction==="deduction").reduce((sum:number,item:any)=>sum+Number(item.amount_paise||0),0);
@@ -764,6 +765,40 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:Math.max(0,employeeBranchDates.length-w),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,days};
    });
     return json({month,startDate:start,endDate:end,branchId,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,totals:{earnedWagesPaise:rows.reduce((n:any,r:any)=>n+r.earnedWagesPaise,0),overtimePaise:rows.reduce((n:any,r:any)=>n+r.overtimePaise,0),lateDeductionPaise:rows.reduce((n:any,r:any)=>n+r.lateDeductionPaise,0),advancePaise:rows.reduce((n:any,r:any)=>n+r.advancePaise,0),netPayPaise:rows.reduce((n:any,r:any)=>n+r.netPayPaise,0)},reports:rows});
+  }
+
+  if(method==="POST"&&path==="payroll/overtime"){
+   requireAdmin(user);
+   const b=await readJson<any>(req),employeeId=text(b.employeeId,80),workDate=text(b.workDate,10),minutes=Number(b.minutes),hourlyRate=Number(b.hourlyRate),note=text(b.note??"",240);
+   if(!validDate(workDate)||!Number.isInteger(minutes)||minutes<1||minutes>720||!Number.isFinite(hourlyRate)||hourlyRate<0||hourlyRate>10000000)throw new ApiError(400,"Enter a valid overtime date, 1–720 minutes and an hourly rate.");
+   const employee=await db.prepare("SELECT id,full_name FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first();
+   if(!employee)throw new ApiError(404,"Active employee was not found in this branch.");
+   const ratePaise=Math.round(hourlyRate*100),amountPaise=Math.round(ratePaise*minutes/60),id=randomId(),now=new Date().toISOString();
+   await db.prepare("INSERT INTO overtime_entries(id,branch_id,employee_id,work_date,minutes,hourly_rate_paise,amount_paise,status,note,created_by,reviewed_by,reviewed_at,created_at) VALUES(?,?,?,?,?,?,?,'approved',?,?,?,?,?)").bind(id,branchId,employeeId,workDate,minutes,ratePaise,amountPaise,note,user.id,user.id,now,now).run();
+   await audit(db,user,"Overtime recorded","overtime",id,{employeeId,workDate,minutes,amountPaise});
+   return json({ok:true,id,employeeId,workDate,minutes,hourlyRatePaise:ratePaise,amountPaise},201);
+  }
+  if(method==="POST"&&path==="payroll/advance"){
+   requireAdmin(user);
+   const b=await readJson<any>(req),employeeId=text(b.employeeId,80),paidOn=text(b.paidOn,10),amount=Number(b.amount),note=text(b.note??"",240);
+   if(!validDate(paidOn)||!Number.isFinite(amount)||amount<=0||amount>10000000)throw new ApiError(400,"Enter a valid advance date and an amount greater than zero.");
+   const employee=await db.prepare("SELECT id,full_name FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first();
+   if(!employee)throw new ApiError(404,"Active employee was not found in this branch.");
+   const amountPaise=Math.round(amount*100),id=randomId(),now=new Date().toISOString();
+   await db.prepare("INSERT INTO employee_advances(id,branch_id,employee_id,paid_on,amount_paise,note,status,created_by,created_at) VALUES(?,?,?,?,?,?,'active',?,?)").bind(id,branchId,employeeId,paidOn,amountPaise,note,user.id,now).run();
+   await audit(db,user,"Employee advance recorded","employee_advance",id,{employeeId,paidOn,amountPaise});
+   return json({ok:true,id,employeeId,paidOn,amountPaise},201);
+  }
+  if(method==="POST"&&path==="payroll/adjustment"){
+   requireAdmin(user);
+   const b=await readJson<any>(req),employeeId=text(b.employeeId,80),adjustmentDate=text(b.adjustmentDate,10),direction=text(b.direction,12),amount=Number(b.amount),reason=text(b.reason,240);
+   if(!validDate(adjustmentDate)||!["addition","deduction"].includes(direction)||!Number.isFinite(amount)||amount<=0||amount>10000000||reason.trim().length<3)throw new ApiError(400,"Enter a valid adjustment date, direction, amount and reason.");
+   const employee=await db.prepare("SELECT id FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first();
+   if(!employee)throw new ApiError(404,"Active employee was not found in this branch.");
+   const amountPaise=Math.round(amount*100),id=randomId(),now=new Date().toISOString();
+   await db.prepare("INSERT INTO payroll_adjustments(id,branch_id,employee_id,adjustment_date,direction,amount_paise,reason,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,branchId,employeeId,adjustmentDate,direction,amountPaise,reason,user.id,now).run();
+   await audit(db,user,"Payroll adjustment recorded","payroll_adjustment",id,{employeeId,adjustmentDate,direction,amountPaise,reason});
+   return json({ok:true,id,employeeId,adjustmentDate,direction,amountPaise},201);
   }
 
   if(method==="GET"&&path==="admin/attendance-data/preview"){
