@@ -157,7 +157,7 @@ test("Concurrent first-owner bootstrap inserts exactly one administrator", async
   let adminExists = false;
   const db = {
     prepare(sql: string) {
-      assert.match(sql, /INSERT INTO users[\\s\\S]*SELECT[\\s\\S]*WHERE NOT EXISTS/);
+      assert.ok(sql.includes("INSERT INTO users") && sql.includes("SELECT") && sql.includes("WHERE NOT EXISTS"));
       return {
         bind(..._values: unknown[]) {
           return {
