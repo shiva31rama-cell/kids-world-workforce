@@ -4,6 +4,7 @@
 
 ## External reference patterns
 
+- **eGov DIGIT** is a useful Indian digital-public-infrastructure reference for shared registries, common authentication/authorization, workflow and notification services, and role-based multi-tenant service delivery. We reuse the service-boundary and workflow principles at this app’s smaller scale; we are not importing DIGIT’s distributed platform. See [DIGIT platform overview](https://docs.digit.org/platform) and [eGov DIGIT](https://egov.org.in/digit/).
 - **Frappe HRMS** is a useful workflow reference for employee lifecycle, onboarding, leave, attendance, shifts, advances and payroll. We use workflow concepts, not its framework or database model. See [Frappe HR documentation](https://docs.frappe.io/hr/introduction).
 - **OpenCRVS** is a useful high-assurance workflow reference: auditable history, controlled correction requests and authorization, and privacy controls. Attendance corrections should include a reason, actor identity, before/after state and durable audit entry. See [OpenCRVS features](https://www.opencrvs.org/product/features) and [security architecture](https://www.opencrvs.org/product/technology).
 - **MOSIP** is a useful architecture reference for modular boundaries, open standards, data privacy and secure-by-default design. Our Cloudflare Worker/D1 deployment remains a small monolith; do not introduce distributed services without a measured need. See [MOSIP principles](https://www.mosip.io/mosip_project) and [MOSIP architecture](https://docs.mosip.io/1.2.0/readme/technology/architecture).
