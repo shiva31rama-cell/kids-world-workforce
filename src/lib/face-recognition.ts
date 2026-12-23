@@ -1,3 +1,4 @@
+import { runMiniFasNetShadow, type MiniFasNetShadowResult } from "@/lib/minifasnet-shadow";
 type FaceDetection = {
   face?: Array<{
     embedding?: number[] | Float32Array;
@@ -397,6 +398,8 @@ export type LiveFaceCapture = {
   /** Local-only crop used for short-lived operator review if no employee matches. */
   previewFrame: Blob | null;
   diagnostics: FaceCaptureDiagnostics;
+  /** Separate anti-spoof diagnostic; never gates identity matching or attendance. */
+  miniFasNetShadow: Promise<MiniFasNetShadowResult>;
 };
 
 /**
@@ -675,6 +678,19 @@ export async function captureLiveFaceDescriptor(
       if (passingLivenessFrames >= 2) {
         const descriptor = readDescriptor(face.embedding, "Live face recognition");
         const previewFrame = await createFacePreviewBlob(frame, face);
+        // MiniFASNet is an anti-spoof classifier, not an identity embedding model.
+        // Run it on the same local frame without blocking the Human descriptor flow.
+        const miniFasNetShadow: Promise<MiniFasNetShadowResult> = face.box
+          ? runMiniFasNetShadow(frame, face.box)
+          : Promise.resolve({
+            status: "unavailable",
+            liveScore: null,
+            printAttackScore: null,
+            replayAttackScore: null,
+            modelLoadMs: null,
+            inferenceMs: null,
+            reason: "The face detector did not return a bounding box for the shadow model.",
+          });
         const completedAt = performance.now();
         report("Face checks passed. Matching the employee reference…", 1, inferenceMs);
         const finalQuality = lastQuality || {
@@ -683,6 +699,7 @@ export async function captureLiveFaceDescriptor(
         return {
           descriptor,
           previewFrame,
+          miniFasNetShadow,
           diagnostics: {
             totalMs: Math.round(completedAt - startedAt),
             preBlinkAnalysisMs: Math.round(preBlinkAnalysisMs),
