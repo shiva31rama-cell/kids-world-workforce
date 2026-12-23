@@ -144,7 +144,7 @@ test("face confirmation cannot punch an employee moved to Trash after matching",
       );
       INSERT INTO employees(id,employee_code,full_name,designation,status,joined_on,branch_id,employment_type,staff_category,staff_subcategory,deleted_at)
       VALUES
-        ('active','KW-0001','Active Staff','Staff','active','2026-01-01','branch-1','full_time','service','',''),
+        ('active','KW-0001','Active Staff','Staff','active','2026-01-01','branch-1','full_time','service','',NULL),
         ('trashed','KW-0002','Trashed Staff','Staff','active','2026-01-01','branch-1','full_time','service','','2026-12-23T10:00:00.000Z'),
         ('inactive','KW-0003','Inactive Staff','Staff','inactive','2026-01-01','branch-1','full_time','service','',''),
         ('other-branch','KW-0004','Other Branch','Staff','active','2026-01-01','branch-2','full_time','service','','');
