@@ -12,7 +12,7 @@ This file describes the current source in `feature/centralized-biometric-attenda
 | Authentication | HTTP-only sessions, PBKDF2-SHA-256 password hashing, forced initial password change |
 | Profile images/documents | Private R2 upload/read routes with type/signature and size validation |
 | Face enrolment | Admin enrolls the front profile photo plus 2–4 additional left/right/other views. Each image is quality-checked in the browser; the additional reference images are uploaded to private R2, while the front and each view descriptor are encrypted separately with AES-GCM in D1. Consent is recorded. Attendance requires a complete front/left/right set. |
-| Face attendance | Front/rear camera selection, face-only model warmup, browser model caching, 720px live-frame preprocessing, face framing/size/brightness/blur gates, two completed blinks, two consecutive anti-spoof/liveness samples and face descriptor matching. Continuous mode waits for the employee to leave the frame before accepting the next person. A bounded in-memory queue runs up to two authenticated server match/confirm jobs concurrently; the server identifies across all enrolled employees, infers check-in/check-out from that employee's daily record, automatically saves a unique match, and the scanner reads the receipt back from D1. A single-scan operator-review path remains. Face, GPS and server timings remain diagnostic values. |
+| Face attendance | Front/rear camera selection, face-only Human 3.3.6 model warmup, browser model caching, 720px live-frame preprocessing, face framing/size/brightness/blur gates, two completed blinks, two consecutive Human anti-spoof/liveness samples and face descriptor matching. A separately pinned MiniFASNet-V2 ONNX model now runs asynchronously on one captured frame as a shadow-only diagnostic and displays live/print/replay class scores; it never replaces the Human identity descriptor or gates attendance. Continuous mode waits for the employee to leave the frame before accepting the next person. A bounded in-memory queue runs up to two authenticated server match/confirm jobs concurrently; the server identifies across all enrolled employees, infers check-in/check-out from that employee's daily record, automatically saves a unique match, and the scanner reads the receipt back from D1. A single-scan operator-review path remains. Face, GPS and server timings remain diagnostic values. |
 | Location | One high-accuracy browser GPS watch runs during the visible continuous session. Each face capture uses the freshest acceptable fix no older than 45 seconds, avoiding a new GPS search for every employee. The Worker independently enforces its 60-second age limit, configured accuracy and Haversine geofence. A missing/poor fix prevents that job from being marked. |
 | Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
@@ -47,9 +47,9 @@ This file describes the current source in `feature/centralized-biometric-attenda
 
 ## Biometric model integration status
 
-- Production remains on the existing Human 3.3.6 browser engine. InsightFace, Silent-Face-Anti-Spoofing and DeepFace have been reviewed as candidate research sources, but their model runtimes/weights are not silently bundled into production.
+- The identity model remains Human 3.3.6 (`human-3.3.6-faceres-720-v1`) because existing employee templates are 1024-value Human descriptors. MiniFASNet-V2 is integrated as a separate, pinned shadow-only anti-spoof diagnostic; its scores are shown for research and do not alter attendance. No identity embedding space has been changed.
 - InsightFace source code is MIT, while published pretrained model packs are non-commercial research only unless separately licensed. DeepFace is an MIT framework, but wrapped recognition/detector models carry their own licences. Silent-Face-Anti-Spoofing source is Apache 2.0; each converted ONNX artifact still requires provenance, checksum, preprocessing and target-device validation.
-- See [BIOMETRIC-MODEL-DECISION.md](BIOMETRIC-MODEL-DECISION.md) before adding model weights or changing descriptor spaces.
+- MiniFASNet-V2 artifact revision, checksum, preprocessing, data path and licence caveats are documented in [BIOMETRIC-MODEL-DECISION.md](BIOMETRIC-MODEL-DECISION.md). The adapter's public model artifact is downloaded and checksum-verified; the live frame remains on-device. Do not promote it to a pass/fail attendance rule without independent evaluation.
 
 ## Verification status
 
@@ -61,12 +61,12 @@ This file describes the current source in `feature/centralized-biometric-attenda
 ## Required before a real employee pilot
 
 1. Review and approve employee privacy notice, informed consent, retention and deletion policy.
-2. Review the exact licence of the library and every model/weight used.
+2. Review the exact licence of Human, the MiniFASNet ONNX artifact, ONNX Runtime Web and every distributed model/weight.
 3. Build automated tests for authentication, role restrictions, attendance transitions, reports, GPS, leave, file access and face confirmation.
-4. Test actual Android phones and browsers, including print, screen replay and recorded-video presentation attempts. Run a controlled 10-, 50- and 100-person continuous-session timing test and record capture, GPS, match, confirmation and receipt latencies.
-5. Test check-in and check-out inference with mixed states: no check-in, check-in/no checkout, already completed, inactive, trashed, ambiguous and unknown people. Verify duplicate attempts cannot create a second event.
-6. Keep the browser in the foreground during the web scanner pilot. Build a separate native Android foreground-service app only if background camera/GPS is a hard requirement.
-5. Verify employee photo privacy and D1/R2 deletion behaviour.
-6. Add an attendance correction and recovery path.
-7. Export and restore a test database and R2 objects.
-8. Complete a limited pilot alongside the organization's existing attendance process.
+4. Verify both devices show the same `branch@commit` fingerprint after release and that the mobile browser loaded the current Worker app shell.
+5. Test actual Android phones and browsers, including print, screen replay and recorded-video presentation attempts. Run controlled 10-, 50- and 100-person continuous-session timing tests and record capture, GPS, match, confirmation and receipt latencies.
+6. Test check-in/out inference with no check-in, check-in/no checkout, already completed, inactive, trashed, ambiguous and unknown people. Verify duplicate attempts cannot create a second event.
+7. Keep the browser in the foreground during the web scanner pilot. Build a separate native Android foreground-service app only if background camera/GPS is a hard requirement.
+8. Verify employee photo privacy and D1/R2 deletion behaviour.
+9. Add and test an attendance correction and recovery path.
+10. Export and restore a test database and R2 objects, then complete a limited pilot alongside the existing attendance process.
