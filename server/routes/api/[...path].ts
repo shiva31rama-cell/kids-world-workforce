@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,countBranchHolidaysForEmployee,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -43,6 +43,22 @@ async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<strin
  }
  return Array.from(keys);
 }
+/** Retry branch-scoped R2 deletions recorded transactionally before an employee is moved to Trash. */
+async function processMediaCleanupJobs(db:any,bucket:any,branchId:string,limit=25):Promise<number>{
+ if(!bucket)return Number((await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL").bind(branchId).first())?.count||0);
+ const jobs=await db.prepare("SELECT id,storage_key FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL ORDER BY created_at LIMIT ?").bind(branchId,limit).all();
+ for(const job of jobs.results||[]){
+  try{
+   await bucket.delete(String(job.storage_key));
+   await db.prepare("UPDATE media_cleanup_jobs SET completed_at=?,attempts=attempts+1,last_error=NULL WHERE id=? AND completed_at IS NULL").bind(new Date().toISOString(),job.id).run();
+  }catch(error){
+   console.error("Private media cleanup is pending",job.id,error);
+   await db.prepare("UPDATE media_cleanup_jobs SET attempts=attempts+1,last_error='R2 deletion failed; retry required' WHERE id=? AND completed_at IS NULL").bind(job.id).run();
+  }
+ }
+ return Number((await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL").bind(branchId).first())?.count||0);
+}
+
 
 
 async function makeEmployeeCode(db:any){
@@ -412,9 +428,7 @@ export default defineHandler(async(event:any)=>{
     if(!employee)throw new ApiError(404,"Employee was not found or is already in Trash.");
     const faceSamples=await db.prepare("SELECT fs.storage_key FROM employee_face_samples fs JOIN employees e ON e.id=fs.employee_id WHERE fs.employee_id=? AND e.branch_id=?").bind(id,branchId).all();
     if((faceSamples.results||[]).length&&!env.MEDIA)throw new ApiError(503,"Private image storage is unavailable. The employee was not moved to Trash.");
-    try{
-     for(const sample of faceSamples.results||[])if(sample.storage_key)await env.MEDIA.delete(String(sample.storage_key));
-    }catch(error){console.error("Could not remove employee face-angle images before Trash",id,error);throw new ApiError(503,"Some face-angle images could not be removed. The employee was not moved to Trash; retry after storage is available.");}
+    const cleanupJobs=(faceSamples.results||[]).filter((sample:any)=>sample.storage_key).map((sample:any)=>db.prepare("INSERT OR IGNORE INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(randomId(),branchId,id,String(sample.storage_key),user.id,now));
     const results=await db.batch([
      db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(now,user.id,now,id,branchId),
      db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(now,id,id,branchId),
@@ -424,10 +438,12 @@ export default defineHandler(async(event:any)=>{
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesRemoved:Number((faceSamples.results||[]).length),qrRevoked:true,historyRetained:true}),now,branchId,id,branchId)
+     ...cleanupJobs,
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesQueuedForCleanup:cleanupJobs.length,qrRevoked:true,historyRetained:true}),now,branchId,id,branchId)
     ]);
     if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
-    return json({ok:true,trashed:true,preservedStatus:employee.status});
+    const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId);
+    return json({ok:true,trashed:true,preservedStatus:employee.status,mediaCleanupPending});
    }
   if(method==="GET"&&path==="attendance"){
    const s=await settings(db,branchId),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
@@ -873,7 +889,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      return {date:d,status,checkInAt:record?.check_in_at||null,checkOutAt:record?.check_out_at||null};
     });
     const eligibleDays=Math.max(0,w-l-excused),attendancePercentage=eligibleDays===0?null:Math.round(p/eligibleDays*100);
-    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:Math.max(0,employeeBranchDates.length-w),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,days};
+    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:countBranchHolidaysForEmployee(employeeBranchDates,working),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,days};
    });
     return json({month,startDate:start,endDate:end,branchId,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,totals:{earnedWagesPaise:rows.reduce((n:any,r:any)=>n+r.earnedWagesPaise,0),overtimePaise:rows.reduce((n:any,r:any)=>n+r.overtimePaise,0),lateDeductionPaise:rows.reduce((n:any,r:any)=>n+r.lateDeductionPaise,0),advancePaise:rows.reduce((n:any,r:any)=>n+r.advancePaise,0),netPayPaise:rows.reduce((n:any,r:any)=>n+r.netPayPaise,0)},reports:rows});
   }
@@ -990,6 +1006,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM media_cleanup_jobs WHERE employee_id=? AND branch_id=?").bind(id,branchId),
      db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
@@ -1035,11 +1052,12 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
 
    if(method==="GET"&&path==="trash"){
     requireAdmin(user);
+    const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId);
     const [employees,holidays]=await Promise.all([
       db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.designation,e.status,e.deleted_at,(SELECT COUNT(*) FROM attendance_days a WHERE a.employee_id=e.id) attendance_days_count,(SELECT COUNT(*) FROM attendance_events v WHERE v.employee_id=e.id) attendance_events_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count,(SELECT COUNT(*) FROM absence_requests r WHERE r.employee_id=e.id) request_count FROM employees e WHERE e.branch_id=? AND e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC").bind(branchId).all(),
       db.prepare("SELECT id,holiday_date,name,deleted_at FROM branch_holidays WHERE branch_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC").bind(branchId).all()
     ]);
-    return json({employees:employees.results||[],holidays:holidays.results||[]});
+    return json({employees:employees.results||[],holidays:holidays.results||[],mediaCleanupPending});
    }
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);
@@ -1077,13 +1095,19 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
    requireAdmin(user);const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500).trim();
    if(confirmation!=="DELETE ACTIVITY")throw new ApiError(400,"Type DELETE ACTIVITY to confirm permanent removal.");
    if(reason.length<12)throw new ApiError(400,"Enter a permanent-deletion reason of at least 12 characters.");
-   const now=new Date().toISOString(),deletionAuditId=randomId();
-   const r=await db.batch([
-     db.prepare("DELETE FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,?,? WHERE changes()=1").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason}),now,branchId)
-   ]);
-   if(r[0]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
-   return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId});
+   const now=new Date().toISOString(),deletionAuditId=randomId(),ledgerId=randomId();
+    const r=await db.batch([
+      db.prepare("INSERT INTO activity_deletion_ledger(id,branch_id,target_event_id,target_action,target_entity_type,target_actor_name,target_created_at,deleted_by,deleted_by_name,reason,deleted_at) SELECT ?,branch_id,id,action,entity_type,actor_name,created_at,?,?,?,?,? FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(ledgerId,user.id,user.full_name,reason,now,id,branchId),
+      db.prepare("DELETE FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL AND EXISTS(SELECT 1 FROM activity_deletion_ledger WHERE id=? AND branch_id=?)").bind(id,branchId,ledgerId,branchId),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,?,? WHERE EXISTS(SELECT 1 FROM activity_deletion_ledger WHERE id=? AND branch_id=?)").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason,ledgerId}),now,branchId,ledgerId,branchId)
+    ]);
+    if(r[0]?.meta?.changes!==1||r[1]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
+    return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId,ledgerId});
+  }
+  if(method==="GET"&&path==="activity/deletion-history"){
+   requireAdmin(user);
+   const r=await db.prepare("SELECT id,target_event_id,target_action,target_entity_type,target_actor_name,target_created_at,deleted_by_name,reason,deleted_at FROM activity_deletion_ledger WHERE branch_id=? ORDER BY deleted_at DESC LIMIT 100").bind(branchId).all();
+   return json({records:r.results||[]});
   }
   if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events WHERE branch_id=? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 250").bind(branchId).all();return json({activity:r.results||[]});}
   return json({error:"API route was not found."},404);

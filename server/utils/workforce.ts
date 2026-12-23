@@ -142,3 +142,9 @@ export function localDateTimeToIso(date:string,time:string,timeZone="Asia/Kolkat
  throw new ApiError(400,"That local time does not exist in the selected business timezone.");
 }
 
+
+/** Count non-working days only across the dates this employee belonged to the selected branch. */
+export function countBranchHolidaysForEmployee(assignedDates: readonly string[], branchWorkingDates: readonly string[]): number {
+ const working = new Set(branchWorkingDates);
+ return assignedDates.filter((date) => !working.has(date)).length;
+}

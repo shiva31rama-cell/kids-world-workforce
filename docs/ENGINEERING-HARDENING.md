@@ -31,3 +31,10 @@
 ## Release gates
 
 Before handover: apply migrations to a backed-up staging database; run schema and API tests; verify branch isolation with two Admin workspaces and employee accounts; verify request approval/correction audit; exercise attendance idempotency and recovery; test face false-accept/false-reject behaviour on target phones; test GPS indoors and outdoors; and prove D1 plus R2 restore from backup. Do not promote a feature merely because it compiles.
+
+
+## Additional hardening in the production-hardening branch
+
+- Employee Trash records face-sample R2 cleanup work in a D1 outbox in the same batch that disables the account and removes biometric references. R2 deletion is attempted after the database commit; failures remain retryable and are retried when the Admin opens Trash. This avoids deleting an image before the database's Trash transition commits.
+- Permanently removed activity entries are copied into a separate deletion ledger in the same D1 batch that removes the trashed event. SQLite triggers reject normal application UPDATE and DELETE statements against this ledger. The Admin Activity page exposes the reason, target action, original actor and deletion actor. A database owner with direct database privileges remains outside this in-app control boundary; this is not a cryptographic or external WORM audit service.
+- Per-employee holiday totals are calculated only across dates the employee was assigned to the selected branch, rather than subtracting the branch-wide working-day count from an individual's tenure. This avoids inflated holiday totals for new joiners and branch transfers.

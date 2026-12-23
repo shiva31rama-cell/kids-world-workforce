@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiError, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
+import { ApiError, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
@@ -31,6 +31,14 @@ test("Branch history returns the branch active on the requested work date", () =
 test("Branch lookup safely handles employees without migration history", () => {
   assert.equal(branchForWorkDate({ branch_id: "branch-2" }, [], "2026-12-23"), "branch-2");
   assert.equal(branchForWorkDate({ branch_id: null }, [], "2026-12-23"), null);
+});
+
+test("Employee holiday days count only dates assigned to that employee in the selected branch", () => {
+  const assignedToBranch = ["2026-12-01", "2026-12-02", "2026-12-07", "2026-12-08"];
+  const branchWorkingDays = ["2026-12-01", "2026-12-07"];
+  assert.equal(countBranchHolidaysForEmployee(assignedToBranch, branchWorkingDays), 2);
+  assert.equal(countBranchHolidaysForEmployee([], branchWorkingDays), 0);
+  assert.equal(countBranchHolidaysForEmployee(assignedToBranch, assignedToBranch), 0);
 });
 
 test("Workplace GPS is configured only when both finite coordinates exist", () => {

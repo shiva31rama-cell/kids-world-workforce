@@ -168,7 +168,7 @@ export default function Index() {
           result=await api("reports/monthly?startDate="+encodeURIComponent(range.startDate)+"&endDate="+encodeURIComponent(range.endDate));
         }else result=await api("reports/monthly?month="+encodeURIComponent(month));
       }
-      else if(page==="Activity"){const [activeActivity,trashedActivity]=await Promise.all([api<any>("activity"),api<any>("activity/trash")]);result={activity:activeActivity.activity||[],activityTrash:trashedActivity.activity||[]};}
+      else if(page==="Activity"){const [activeActivity,trashedActivity,deletionHistory]=await Promise.all([api<any>("activity"),api<any>("activity/trash"),api<any>("activity/deletion-history")]);result={activity:activeActivity.activity||[],activityTrash:trashedActivity.activity||[],activityDeletionHistory:deletionHistory.records||[]};}
       if(active)setPayload(result);
     }catch(e){if(active)setPageError(e instanceof Error?e.message:"Unable to load this page.");}finally{if(active)setLoading(false);}};
     run();
@@ -666,6 +666,20 @@ export default function Index() {
               </div>
             </div>)}
             {!activityRows.length&&<p className="py-8 text-center text-sm text-slate-400">{activityView==="trash"?"Trash is empty.":"No active audit events yet."}</p>}
+          </div>
+          <div className="mt-6 border-t border-slate-200 pt-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div><h3 className="font-bold text-slate-900">Permanent deletion history</h3><p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">A separate restricted ledger preserves who removed an activity entry, when it was removed, and the reason. These entries cannot be changed or deleted through the application.</p></div>
+              <span className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">{(payload.activityDeletionHistory||[]).length} records</span>
+            </div>
+            <div className="mt-3 divide-y divide-slate-100">
+              {(payload.activityDeletionHistory||[]).map((record:Row)=><article key={record.id} className="rounded-xl py-3">
+                <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words text-sm font-semibold text-slate-800">{record.target_action}</p><span className="text-xs text-slate-500">Removed {labelDate(String(record.deleted_at||"").slice(0,10))} {labelTime(record.deleted_at)}</span></div>
+                <p className="mt-1 break-words text-xs text-slate-500">Original actor: {record.target_actor_name} · {record.target_entity_type} · Original date: {labelDate(String(record.target_created_at||"").slice(0,10))}</p>
+                <p className="mt-1 break-words text-xs text-slate-600">Removed by {record.deleted_by_name}. Reason: {record.reason}</p>
+              </article>)}
+              {!(payload.activityDeletionHistory||[]).length&&<p className="py-5 text-center text-xs text-slate-400">No permanent activity deletions recorded.</p>}
+            </div>
           </div>
         </section>}
         {page==="My Profile"&&user.role==="employee"&&<section className="space-y-5"><div className={card}><div className="flex min-w-0 flex-wrap items-center gap-4 sm:gap-5"><div className="h-20 w-20 flex-none overflow-hidden rounded-2xl bg-blue-100 sm:h-24 sm:w-24">{user.profileImageUrl?<img src={user.profileImageUrl} alt="Your employee profile" className="h-full w-full object-cover"/>:<div className="grid h-full w-full place-items-center text-2xl font-extrabold text-blue-800">{user.fullName.split(" ").map(x=>x[0]).slice(0,2).join("")}</div>}</div><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee profile</p><h2 className="mt-1 break-words text-xl font-extrabold text-slate-900 sm:text-2xl">{user.fullName}</h2><p className="mt-1 text-sm text-slate-500">{user.designation||"Employee"} · {user.employeeCode||"Employee ID unavailable"}</p></div></div><div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Email address</p><p className="mt-1 break-all text-sm font-semibold text-slate-800">{user.email}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Phone number</p><p className="mt-1 text-sm font-semibold text-slate-800">{user.phone||"Not provided"}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Joining date</p><p className="mt-1 text-sm font-semibold text-slate-800">{user.joinedOn?labelDate(user.joinedOn):"Not available"}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Account type</p><p className="mt-1 text-sm font-semibold capitalize text-slate-800">{user.role}</p></div></div><p className="mt-5 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">Your profile details are maintained by the administrator. Contact the administrator if your name, contact number, designation or joining date needs correction.</p></div></section>}
