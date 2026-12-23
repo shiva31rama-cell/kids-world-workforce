@@ -521,7 +521,7 @@ export default defineHandler(async(event:any)=>{
    const kind: "check_in"|"check_out"|null = !attendanceState?.check_in_at
     ? "check_in"
     : !attendanceState.check_out_at ? "check_out" : null;
-   if(!kind)return json({matched:false,reason:"This employee already has both check-in and check-out recorded for today.",gps});
+   if(!kind)return json({matched:false,reasonCode:"already_complete",reason:"This employee already has both check-in and check-out recorded for today. No new attendance was recorded.",employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},gps});
 
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
@@ -533,8 +533,18 @@ export default defineHandler(async(event:any)=>{
    const body=await readJson<any>(req),ticket=text(body.confirmationToken,100);
    if(ticket.length<32||ticket.length>100)throw new ApiError(400,"Face confirmation token is invalid. Scan the employee again.");
    const tokenHash=await sha256Hex(ticket),now=new Date(),timestamp=now.toISOString();
-   const challenge=await db.prepare("SELECT id,employee_id,branch_id,actor_user_id,event_type,similarity,expires_at FROM face_scan_challenges WHERE token_hash=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? LIMIT 1").bind(tokenHash,branchId,user.id,timestamp).first();
-   if(!challenge)throw new ApiError(409,"This face match expired or was already used. Scan the employee again.");
+   const challenge=await db.prepare("SELECT id,employee_id,branch_id,actor_user_id,event_type,similarity,expires_at,used_at FROM face_scan_challenges WHERE token_hash=? AND branch_id=? AND actor_user_id=? LIMIT 1").bind(tokenHash,branchId,user.id).first();
+   if(!challenge)throw new ApiError(409,"This face match expired or does not belong to this operator and branch.");
+   if(challenge.used_at){
+    // A confirmation response can be lost after D1 has committed the event.
+    // Replay the exact event for this one-use challenge rather than creating a
+    // second punch or forcing the operator to guess whether it was saved.
+    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ad.id attendance_id,ad.state,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date AND ad.branch_id=ae.branch_id JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND json_extract(ae.metadata_json,'$.challengeId')=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
+    if(!prior)throw new ApiError(409,"This face match was already used, but its attendance event could not be verified. Check the register before retrying.");
+    const branchSettings=await db.prepare("SELECT radius_meters,max_accuracy_meters FROM branch_settings WHERE branch_id=?").bind(branchId).first();
+    return json({ok:true,event:prior.event_type,attendanceId:prior.attendance_id,eventId:prior.event_id,date:prior.work_date,timestamp:prior.occurred_at,state:prior.state,distanceMeters:Math.round(Number(prior.distance_meters||0)),accuracyMeters:Number(prior.accuracy_meters||0),gps:{latitude:Number(prior.latitude),longitude:Number(prior.longitude),accuracyMeters:Number(prior.accuracy_meters||0),distanceMeters:Math.round(Number(prior.distance_meters||0)),radiusMeters:Number(branchSettings?.radius_meters||100),maxAccuracyMeters:Number(branchSettings?.max_accuracy_meters||35),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:prior.employee_id,employeeCode:prior.employee_code,fullName:prior.full_name,designation:prior.designation}});
+   }
+   if(Date.parse(String(challenge.expires_at))<=now.getTime())throw new ApiError(409,"This face match expired. Scan the employee again.");
    const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on,branch_id FROM employees WHERE id=? AND branch_id=?").bind(challenge.employee_id,branchId).first();
    if(!employee||employee.status!=="active"||String(challenge.branch_id)!==branchId)throw new ApiError(404,"The matched employee is no longer active in this branch.");
    const loc=await location(db,body,branchId),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
