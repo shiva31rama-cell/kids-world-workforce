@@ -7,11 +7,13 @@ on:
       - feature/production-attendance-implementation
       - feature/centralized-biometric-attendance
       - feature/workforce-requirements-implementation
+      - release/kids-world-workforce
   pull_request:
     branches:
       - main
       - feature/centralized-biometric-attendance
       - feature/workforce-requirements-implementation
+      - release/kids-world-workforce
 
 permissions:
   contents: read
