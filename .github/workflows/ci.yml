@@ -6,10 +6,12 @@ on:
       - main
       - feature/production-attendance-implementation
       - feature/centralized-biometric-attendance
+      - feature/workforce-requirements-implementation
   pull_request:
     branches:
       - main
       - feature/centralized-biometric-attendance
+      - feature/workforce-requirements-implementation
 
 permissions:
   contents: read
