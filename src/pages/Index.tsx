@@ -13,6 +13,7 @@ import { EmployeeRequestForm } from "@/features/attendance/AttendanceActions";
 import { SettingsPanel } from "@/features/settings/SettingsPanel";
 import { AttendanceDataManagement } from "@/features/admin/AttendanceDataManagement";
 import { AttendanceScanner } from "@/features/attendance/AttendanceScanner";
+import { EmployeePayrollActions } from "@/features/payroll/EmployeePayrollActions";
 import { Brand, Notice, StatusPill, card, button, outline, field, todayKey, monthKey, labelDate, labelTime } from "@/components/workforce/primitives";
 import type { User, Row } from "@/types/workforce";
 
@@ -641,6 +642,7 @@ export default function Index() {
       <div className="flex items-center justify-between gap-3"><p className="text-sm font-bold text-slate-900">Supporting files and images</p><span className="text-[11px] text-slate-500">{employeeMedia.documents.length} uploaded</span></div>
       <div className="mt-2 space-y-2">{employeeMedia.documents.map((doc:Row)=><a key={doc.id} href={doc.url} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-3 rounded-xl bg-slate-50 p-2 text-xs hover:bg-blue-50">{String(doc.mime_type||"").startsWith("image/")&&<img src={doc.url} alt={doc.original_name||"Employee supporting image"} className="h-12 w-12 flex-none rounded-lg object-cover"/>}<span className="min-w-0 flex-1"><span className="block truncate font-semibold text-blue-700">{doc.original_name||"Uploaded file"}</span><span className="mt-1 block text-[10px] text-slate-500">{doc.mime_type||"File"} · {Math.max(1,Math.round(Number(doc.size_bytes||0)/1024))} KB</span></span><span className="shrink-0 font-semibold text-blue-700">Open</span></a>)}{!employeeMedia.documents.length&&!employeeMediaLoading&&<p className="text-xs text-slate-400">No supporting documents uploaded.</p>}</div>
     </div>
+    {admin&&selectedEmployee.status==="active"&&<div className="mt-4"><EmployeePayrollActions employee={{id:selectedEmployee.id,full_name:selectedEmployee.full_name,employee_code:selectedEmployee.employee_code}} onSaved={refresh}/></div>}
     <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
       <button type="button" className={outline+" min-h-11"} onClick={()=>{setSelectedEmployee(null);startEdit(selectedEmployee);}}>Edit employee details</button>
       <button type="button" className={button+" min-h-11 sm:col-span-2"} disabled={selectedEmployee.status!=="active"||!selectedEmployee.face_enrolled} onClick={()=>{setAttendanceTarget(selectedEmployee);setSelectedEmployee(null);navigateTo("Scanner");}}>Take attendance</button>
