@@ -98,10 +98,27 @@ async function compressProfilePhoto(file: File): Promise<File> {
   }
 }
 
+type ReportPeriod = "daily" | "weekly" | "monthly";
+function reportRange(period:ReportPeriod,month:string,anchor:string):{startDate:string;endDate:string}{
+  if(period==="monthly"){
+    const [year,monthNumber]=month.split("-").map(Number);
+    const lastDay=new Date(Date.UTC(year,monthNumber,0)).getUTCDate();
+    return {startDate:month+"-01",endDate:month+"-"+String(lastDay).padStart(2,"0")};
+  }
+  const [year,monthNumber,day]=anchor.split("-").map(Number);
+  const selected=new Date(Date.UTC(year,monthNumber-1,day));
+  if(period==="daily")return {startDate:anchor,endDate:anchor};
+  const mondayOffset=(selected.getUTCDay()+6)%7;
+  selected.setUTCDate(selected.getUTCDate()-mondayOffset);
+  const startDate=selected.toISOString().slice(0,10);
+  selected.setUTCDate(selected.getUTCDate()+6);
+  return {startDate,endDate:selected.toISOString().slice(0,10)};
+}
+
 export default function Index() {
   const [user,setUser]=useState<User|null>(null),[setup,setSetup]=useState<any>(null),[booting,setBooting]=useState(true),[backendError,setBackendError]=useState("");
   const [page,setPage]=useState("Overview"),[mobileOpen,setMobileOpen]=useState(false),[payload,setPayload]=useState<any>(null),[loading,setLoading]=useState(false),[pageError,setPageError]=useState(""),[notice,setNotice]=useState("");
-  const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reload,setReload]=useState(0);
+  const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reportPeriod,setReportPeriod]=useState<ReportPeriod>("monthly"),[reportAnchorDate,setReportAnchorDate]=useState(todayKey()),[reportCategoryFilter,setReportCategoryFilter]=useState("all"),[reload,setReload]=useState(0);
   const [branches,setBranches]=useState<Row[]>([]),[activeBranchId,setActiveBranchId]=useState(()=>typeof window!=="undefined"?(window.localStorage.getItem("kw.activeBranchId")||"branch-1"):"branch-1");
   const [employeeSearch,setEmployeeSearch]=useState(""),[activityView,setActivityView]=useState<"active"|"trash">("active"),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeMedia,setEmployeeMedia]=useState<{samples:Row[];documents:Row[]}>({samples:[],documents:[]}),[employeeMediaLoading,setEmployeeMediaLoading]=useState(false),[showFaceSamples,setShowFaceSamples]=useState(false);
@@ -136,14 +153,19 @@ export default function Index() {
       else if(page==="Holidays")result=await api("holidays");
       else if(page==="Settings")result=await api("settings");
       else if(page==="Trash")result=await api("trash");
-      else if(page==="Reports"||page==="Monthly Report")result=await api("reports/monthly?month="+encodeURIComponent(month));
+      else if(page==="Reports"||page==="Monthly Report"){
+        if(user.role==="admin"){
+          const range=reportRange(reportPeriod,month,reportAnchorDate);
+          result=await api("reports/monthly?startDate="+encodeURIComponent(range.startDate)+"&endDate="+encodeURIComponent(range.endDate));
+        }else result=await api("reports/monthly?month="+encodeURIComponent(month));
+      }
       else if(page==="Activity"){const [activeActivity,trashedActivity]=await Promise.all([api<any>("activity"),api<any>("activity/trash")]);result={activity:activeActivity.activity||[],activityTrash:trashedActivity.activity||[]};}
       if(active)setPayload(result);
     }catch(e){if(active)setPageError(e instanceof Error?e.message:"Unable to load this page.");}finally{if(active)setLoading(false);}};
     run();
     let timer:any=null;if(page==="Overview"&&user.role==="admin")timer=setInterval(()=>run(),45000);
     return()=>{active=false;if(timer)clearInterval(timer);};
-  },[user,page,date,month,reload,activeBranchId]);
+  },[user,page,date,month,reload,activeBranchId,reportPeriod,reportAnchorDate]);
   const refresh=()=>setReload(x=>x+1);
   const navigateTo=(nextPage:string)=>{setPageError("");setPayload(null);setLoading(true);if(nextPage===page)setReload(x=>x+1);else setPage(nextPage);};
   const showNotice=(value:string)=>{setNotice(value);setTimeout(()=>setNotice(""),3500);};
@@ -331,7 +353,8 @@ export default function Index() {
   ] as const;
   const heading=page==="Overview"?"Business overview":page==="Employees"?"Employee management":page==="Team Directory"?"Team directory":page==="Attendance"?"Attendance records":page==="Scanner"?"Central attendance scanner":page==="My Attendance"?"My attendance":page==="Requests"?"Leave and absence requests":page==="My Requests"?"My requests":page==="Holidays"?"Holiday calendar":page==="Reports"?"Monthly attendance report":page==="Monthly Report"?"My attendance history":page==="Settings"?"Business settings":page==="Trash"?"Trash and restore":page==="Attendance cleanup"?"Attendance cleanup":"Activity log";
 
-  const exportReport=()=>{const rows=payload?.reports||[];if(!rows.length){showNotice("There are no report rows to export.");return;}const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Monthly attendance");XLSX.writeFile(wb,"kids-world-attendance-"+month+".xlsx");};
+  const reportRows=(payload?.reports||[]).filter((row:Row)=>reportCategoryFilter==="all"||row.staffCategory===reportCategoryFilter);
+  const exportReport=()=>{if(!reportRows.length){showNotice("There are no report rows to export.");return;}const rows=reportRows.map((r:Row)=>({Employee:r.employeeName,EmployeeID:r.employeeCode,Designation:r.designation,Category:r.staffCategory,Subcategory:r.staffSubcategory,EmploymentType:r.employmentType,Present:r.presentDays,Late:r.lateDays,Leave:r.leaveDays,Excused:r.excusedAbsenceDays,Absent:r.absentDays,WorkingDays:r.workingDays,Attendance:r.attendancePercentage===null?"N/A":r.attendancePercentage+"%",DailyWageINR:Number(r.dailyWagePaise||0)/100,EarnedWagesINR:Number(r.earnedWagesPaise||0)/100,OvertimeMinutes:r.overtimeMinutes,OvertimeINR:Number(r.overtimePaise||0)/100,LateDeductionINR:Number(r.lateDeductionPaise||0)/100,AdvanceINR:Number(r.advancePaise||0)/100,AdjustmentsAddedINR:Number(r.adjustmentAdditionsPaise||0)/100,AdjustmentsDeductedINR:Number(r.adjustmentDeductionsPaise||0)/100,NetPayINR:Number(r.netPayPaise||0)/100}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Workforce payroll");const range=reportRange(reportPeriod,month,reportAnchorDate);XLSX.writeFile(wb,"kids-world-"+reportPeriod+"-report-"+range.startDate+"-to-"+range.endDate+".xlsx");};
   const exportDaily=()=>{const rows=(payload?.attendance||[]).map((r:Row)=>({Employee:r.full_name,EmployeeID:r.employee_code,Date:date,Status:r.status,CheckIn:r.check_in_at||"",CheckOut:r.check_out_at||"",Latitude:r.check_in_latitude??"",Longitude:r.check_in_longitude??"",GPSAccuracy:r.check_in_accuracy??""}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Daily attendance");XLSX.writeFile(wb,"kids-world-daily-"+date+".xlsx");};
   const activityRows=activityView==="trash"?(payload?.activityTrash||[]):(payload?.activity||[]);
   const exportActivityBackup=()=>{const rows=activityRows;if(!rows.length){showNotice("No activity records to export.");return;}const blob=new Blob([JSON.stringify(rows,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="kids-world-activity-backup-"+todayKey()+".json";a.click();URL.revokeObjectURL(url);};
@@ -529,11 +552,21 @@ export default function Index() {
         {(page==="Reports"||page==="Monthly Report")&&payload&&<section className="space-y-4">
           <div className={card}>
             <div className="flex flex-wrap items-end justify-between gap-3">
-              <div><h2 className="font-bold text-slate-900">Monthly attendance</h2><p className="mt-1 text-xs text-slate-500">Attended includes late arrivals; the rate excludes approved leave and excused absence. Through {labelDate(payload.elapsedThrough||"")}.</p></div>
-              <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto"><label className="min-w-0 flex-1 text-xs font-semibold text-slate-500 sm:flex-none">Month<input type="month" className={field+" mt-1"} value={month} onChange={e=>setMonth(e.target.value)}/></label>{admin&&<button className={button+" h-11 shrink-0"} onClick={exportReport}><ArrowDownToLine size={15}/> Export</button>}</div>
+              <div><h2 className="font-bold text-slate-900">{admin?reportPeriod[0].toUpperCase()+reportPeriod.slice(1)+" workforce report":"Monthly attendance"}</h2><p className="mt-1 text-xs text-slate-500">Attended includes late arrivals; attendance rate excludes approved leave and excused absence. Through {labelDate(payload.elapsedThrough||"")}.</p></div>
+              <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
+                {admin&&<div className="flex w-full gap-1 rounded-xl bg-slate-100 p-1 sm:w-auto">{(["daily","weekly","monthly"] as ReportPeriod[]).map(period=><button key={period} type="button" onClick={()=>setReportPeriod(period)} className={"min-h-9 flex-1 rounded-lg px-3 text-xs font-bold capitalize sm:flex-none "+(reportPeriod===period?"bg-white text-blue-800 shadow-sm":"text-slate-500 hover:text-slate-800")}>{period}</button>)}</div>}
+                <label className="min-w-0 flex-1 text-xs font-semibold text-slate-500 sm:flex-none">{admin&&reportPeriod!=="monthly"?"Date":"Month"}<input type={admin&&reportPeriod!=="monthly"?"date":"month"} className={field+" mt-1"} value={admin&&reportPeriod!=="monthly"?reportAnchorDate:month} onChange={e=>admin&&reportPeriod!=="monthly"?setReportAnchorDate(e.target.value):setMonth(e.target.value)}/></label>
+                {admin&&<button className={button+" h-11 shrink-0"} onClick={exportReport}><ArrowDownToLine size={15}/> Export</button>}
+              </div>
             </div>
+            {admin&&<div className="mt-4 flex flex-wrap items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600">Filter category
+                <select className={field+" mt-1 min-w-44"} value={reportCategoryFilter} onChange={e=>setReportCategoryFilter(e.target.value)}><option value="all">All categories</option><option value="girls">Girls</option><option value="supervisor">Supervisors</option><option value="manager">Managers</option><option value="service">Service</option></select>
+              </label>
+              <p className="self-end pb-2 text-xs text-slate-500">{reportRows.length} employee report(s) · {payload.startDate||""} to {payload.endDate||""}</p>
+            </div>}
             {admin&&<div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Employees</p><p className="mt-1 text-2xl font-extrabold">{payload.reports?.length||0}</p></div>
+              <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Employees</p><p className="mt-1 text-2xl font-extrabold">{reportRows.length}</p></div>
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Scheduled days</p><p className="mt-1 text-2xl font-extrabold">{payload.workingDays||0}</p></div>
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Holidays</p><p className="mt-1 text-2xl font-extrabold">{payload.holidayDays||0}</p></div>
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Report through</p><p className="mt-1 text-sm font-extrabold">{labelDate(payload.elapsedThrough||"—")}</p></div>
@@ -551,7 +584,7 @@ export default function Index() {
               <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Wage estimate</p><p className="mt-1 text-xl font-bold">₹{(Number(payload.reports[0].earnedWagesPaise||0)/100).toFixed(2)}</p></div>
             </div>}
             {admin&&<div className="mt-5 space-y-3 md:hidden">
-              {(payload.reports||[]).map((r:Row)=><article key={r.employeeId} className="min-w-0 rounded-xl border border-slate-200 bg-white p-3">
+              {reportRows.map((r:Row)=><article key={r.employeeId} className="min-w-0 rounded-xl border border-slate-200 bg-white p-3">
                 <div className="flex min-w-0 items-start justify-between gap-2"><button type="button" onClick={()=>setSelectedReportEmployee(r)} className="min-w-0 text-left"><span className="block break-words text-sm font-bold text-slate-900">{r.employeeName}</span><span className="mt-1 block break-words text-xs text-slate-500">{r.employeeCode} · {r.designation}</span></button><span className="shrink-0 text-sm font-extrabold text-blue-700">{r.attendancePercentage===null?"N/A":r.attendancePercentage+"%"}</span></div>
                 <div className="mt-3 grid grid-cols-2 min-[420px]:grid-cols-3 gap-2 border-t border-slate-100 pt-3 text-xs">
                   <div><p className="text-slate-400">Attended</p><p className="mt-1 font-bold text-emerald-700">{r.presentDays}</p></div><div><p className="text-slate-400">Late</p><p className="mt-1 font-bold text-slate-800">{r.lateDays}</p></div><div><p className="text-slate-400">Leave</p><p className="mt-1 font-bold text-slate-800">{r.leaveDays}</p></div><div><p className="text-slate-400">Excused</p><p className="mt-1 font-bold text-slate-800">{r.excusedAbsenceDays||0}</p></div><div><p className="text-slate-400">Absent</p><p className="mt-1 font-bold text-rose-700">{r.absentDays}</p></div><div><p className="text-slate-400">Working days</p><p className="mt-1 font-bold text-slate-800">{r.workingDays}</p></div>
@@ -560,13 +593,13 @@ export default function Index() {
               </article>)}
             </div>}
             {admin&&<div className="mt-5 hidden overflow-x-auto md:block"><table className="data-table"><thead><tr><th>Employee</th><th>Attended</th><th>Late</th><th>Leave</th><th>Excused</th><th>Absent</th><th>Working</th><th>Attendance</th></tr></thead><tbody>
-              {(payload.reports||[]).map((r:Row)=><tr key={r.employeeId} className="hover:bg-blue-50/50">
+              {reportRows.map((r:Row)=><tr key={r.employeeId} className="hover:bg-blue-50/50">
                 <td><button type="button" className="text-left" onClick={()=>setSelectedReportEmployee(r)}><span className="block font-bold text-blue-700 hover:underline">{r.employeeName}</span><span className="text-xs text-slate-400">{r.employeeCode}</span></button></td>
                 <td className="font-semibold text-emerald-700">{r.presentDays}</td><td>{r.lateDays}</td><td>{r.leaveDays}</td><td>{r.excusedAbsenceDays||0}</td><td className="font-semibold text-rose-700">{r.absentDays}</td><td>{r.workingDays}</td>
                 <td><span className="font-bold text-blue-700">{r.attendancePercentage===null?"N/A":r.attendancePercentage+"%"}</span></td>
               </tr>)}
             </tbody></table></div>}
-            {admin&&!(payload.reports||[]).length&&<p className="mt-5 py-8 text-center text-sm text-slate-400">No employee reports for this month.</p>}
+            {admin&&!reportRows.length&&<p className="mt-5 py-8 text-center text-sm text-slate-400">No employee reports for this period and category.</p>}
             {!admin&&payload.reports?.[0]&&<div className="mt-5"><h3 className="font-bold text-slate-900">Daily status</h3><div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{(payload.reports[0].days||[]).map((d:Row)=><div key={d.date} className="flex flex-col items-start gap-2 rounded-xl border border-slate-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><p className="text-sm font-semibold">{labelDate(d.date)}</p><p className="mt-1 break-words text-xs text-slate-500">In {labelTime(d.checkInAt)} · Out {labelTime(d.checkOutAt)}</p></div><StatusPill value={d.status}/></div>)}</div></div>}
           </div>
         </section>}
