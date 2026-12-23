@@ -2,7 +2,17 @@ import { defineHandler } from "nitro";
 import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
-async function settings(db:any,branchId:string){return db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();}
+async function settings(db:any,branchId:string){
+ let row=await db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();
+ if(row)return row;
+ const now=new Date().toISOString();
+ // A missing branch settings row must not make the GPS setup screen or payroll APIs crash.
+ // Defaults intentionally keep coordinates NULL: no attendance until an Admin sets the real pin.
+ await db.prepare("INSERT OR IGNORE INTO branch_settings(branch_id,shop_name,timezone,latitude,longitude,radius_meters,max_accuracy_meters,shift_start,late_grace_minutes,weekly_holidays_json,created_at,updated_at) VALUES(?,?,?,NULL,NULL,100,35,'09:00',10,'[\"Sunday\"]',?,?)").bind(branchId,"Kids World","Asia/Kolkata",now,now).run();
+ row=await db.prepare("SELECT * FROM branch_settings WHERE branch_id=?").bind(branchId).first();
+ if(!row)throw new ApiError(503,"Branch settings could not be initialized. Verify that database migrations 0009 and 0010 are applied.");
+ return row;
+}
 async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>{
  if(user.role!=="admin"){
   const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
