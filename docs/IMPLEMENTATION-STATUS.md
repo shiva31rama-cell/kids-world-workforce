@@ -1,6 +1,6 @@
 # Implementation Status
 
-This file describes the current source in `feature/workforce-requirements-implementation`. A source feature is not considered production-verified until its API, database, browser and physical-device tests pass.
+This file describes the current source in `feature/production-hardening`. A source feature is not considered production-verified until its API, database, browser and physical-device tests pass.
 
 ## Implemented in source
 
@@ -79,7 +79,7 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Verification status
 
-- GitHub Actions run 51370334874 (feature branch) and 51370347630 (release branch) passed on commit 93d4563e525665601d35030a5063bfd1a120cb6c: dependency installation, D1 migration tests through 0013, TypeScript, 25 focused unit tests, production build and ESLint.
+- GitHub Actions run 51371899942 (`feature/production-hardening`) passed on commit `09a8f92876feeef16131590077a61a883389cf11` passed on commit 93d4563e525665601d35030a5063bfd1a120cb6c: dependency installation, D1 migration tests through 0014, TypeScript, 25 focused unit tests, production build and ESLint.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
