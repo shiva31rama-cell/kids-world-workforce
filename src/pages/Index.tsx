@@ -148,7 +148,14 @@ export default function Index() {
       let result:any=null;
       if(page==="Overview"&&user.role==="admin"){const [dashboard,team]=await Promise.all([api<any>("dashboard"),api<any>("employees")]);const metrics=dashboard.metrics||{};result={...dashboard,metrics:{totalEmployees:Number(metrics.totalEmployees||0),present:Number(metrics.present||0),checkedOut:Number(metrics.checkedOut||0),onLeave:Number(metrics.onLeave||0),notCheckedIn:Number(metrics.notCheckedIn||0),pendingRequests:Number(metrics.pendingRequests||0)},attendance:Array.isArray(dashboard.attendance)?dashboard.attendance:[],activity:Array.isArray(dashboard.activity)?dashboard.activity:[],team:Array.isArray(team.employees)?team.employees:[]};}
       else if(page==="Employees"||page==="Team Directory")result=await api("employees");
-      else if(page==="Attendance"||page==="My Attendance")result=await api("attendance?date="+encodeURIComponent(date));
+      else if(page==="Attendance")result=await api("attendance?date="+encodeURIComponent(date));
+      else if(page==="My Attendance"){
+        const [attendanceResult,reportResult]=await Promise.all([
+          api<any>("attendance?date="+encodeURIComponent(date)),
+          api<any>("reports/monthly?month="+encodeURIComponent(month))
+        ]);
+        result={...attendanceResult,employeeSummary:reportResult.reports?.[0]||null,reportMonth:reportResult.month};
+      }
       else if(page==="Requests"||page==="My Requests")result=await api("requests");
       else if(page==="Holidays")result=await api("holidays");
       else if(page==="Settings")result=await api("settings");
@@ -482,6 +489,20 @@ export default function Index() {
         </section>}
         {(page==="Attendance"||page==="My Attendance")&&<section className="space-y-5">
           {!admin&&<div className={card}><p className="text-sm font-semibold text-slate-800">My attendance</p><p className="mt-1 text-xs text-slate-500">Your daily attendance record and status.</p></div>}
+          {!admin&&payload?.employeeSummary&&<div className={card+" border-blue-100 bg-gradient-to-br from-blue-50 via-white to-violet-50"}>
+            <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">My earnings snapshot</p><h3 className="mt-1 text-lg font-extrabold text-slate-900">{labelDate((payload.reportMonth||month)+"-01").slice(3)}</h3><p className="mt-1 text-xs text-slate-500">Attendance-linked estimate · not a payslip or final payroll settlement.</p></div><button type="button" className={outline+" min-h-9"} onClick={()=>navigateTo("Monthly Report")}>Full report →</button></div>
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+              {[
+                ["Earned wages",Number(payload.employeeSummary.earnedWagesPaise||0),"bg-emerald-100 text-emerald-900"],
+                ["Overtime",Number(payload.employeeSummary.overtimePaise||0),"bg-violet-100 text-violet-900"],
+                ["Late deduction",Number(payload.employeeSummary.lateDeductionPaise||0),"bg-amber-100 text-amber-900"],
+                ["Advance",Number(payload.employeeSummary.advancePaise||0),"bg-rose-100 text-rose-900"],
+                ["Additions",Number(payload.employeeSummary.adjustmentAdditionsPaise||0),"bg-cyan-100 text-cyan-900"],
+                ["Net estimate",Number(payload.employeeSummary.netPayPaise||0),"bg-blue-100 text-blue-900"]
+              ].map(([label,value,classes])=><div key={String(label)} className={"rounded-xl p-3 "+classes}><p className="text-[10px] font-bold uppercase tracking-wide">{label}</p><p className="mt-1 text-base font-extrabold">₹{(Number(value)/100).toFixed(2)}</p></div>)}
+            </div>
+            <p className="mt-3 text-[11px] leading-5 text-slate-500">Daily rate ₹{(Number(payload.employeeSummary.dailyWagePaise||0)/100).toFixed(2)} · Present {payload.employeeSummary.presentDays} days · Late {payload.employeeSummary.lateDays} days · Approved leave {payload.employeeSummary.leaveDays} days.</p>
+          </div>}
           <div className={card}><div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="font-bold text-slate-900">{admin?"Daily attendance register":"Your attendance record"}</h2><p className="mt-1 text-xs text-slate-500">All timestamps use the Asia/Kolkata business timezone.</p></div><div className="flex w-full flex-wrap items-end gap-2 sm:w-auto"><label className="min-w-0 flex-1 text-xs font-semibold text-slate-500 sm:flex-none">Date<input className={field+" mt-1"} type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>{admin&&<button className={outline+" h-11 shrink-0"} onClick={exportDaily}><ArrowDownToLine size={15}/> Excel</button>}</div></div>{admin&&<div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
             {[
               ["Attended",(payload?.attendance||[]).filter((r:Row)=>["Present","Late","Checked out","Late · Checked out"].includes(r.status)).length],
