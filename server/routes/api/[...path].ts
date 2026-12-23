@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -87,9 +87,13 @@ async function location(db:any,b:any,branchId?:string){
  if(!Number.isFinite(capturedAt)||ageMs < -5000||ageMs > 60000)throw new ApiError(422,"The GPS reading is missing, too old or has an invalid timestamp. Capture a fresh location and retry.");
  const maxAccuracy=Number(s.max_accuracy_meters);
  const distance=haversineMeters(lat,lng,Number(s.latitude),Number(s.longitude)),radius=Number(s.radius_meters);
- if(accuracy>maxAccuracy)throw new ApiError(422,`GPS fix reports about ±${Math.round(accuracy)} m accuracy; this workplace allows ±${maxAccuracy} m. The reported point is about ${Math.round(distance)} m from the saved workplace pin, with a configured radius of ${radius} m. Improve the GPS fix or verify the saved coordinates; attendance was not marked.`);
- if(distance-accuracy>radius)throw new ApiError(403,`The reported point is about ${Math.round(distance)} m from the saved workplace pin (GPS uncertainty ±${Math.round(accuracy)} m); the allowed radius is ${radius} m. Verify the pin and retry from the workplace.`);
- if(distance+accuracy>radius)throw new ApiError(422,`The reported point is about ${Math.round(distance)} m from the saved workplace pin with ±${Math.round(accuracy)} m uncertainty. That uncertainty overlaps the ${radius} m geofence boundary. Get a more accurate fix or verify the workplace pin; attendance was not marked.`);
+ const geofence=evaluateGeofence(distance,accuracy,radius,maxAccuracy);
+ if(!geofence.allowed){
+  if(geofence.reason==="poor_accuracy")throw new ApiError(422,`GPS fix reports about ±${Math.round(accuracy)} m accuracy; this workplace allows ±${maxAccuracy} m. The reported point is about ${Math.round(distance)} m from the saved workplace pin, with a configured radius of ${radius} m. Improve the GPS fix or verify the saved coordinates; attendance was not marked.`);
+  if(geofence.reason==="outside")throw new ApiError(403,`The reported point is about ${Math.round(distance)} m from the saved workplace pin (GPS uncertainty ±${Math.round(accuracy)} m); the allowed radius is ${radius} m. Verify the pin and retry from the workplace.`);
+  if(geofence.reason==="uncertain")throw new ApiError(422,`The reported point is about ${Math.round(distance)} m from the saved workplace pin with ±${Math.round(accuracy)} m uncertainty. That uncertainty overlaps the ${radius} m geofence boundary. Get a more accurate fix or verify the workplace pin; attendance was not marked.`);
+  throw new ApiError(503,"The branch geofence settings are invalid. Ask an administrator to review the GPS settings.");
+ }
  return {s,lat,lng,accuracy,distance};
 }
 async function markAttendance(db:any,env:any,user:any,b:any,kind:"check_in"|"check_out"){
@@ -683,14 +687,106 @@ export default defineHandler(async(event:any)=>{
    if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
+  
+  if(method==="POST"&&path==="workflow-requests"){
+   if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only employees can submit workplace requests.");
+   const b=await readJson<any>(req),requestType=text(b.requestType,40),reason=text(b.reason,500),evidenceKey=text(b.evidenceKey,500)||null;
+   if(!["attendance_correction","profile_change","general"].includes(requestType))throw new ApiError(400,"Choose a valid request type.");
+   if(reason.length<12)throw new ApiError(400,"Explain the reason in at least 12 characters so the administrator can review it.");
+   if(evidenceKey){
+    if(!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable.");
+    const object=await env.MEDIA.head(evidenceKey),meta=object?.customMetadata||{};
+    if(!object||meta.employeeId!==user.employee_id||meta.branchId!==branchId||meta.purpose!=="request-evidence")throw new ApiError(403,"The attached evidence does not belong to your account and branch.");
+   }
+   let workDate:string|null=null,payload:any={};
+   const employee=await db.prepare("SELECT id,phone,address,updated_at FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(user.employee_id,branchId).first();
+   if(!employee)throw new ApiError(404,"Your active employee profile was not found in this branch.");
+   if(requestType==="attendance_correction"){
+    workDate=text(b.workDate,10);
+    const today=todayInZone((await settings(db,branchId)).timezone||"Asia/Kolkata");
+    const age=(Date.parse(today+"T00:00:00Z")-Date.parse(workDate+"T00:00:00Z"))/86400000;
+    if(!validDate(workDate)||!Number.isInteger(age)||age<1||age>31)throw new ApiError(400,"Choose a completed work date within the last 31 days.");
+    const checkInTime=b.checkInTime===undefined||b.checkInTime===""?null:text(b.checkInTime,5),checkOutTime=b.checkOutTime===undefined||b.checkOutTime===""?null:text(b.checkOutTime,5);
+    if(!checkInTime&&!checkOutTime)throw new ApiError(400,"Enter at least one corrected check-in or check-out time.");
+    if((checkInTime&&!validClockTime(checkInTime))||(checkOutTime&&!validClockTime(checkOutTime)))throw new ApiError(400,"Enter times in 24-hour HH:MM format.");
+    const existing=await db.prepare("SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(user.employee_id,branchId,workDate).first();
+    if(!existing)throw new ApiError(404,"No attendance record exists for that date. Submit an absence explanation request instead.");
+    payload={checkInTime,checkOutTime};
+   }else if(requestType==="profile_change"){
+    const phone=b.phone===undefined||b.phone===""?null:text(b.phone,30),address=b.address===undefined||b.address===""?null:text(b.address,500);
+    if(phone===null&&address===null)throw new ApiError(400,"Enter the phone number or address you want to update.");
+    if(phone!==null&&(phone.replace(/\D/g,"").length<7||phone.replace(/\D/g,"").length>15))throw new ApiError(400,"Enter a phone number containing 7 to 15 digits.");
+    if(address!==null&&address.length<3)throw new ApiError(400,"Enter a complete address or leave it unchanged.");
+    payload={phone,address,expectedUpdatedAt:employee.updated_at};
+   }else{
+    const description=text(b.description,1500);
+    if(description.length<5)throw new ApiError(400,"Add at least five characters describing your request.");
+    payload={description};
+   }
+   const id=randomId(),now=new Date().toISOString();
+   await db.prepare("INSERT INTO employee_workflow_requests(id,employee_id,branch_id,request_type,work_date,payload_json,reason,evidence_key,status,submitted_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)").bind(id,user.employee_id,branchId,requestType,workDate,JSON.stringify(payload),reason,evidenceKey,now,now).run();
+   await audit(db,user,"Employee workflow request submitted","employee_workflow_request",id,{requestType,workDate});
+   return json({ok:true,id,status:"pending",requestType},201);
+  }
+  if(parts[0]==="workflow-requests"&&parts.length===3&&parts[2]==="cancel"&&method==="POST"){
+   if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only the requesting employee can cancel a request.");
+   const id=parts[1],now=new Date().toISOString();
+   const result=await db.prepare("UPDATE employee_workflow_requests SET status='cancelled',updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND status='pending'").bind(now,id,user.employee_id,branchId).run();
+   if(result.meta?.changes!==1)throw new ApiError(409,"This request is no longer pending or does not belong to your account.");
+   await audit(db,user,"Employee cancelled workflow request","employee_workflow_request",id);
+   return json({ok:true,cancelled:true});
+  }
+  if(parts[0]==="workflow-requests"&&parts.length===3&&parts[2]==="review"&&method==="PATCH"){
+   requireAdmin(user);
+   const id=parts[1],body=await readJson<any>(req),decision=body.status==="approved"?"approved":body.status==="rejected"?"rejected":"";
+   if(!decision)throw new ApiError(400,"Select approved or rejected.");
+   const reviewNote=text(body.reviewNote,500),now=new Date().toISOString(),nonce=randomId();
+   const request=await db.prepare("SELECT r.*,e.full_name,e.phone,e.address,e.branch_id current_branch_id,e.updated_at employee_updated_at,e.employment_type,e.shift_start_override FROM employee_workflow_requests r JOIN employees e ON e.id=r.employee_id WHERE r.id=? AND r.branch_id=? AND r.status='pending' AND e.deleted_at IS NULL").bind(id,branchId).first();
+   if(!request)throw new ApiError(404,"A pending request was not found in this branch.");
+   const statements:any[]=[];
+   let decisionStatementIndex=0;
+   if(decision==="approved"&&request.request_type==="profile_change"){
+    const proposed=JSON.parse(String(request.payload_json||"{}"));
+    if(request.current_branch_id!==branchId)throw new ApiError(409,"This employee has moved to another branch. The new branch administrator must handle profile changes.");
+    if(request.employee_updated_at!==proposed.expectedUpdatedAt)throw new ApiError(409,"The employee profile changed after this request was submitted. Ask the employee to submit a fresh request.");
+    const nextPhone=proposed.phone===null?request.phone:proposed.phone,nextAddress=proposed.address===null?request.address:proposed.address;
+    statements.push(db.prepare("UPDATE employees SET phone=?,address=?,updated_at=? WHERE id=? AND branch_id=? AND updated_at=? AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending')").bind(nextPhone,nextAddress,now,request.employee_id,branchId,proposed.expectedUpdatedAt,id));
+    decisionStatementIndex=statements.length;
+    statements.push(db.prepare("UPDATE employee_workflow_requests SET status='approved',review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND phone IS ? AND address IS ? AND updated_at=?)").bind(reviewNote,user.id,now,nonce,now,id,branchId,request.employee_id,branchId,nextPhone,nextAddress,now));
+   }else if(decision==="approved"&&request.request_type==="attendance_correction"){
+    const proposed=JSON.parse(String(request.payload_json||"{}")),s=await settings(db,branchId);
+    const existing=await db.prepare("SELECT id,check_in_at,check_out_at,state FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(request.employee_id,branchId,request.work_date).first();
+    if(!existing)throw new ApiError(409,"The attendance record was removed or moved. The request cannot be applied.");
+    const timeZone=String(s.timezone||"Asia/Kolkata");
+    const nextIn=proposed.checkInTime?localDateTimeToIso(String(request.work_date),String(proposed.checkInTime),timeZone):String(existing.check_in_at);
+    const nextOut=proposed.checkOutTime?localDateTimeToIso(String(request.work_date),String(proposed.checkOutTime),timeZone):(existing.check_out_at?String(existing.check_out_at):null);
+    if(nextOut&&Date.parse(nextOut)<=Date.parse(nextIn))throw new ApiError(400,"The corrected check-out time must be later than check-in.");
+    const shiftStart=String(request.shift_start_override||(request.employment_type==="part_time"?s.part_time_shift_start:s.full_time_shift_start)||s.shift_start||"09:00");
+    const nextState=statusForTime(new Date(nextIn),shiftStart,Number(s.late_grace_minutes||0),timeZone);
+    statements.push(db.prepare("UPDATE attendance_days SET check_in_at=?,check_out_at=?,state=?,updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending')").bind(nextIn,nextOut,nextState,now,existing.id,request.employee_id,branchId,id));
+    decisionStatementIndex=statements.length;
+    statements.push(db.prepare("UPDATE employee_workflow_requests SET status='approved',review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending' AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') AND updated_at=?)").bind(reviewNote,user.id,now,nonce,now,id,branchId,existing.id,nextIn,nextOut,now));
+    statements.push(db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json,workflow_request_id) SELECT ?,?,?,?,'correction',?,?,?,? WHERE EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='approved' AND review_nonce=?)").bind(randomId(),request.employee_id,branchId,request.work_date,now,user.id,JSON.stringify({requestId:id,reason:request.reason,before:{checkInAt:existing.check_in_at,checkOutAt:existing.check_out_at},after:{checkInAt:nextIn,checkOutAt:nextOut}}),id,id,nonce));
+   }else{
+    statements.push(db.prepare("UPDATE employee_workflow_requests SET status=?,review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending'").bind(decision,reviewNote,user.id,now,nonce,now,id,branchId));
+   }
+   const decisionIndex=decisionStatementIndex;
+   statements.push(db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,?, 'employee_workflow_request',?,?,?,? WHERE EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status=? AND review_nonce=?)").bind(randomId(),user.id,user.full_name,"Employee workflow request "+decision,id,JSON.stringify({requestType:request.request_type,workDate:request.work_date,reason:request.reason,reviewNote}),now,branchId,id,decision,nonce));
+   const results=await db.batch(statements);
+   if(decisionStatementIndex>0&&results[decisionIndex]?.meta?.changes!==1)throw new ApiError(409,"The related employee or attendance record changed before approval. The request remains pending.");
+   if(results[decisionIndex]?.meta?.changes!==1)throw new ApiError(409,"This request was already reviewed by another administrator.");
+   return json({ok:true,status:decision,requestType:request.request_type});
+  }
   if(method==="GET"&&path==="requests"){
    const q=user.role==="admin"?"SELECT r.*,e.employee_code,e.full_name,e.designation FROM absence_requests r JOIN employees e ON e.id=r.employee_id WHERE r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 200":"SELECT r.*,e.employee_code,e.full_name,e.designation FROM absence_requests r JOIN employees e ON e.id=r.employee_id WHERE r.employee_id=? AND r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 100";
-   const r=user.role==="admin"?await db.prepare(q).bind(branchId).all():await db.prepare(q).bind(user.employee_id,branchId).all();return json({requests:r.results||[]});
+   const wq=user.role==="admin"?"SELECT r.*,e.employee_code,e.full_name,e.designation FROM employee_workflow_requests r JOIN employees e ON e.id=r.employee_id WHERE r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 200":"SELECT r.*,e.employee_code,e.full_name,e.designation FROM employee_workflow_requests r JOIN employees e ON e.id=r.employee_id WHERE r.employee_id=? AND r.branch_id=? ORDER BY r.submitted_at DESC LIMIT 100";
+   const [r,w]=await Promise.all([user.role==="admin"?db.prepare(q).bind(branchId).all():db.prepare(q).bind(user.employee_id,branchId).all(),user.role==="admin"?db.prepare(wq).bind(branchId).all():db.prepare(wq).bind(user.employee_id,branchId).all()]);
+   return json({requests:r.results||[],workflowRequests:w.results||[]});
   }
   if(method==="POST"&&path==="requests"){
    if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only employees can submit requests.");const b=await readJson<any>(req),type=b.requestType==="absence"?"absence":"leave",start=text(b.startDate,10),end=text(b.endDate,10),reason=text(b.reason,100),description=text(b.description,1000);
    if(!validDateRange(start,end)||reason.length<3)throw new ApiError(400,"Enter a valid date range of up to 31 days and a reason.");const key=text(b.evidenceKey,500)||null;
-   if(key){if(!env.MEDIA)throw new ApiError(503,"Image storage is not configured.");const obj=await env.MEDIA.head(key);if(!obj||obj.customMetadata?.employeeId!==user.employee_id||obj.customMetadata?.purpose!=="request-evidence")throw new ApiError(403,"Request evidence is invalid.");}
+   if(key){if(!env.MEDIA)throw new ApiError(503,"Image storage is not configured.");const obj=await env.MEDIA.head(key);if(!obj||obj.customMetadata?.employeeId!==user.employee_id||obj.customMetadata?.branchId!==branchId||obj.customMetadata?.purpose!=="request-evidence")throw new ApiError(403,"Request evidence is invalid.");}
    const id=randomId(),now=new Date().toISOString();await db.prepare("INSERT INTO absence_requests(id,employee_id,branch_id,request_type,start_date,end_date,reason,description,evidence_key,status,submitted_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)").bind(id,user.employee_id,branchId,type,start,end,reason,description,key,now,now).run();
    await audit(db,user,"Absence request submitted","absence_request",id,{type,start,end});return json({ok:true,id,status:"pending"},201);
   }

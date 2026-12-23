@@ -16,9 +16,28 @@ export function json(data:unknown,status=200,extra:Record<string,string>={}) {
 export function errorResponse(error:unknown){if(error instanceof ApiError)return json({error:error.message},error.status);console.error("Kids World API error",error);return json({error:"An unexpected server error occurred."},500);}
 export function assertSameOrigin(req:Request){const origin=req.headers.get("Origin");if(!origin||origin!==new URL(req.url).origin)throw new ApiError(403,"Request origin could not be verified.");}
 export async function readJson<T=any>(req:Request):Promise<T>{
- const length=Number(req.headers.get("Content-Length")||0);if(length>100000)throw new ApiError(413,"Request body is too large.");
+ const maxBytes=100000;
+ const declaredLength=Number(req.headers.get("Content-Length")||0);
+ if(Number.isFinite(declaredLength)&&declaredLength>maxBytes)throw new ApiError(413,"Request body is too large.");
  if(!(req.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))throw new ApiError(415,"Send JSON request data.");
- try{return await req.json() as T;}catch{throw new ApiError(400,"Request body contains invalid JSON.");}
+ if(!req.body)throw new ApiError(400,"Request body contains invalid JSON.");
+ const reader=req.body.getReader(),chunks:Uint8Array[]=[];let total=0;
+ try{
+  while(true){
+   const part=await reader.read();if(part.done)break;
+   total+=part.value.byteLength;
+   if(total>maxBytes){
+    try{await reader.cancel();}catch{/* The size limit already decides the response. */}
+    throw new ApiError(413,"Request body is too large.");
+   }
+   chunks.push(part.value);
+  }
+ }catch(error){if(error instanceof ApiError)throw error;throw new ApiError(400,"Request body could not be read.");}
+ finally{try{reader.releaseLock();}catch{/* The stream may already be closed. */}}
+ const bytes=new Uint8Array(total);let offset=0;
+ for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ try{return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)) as T;}
+ catch{throw new ApiError(400,"Request body contains invalid JSON.");}
 }
 export function text(v:unknown,max=200){return typeof v==="string"?v.trim().slice(0,max):"";}
 export function validEmail(v:string){return v.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);}
@@ -80,7 +99,40 @@ export function canAccessEmployeeFile(role:"admin"|"employee",requestingEmployee
  return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId);
 }
 export function haversineMeters(a:number,b:number,c:number,d:number){const r=(x:number)=>x*Math.PI/180;const dl=r(c-a),dn=r(d-b);const z=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 6371000*2*Math.atan2(Math.sqrt(z),Math.sqrt(1-z));}
+export type GeofenceDecision={allowed:true}|{allowed:false;reason:"poor_accuracy"|"outside"|"uncertain"|"invalid"};
+export function evaluateGeofence(distance:number,accuracy:number,radius:number,maxAccuracy:number):GeofenceDecision {
+ if(![distance,accuracy,radius,maxAccuracy].every(Number.isFinite)||distance<0||accuracy<1||radius<=0||maxAccuracy<1||maxAccuracy>=radius)return {allowed:false,reason:"invalid"};
+ if(accuracy>maxAccuracy)return {allowed:false,reason:"poor_accuracy"};
+ if(distance-accuracy>radius)return {allowed:false,reason:"outside"};
+ if(distance+accuracy>radius)return {allowed:false,reason:"uncertain"};
+ return {allowed:true};
+}
 export function localMinutes(date:Date,zone="Asia/Kolkata"){const p=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date);const v:Record<string,string>={};p.forEach(x=>v[x.type]=x.value);return Number(v.hour)*60+Number(v.minute);}
 export function statusForTime(date:Date,start:string,grace:number,zone:string){const parts=start.split(":").map(Number);if(parts.length!==2||!Number.isInteger(parts[0])||!Number.isInteger(parts[1])||parts[0]<0||parts[0]>23||parts[1]<0||parts[1]>59)return "present";const startMinutes=parts[0]*60+parts[1];return localMinutes(date,zone)>startMinutes+Math.max(0,Number(grace)||0)?"late":"present";}
 export function parseWeekly(v:string|null|undefined){try{const p=JSON.parse(v||'["Sunday"]');const allowed=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];return Array.isArray(p)?p.filter(x=>allowed.includes(x)):["Sunday"];}catch{return ["Sunday"];}}
 export function validDateRange(a:string,b:string){if(!validDate(a)||!validDate(b)||b<a)return false;const days=(Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/86400000;return Number.isInteger(days)&&days<31;}
+
+export function validClockTime(value:unknown):value is string {
+ return typeof value==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+export function localDateTimeToIso(date:string,time:string,timeZone="Asia/Kolkata"):string {
+ if(!validDate(date)||!validClockTime(time))throw new ApiError(400,"Enter a valid work date and 24-hour time.");
+ const [year,month,day]=date.split("-").map(Number),[hour,minute]=time.split(":").map(Number);
+ const target=Date.UTC(year,month-1,day,hour,minute);
+ const formatter=new Intl.DateTimeFormat("en-GB",{timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+ let candidate=target;
+ for(let attempt=0;attempt<4;attempt++){
+  const values:Record<string,string>={};
+  for(const part of formatter.formatToParts(new Date(candidate)))values[part.type]=part.value;
+  const represented=Date.UTC(Number(values.year),Number(values.month)-1,Number(values.day),Number(values.hour),Number(values.minute),Number(values.second));
+  const delta=target-represented;
+  candidate+=delta;
+  if(delta===0){
+   const check:Record<string,string>={};
+   for(const part of formatter.formatToParts(new Date(candidate)))check[part.type]=part.value;
+   if(Number(check.year)===year&&Number(check.month)===month&&Number(check.day)===day&&Number(check.hour)===hour&&Number(check.minute)===minute)return new Date(candidate).toISOString();
+  }
+ }
+ throw new ApiError(400,"That local time does not exist in the selected business timezone.");
+}
+

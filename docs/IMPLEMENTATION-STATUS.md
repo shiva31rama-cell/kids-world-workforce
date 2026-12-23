@@ -51,6 +51,17 @@ This file describes the current source in `feature/workforce-requirements-implem
 - InsightFace source code is MIT, while published pretrained model packs are non-commercial research only unless separately licensed. DeepFace is an MIT framework, but wrapped recognition/detector models carry their own licences. Silent-Face-Anti-Spoofing source is Apache 2.0; each converted ONNX artifact still requires provenance, checksum, preprocessing and target-device validation.
 - MiniFASNet-V2 artifact revision, checksum, preprocessing, data path and licence caveats are documented in [BIOMETRIC-MODEL-DECISION.md](BIOMETRIC-MODEL-DECISION.md). The adapter's public model artifact is downloaded and checksum-verified; the live frame remains on-device. Do not promote it to a pass/fail attendance rule without independent evaluation.
 
+## Employee workflow requests (added with migration 0011)
+
+- Employees can submit auditable requests for attendance-time correction, phone/address updates and general workplace support.
+- Request records are branch-scoped, tied to the authenticated employee, and have pending/approved/rejected/cancelled states.
+- Approval of attendance-time corrections updates the attendance day, creates one linked correction event and records an Admin audit event. A unique event link protects against duplicate event creation on retry.
+- Profile changes are limited to phone/address and use an optimistic profile-version check so a stale request cannot overwrite a newer profile.
+- Employees can cancel their own pending requests; only Admins in the selected branch can review and apply changes.
+- Evidence remains in private R2 and is only referenced by the request, not exposed through public object URLs.
+
+This is an application-level request workflow, not a statutory HR grievance system. It still needs integration tests for concurrent approvals, cancellation/review races, R2 evidence authorization, and branch isolation before production use.
+
 ## Verification status
 
 - GitHub Actions currently runs dependency installation, TypeScript project check, production build and ESLint.

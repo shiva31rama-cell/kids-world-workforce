@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation } from "../server/utils/workforce.ts";
+import { ApiError, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
 
 test("Admin file access is limited to the active branch", () => {
   assert.equal(canAccessEmployeeFile("admin", null, "emp-a", "branch-1", "branch-1"), true);
@@ -62,4 +62,45 @@ test("Invalid branch history timestamps do not change the inferred branch", () =
     { from_branch_id: "branch-1", to_branch_id: "branch-2", changed_at: "not-a-timestamp" },
   ];
   assert.equal(branchForWorkDate(employee, history, "2026-12-23", "Asia/Kolkata"), "branch-1");
+});
+
+
+test("JSON request bodies are capped even when Content-Length is missing", async () => {
+  const request = new Request("https://example.test/api/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ payload: "x".repeat(101_000) }),
+  });
+  await assert.rejects(readJson(request), (error: unknown) => error instanceof ApiError && error.status === 413);
+});
+
+test("JSON request parser rejects malformed JSON", async () => {
+  const request = new Request("https://example.test/api/test", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{",
+  });
+  await assert.rejects(readJson(request), (error: unknown) => error instanceof ApiError && error.status === 400);
+});
+
+test("Local business timestamps convert to ISO using Asia/Kolkata", () => {
+  assert.equal(localDateTimeToIso("2026-12-23", "09:00", "Asia/Kolkata"), "2026-12-23T03:30:00.000Z");
+  assert.equal(localDateTimeToIso("2026-12-23", "18:45", "Asia/Kolkata"), "2026-12-23T13:15:00.000Z");
+});
+
+test("Local timestamp conversion rejects impossible dates and clock times", () => {
+  assert.throws(() => localDateTimeToIso("2026-02-30", "09:00"), /valid work date/);
+  assert.throws(() => localDateTimeToIso("2026-12-23", "25:00"), /valid work date/);
+});
+
+
+test("Geofence accepts only points whose full accuracy circle is inside the radius", () => {
+  assert.deepEqual(evaluateGeofence(40, 10, 100, 35), { allowed: true });
+  assert.deepEqual(evaluateGeofence(70, 30, 100, 35), { allowed: true });
+  assert.deepEqual(evaluateGeofence(90, 20, 100, 35), { allowed: false, reason: "uncertain" });
+  assert.deepEqual(evaluateGeofence(150, 20, 100, 35), { allowed: false, reason: "outside" });
+  assert.deepEqual(evaluateGeofence(40, 40, 100, 35), { allowed: false, reason: "poor_accuracy" });
+});
+
+test("Geofence rejects invalid or nonsensical measurements", () => {
+  assert.deepEqual(evaluateGeofence(Number.NaN, 10, 100, 35), { allowed: false, reason: "invalid" });
+  assert.deepEqual(evaluateGeofence(10, 0, 100, 35), { allowed: false, reason: "invalid" });
 });
