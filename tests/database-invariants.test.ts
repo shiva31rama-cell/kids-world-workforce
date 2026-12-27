@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-function migratedDatabase(): DatabaseSync {
+function migratedDatabase(migrationCount = 16): DatabaseSync {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   const migrationDirectory = new URL("../migrations/", import.meta.url);
@@ -11,7 +11,8 @@ function migratedDatabase(): DatabaseSync {
     .filter((name) => /^\d{4}_.+\.sql$/.test(name))
     .sort();
   assert.equal(migrations.length, 16, "The complete migration chain through 0016 must be present.");
-  for (const migration of migrations) {
+  assert.ok(migrationCount >= 1 && migrationCount <= migrations.length, "A valid migration checkpoint is required.");
+  for (const migration of migrations.slice(0, migrationCount)) {
     db.exec(readFileSync(new URL("../migrations/" + migration, import.meta.url), "utf8"));
   }
   return db;
@@ -186,6 +187,132 @@ test("manual attendance stores no fabricated GPS and requires a reason", () => {
       `).run(),
       /CHECK constraint failed/,
     );
+  } finally {
+    db.close();
+  }
+});
+
+
+test("migration 0016 preserves existing face and legacy checkout attendance rows", () => {
+  const db = migratedDatabase(15);
+  try {
+    addUser(db, "migration-admin", "admin");
+    const addEmployee = db.prepare(`
+      INSERT INTO employees(
+        id,employee_code,full_name,email,designation,joined_on,daily_wage_paise,
+        status,created_at,updated_at,branch_id
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    `);
+    addEmployee.run(
+      "migration-employee-1",
+      "KW-9101",
+      "Face Attendance Employee",
+      "face-migration@example.test",
+      "Staff",
+      "2026-01-01",
+      100000,
+      "active",
+      "2026-12-20T08:00:00.000Z",
+      "2026-12-20T08:00:00.000Z",
+      "branch-1",
+    );
+    addEmployee.run(
+      "migration-employee-2",
+      "KW-9102",
+      "Legacy Checkout Employee",
+      "legacy-migration@example.test",
+      "Staff",
+      "2026-01-01",
+      100000,
+      "active",
+      "2026-12-20T08:00:00.000Z",
+      "2026-12-20T08:00:00.000Z",
+      "branch-1",
+    );
+
+    const insertAttendance = db.prepare(`
+      INSERT INTO attendance_days(
+        id,employee_id,branch_id,work_date,state,check_in_at,
+        check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,
+        check_in_evidence_key,check_out_at,check_out_latitude,check_out_longitude,
+        check_out_accuracy,check_out_distance_meters,check_out_evidence_key,
+        created_at,updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `);
+    insertAttendance.run(
+      "face-record",
+      "migration-employee-1",
+      "branch-1",
+      "2026-12-20",
+      "present",
+      "2026-12-20T09:00:00.000Z",
+      16.5401,
+      81.5201,
+      8,
+      12,
+      null,
+      "2026-12-20T18:00:00.000Z",
+      16.5402,
+      81.5202,
+      9,
+      13,
+      null,
+      "2026-12-20T09:00:00.000Z",
+      "2026-12-20T18:00:00.000Z",
+    );
+    insertAttendance.run(
+      "legacy-checkout-record",
+      "migration-employee-2",
+      "branch-1",
+      "2026-12-20",
+      "late",
+      "2026-12-20T09:30:00.000Z",
+      16.5411,
+      81.5211,
+      11,
+      16,
+      null,
+      "2026-12-20T18:05:00.000Z",
+      null,
+      null,
+      null,
+      null,
+      null,
+      "2026-12-20T09:30:00.000Z",
+      "2026-12-20T18:05:00.000Z",
+    );
+
+    db.exec(readFileSync(
+      new URL("../migrations/0016_manual_attendance_fallback.sql", import.meta.url),
+      "utf8",
+    ));
+
+    const records = db.prepare(`
+      SELECT id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,
+             check_in_longitude,check_in_accuracy,check_in_distance_meters,
+             check_out_at,check_out_latitude,check_out_longitude,check_out_accuracy,
+             check_out_distance_meters,check_in_method,check_out_method,
+             check_in_manual_reason,check_out_manual_reason
+      FROM attendance_days ORDER BY id
+    `).all();
+    assert.equal(records.length, 2);
+
+    const face = records[0];
+    assert.equal(face?.id, "face-record");
+    assert.equal(face?.check_in_method, "face");
+    assert.equal(face?.check_out_method, "face");
+    assert.equal(face?.check_in_latitude, 16.5401);
+    assert.equal(face?.check_out_latitude, 16.5402);
+    assert.equal(face?.check_in_manual_reason, null);
+    assert.equal(face?.check_out_manual_reason, null);
+
+    const legacy = records[1];
+    assert.equal(legacy?.id, "legacy-checkout-record");
+    assert.equal(legacy?.check_in_method, "face");
+    assert.equal(legacy?.check_out_method, "legacy");
+    assert.equal(legacy?.check_out_at, "2026-12-20T18:05:00.000Z");
+    assert.equal(legacy?.check_out_latitude, null);
+    assert.equal(legacy?.check_out_manual_reason, null);
   } finally {
     db.close();
   }
