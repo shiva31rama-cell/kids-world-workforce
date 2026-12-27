@@ -1,4 +1,5 @@
 {
+	// Production bindings only. Add separate staging Worker/D1/R2 resources under env.staging before any staging deploy or restore rehearsal.
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "kids-world-workforce",
 	"main": ".output/server/index.mjs",
