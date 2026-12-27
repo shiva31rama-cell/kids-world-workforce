@@ -224,3 +224,29 @@ export function countBranchHolidaysForEmployee(assignedDates: readonly string[],
  const working = new Set(branchWorkingDates);
  return assignedDates.filter((date) => !working.has(date)).length;
 }
+
+/** Add/clear corrected checkout without inventing GPS evidence. A newly added checkout is marked manual. */
+export const ADMIN_ATTENDANCE_CORRECTION_UPDATE_SQL = `UPDATE attendance_days
+SET check_in_at=?,state=?,check_out_at=?,
+ check_out_latitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_latitude END,
+ check_out_longitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_longitude END,
+ check_out_accuracy=CASE WHEN ? IS NULL THEN NULL ELSE check_out_accuracy END,
+ check_out_distance_meters=CASE WHEN ? IS NULL THEN NULL ELSE check_out_distance_meters END,
+ check_out_evidence_key=CASE WHEN ? IS NULL THEN NULL ELSE check_out_evidence_key END,
+ check_out_method=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN 'manual' ELSE check_out_method END,
+ check_out_manual_reason=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN ? ELSE check_out_manual_reason END,
+ updated_at=?
+WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')`;
+
+export const APPROVED_REQUEST_ATTENDANCE_CORRECTION_UPDATE_SQL = `UPDATE attendance_days
+SET check_in_at=?,check_out_at=?,state=?,
+ check_out_latitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_latitude END,
+ check_out_longitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_longitude END,
+ check_out_accuracy=CASE WHEN ? IS NULL THEN NULL ELSE check_out_accuracy END,
+ check_out_distance_meters=CASE WHEN ? IS NULL THEN NULL ELSE check_out_distance_meters END,
+ check_out_evidence_key=CASE WHEN ? IS NULL THEN NULL ELSE check_out_evidence_key END,
+ check_out_method=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN 'manual' ELSE check_out_method END,
+ check_out_manual_reason=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN ? ELSE check_out_manual_reason END,
+ updated_at=?
+WHERE id=? AND employee_id=? AND branch_id=?
+ AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending')`;
