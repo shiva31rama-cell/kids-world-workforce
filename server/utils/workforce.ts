@@ -132,7 +132,11 @@ export function nextAttendanceAction(
 ):AttendanceAction {
   const values=[checkInCount,checkOutCount,maxCheckIns,maxCheckOuts];
   if(!values.every(Number.isInteger)||checkInCount<0||checkOutCount<0||maxCheckIns<1||maxCheckOuts<1||maxCheckIns>20||maxCheckOuts>20)return null;
-  if(hasOpenCycle)return checkOutCount<maxCheckOuts?"check_out":null;
+  if(hasOpenCycle){
+    if(checkInCount!==checkOutCount+1)return null;
+    return checkOutCount<maxCheckOuts?"check_out":null;
+  }
+  if(checkInCount!==checkOutCount)return null;
   return checkInCount<maxCheckIns&&checkOutCount<maxCheckOuts?"check_in":null;
 }
 export function parseWeekly(v:string|null|undefined){try{const p=JSON.parse(v||'["Sunday"]');const allowed=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];return Array.isArray(p)?p.filter(x=>allowed.includes(x)):["Sunday"];}catch{return ["Sunday"];}}
