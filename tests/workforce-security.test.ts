@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, errorResponse, canViewBranchAttendanceRoster, readJson } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
@@ -341,4 +342,17 @@ test("only Admin or an explicitly requesting branch operator can load the branch
   assert.equal(canViewBranchAttendanceRoster("employee", true, true), true);
   assert.equal(canViewBranchAttendanceRoster("employee", false, true), false);
   assert.equal(canViewBranchAttendanceRoster("employee", true, false), false);
+});
+
+
+test("employee self-punch routes remain explicitly blocked and have no legacy writer", () => {
+  const routeSource = readFileSync(
+    new URL("../server/routes/api/[...path].ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    routeSource,
+    /if\(method==="POST"&&\(path==="attendance\/check-in"\|\|path==="attendance\/check-out"\)\)\s*\{\s*throw new ApiError\(403,/,
+  );
+  assert.doesNotMatch(routeSource, /markAttendance\(/);
 });
