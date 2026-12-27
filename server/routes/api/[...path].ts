@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName,nextAttendanceAction,generateTotpSecret,encryptTotpSecret,decryptTotpSecret,verifyTotpCode } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -14,21 +14,32 @@ async function settings(db:any,branchId:string){
  return row;
 }
 async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>{
- if(user.role!=="admin"){
+ const requested=(req.headers.get("X-Branch-Id")||new URL(req.url).searchParams.get("branchId")||"branch-1").trim();
+ if(user.role==="attendance_operator"){
+  const grant=await db.prepare("SELECT branch_1_access,branch_2_access FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL").bind(user.id).first();
+  const allowed=requested==="branch-1"?grant?.branch_1_access===1:requested==="branch-2"?grant?.branch_2_access===1:false;
+  if(!allowed)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+  const selected=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requested).first();
+  if(!selected)throw new ApiError(400,"Select an active authorized branch workspace.");
+  return String(selected.id);
+ }
+ if(user.role==="employee"){
   const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
   if(!employee?.branch_id)throw new ApiError(409,"Your employee profile has not been assigned to Branch 1 or Branch 2. Ask the administrator to assign a branch.");
   return String(employee.branch_id);
  }
- const requested=(req.headers.get("X-Branch-Id")||"branch-1").trim();
  const selected=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requested).first();
  if(!selected)throw new ApiError(400,"Select a valid active branch before opening this workspace.");
  return String(selected.id);
 }
 async function requireAttendanceOperator(db:any,user:any,branchId:string){
  if(user.role==="admin")return;
- if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an administrator or the branch's authorized attendance operator can use the scanner.");
- const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
- if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
+ if(user.role==="attendance_operator"){
+  const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL AND ((?='branch-1' AND branch_1_access=1) OR (?='branch-2' AND branch_2_access=1))").bind(user.id,branchId,branchId).first();
+  if(!grant)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+  return;
+ }
+ throw new ApiError(403,"Only an administrator or dedicated attendance operator account can use the scanner.");
 }
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
@@ -45,9 +56,14 @@ async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<strin
 }
 
 
-async function makeEmployeeCode(db:any){
- const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,4) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB 'KW-[0-9]*'").first();
- return "KW-"+String(Number(row?.last_code||0)+1).padStart(4,"0");
+async function makeEmployeeCode(db:any,branchId:string){
+ const branchKey=branchId==="branch-1"?"B1":branchId==="branch-2"?"B2":"";
+ if(!branchKey)throw new ApiError(400,"Choose a valid branch before generating an employee login ID.");
+ const pattern="KW-"+branchKey+"-[0-9]*";
+ const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,7) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB ?").bind(pattern).first();
+ const next=Number(row?.last_code||0)+1;
+ if(next>999)throw new ApiError(409,"This branch has reached its 999 employee login-ID limit.");
+ return "KW-"+branchKey+"-"+String(next).padStart(3,"0");
 }
 
 function validTimeOfDay(value:string):boolean{
@@ -66,13 +82,26 @@ async function attendanceRows(db:any,user:any,date:string,branchId:string,timeZo
  ? "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE (e.branch_id=? OR EXISTS(SELECT 1 FROM employee_branch_history h WHERE h.employee_id=e.id AND (h.from_branch_id=? OR h.to_branch_id=?))) AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
  : "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
  const result=user.role==="admin"?await db.prepare(q).bind(date,branchId,branchId,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
- const rows=result.results||[];
- if(user.role!=="admin"||!rows.length)return rows;
- const ids=rows.map((row:any)=>row.employee_id);
- const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
- const byEmployee=new Map<string,any[]>();
- for(const entry of history.results||[]){const key=String(entry.employee_id);byEmployee.set(key,[...(byEmployee.get(key)||[]),entry]);}
- return rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date,timeZone)===branchId||row.attendance_branch_id===branchId);
+ let rows=result.results||[];
+ if(user.role==="admin"&&rows.length){
+  const ids=rows.map((row:any)=>row.employee_id);
+  const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
+  const byEmployee=new Map<string,any[]>();
+  for(const entry of history.results||[]){const key=String(entry.employee_id);byEmployee.set(key,[...(byEmployee.get(key)||[]),entry]);}
+  rows=rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date,timeZone)===branchId||row.attendance_branch_id===branchId);
+ }
+ if(!rows.length)return rows;
+ const cycleRows=await db.prepare("SELECT id,employee_id,cycle_number,state,check_in_at,check_out_at,check_in_accuracy,check_in_distance_meters,check_out_accuracy,check_out_distance_meters FROM attendance_cycles WHERE branch_id=? AND work_date=? ORDER BY employee_id,cycle_number").bind(branchId,date).all();
+ const byEmployeeCycles=new Map<string,any[]>();
+ for(const cycle of cycleRows.results||[]){
+  const key=String(cycle.employee_id);
+  byEmployeeCycles.set(key,[...(byEmployeeCycles.get(key)||[]),cycle]);
+ }
+ return rows.map((row:any)=>{
+  const cycles=byEmployeeCycles.get(String(row.employee_id))||[];
+  const totalWorkedMinutes=cycles.reduce((total:number,cycle:any)=>{if(!cycle.check_out_at)return total;const minutes=(Date.parse(String(cycle.check_out_at))-Date.parse(String(cycle.check_in_at)))/60000;return Number.isFinite(minutes)&&minutes>0?total+Math.floor(minutes):total;},0);
+  return {...row,cycles,cycleCount:cycles.length,checkInCount:cycles.length,checkOutCount:cycles.filter((cycle:any)=>Boolean(cycle.check_out_at)).length,hasOpenCycle:cycles.some((cycle:any)=>!cycle.check_out_at),totalWorkedMinutes};
+ });
 }
 async function verifyEvidence(env:any,key:string,employeeId:string,purpose:string){
  if(!env.MEDIA)throw new ApiError(503,"R2 private image storage is not configured.");
@@ -144,23 +173,51 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,user:{id,email,fullName:name,role:"admin",mustChangePassword:false}},201,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/login"){assertSameOrigin(req);
-   const b=await readJson<any>(req),email=text(b.email,254).toLowerCase(),password=String(b.password||"");
-   if(!validEmail(email)||!password||password.length>128)throw new ApiError(400,"Enter email and password.");
+   const b=await readJson<any>(req),identity=text(b.loginId??b.email,254),password=String(b.password||""),accessMode=text(b.accessMode,20)||"employee",requestedBranch=text(b.branchId,80)||"branch-1",totpCode=text(b.totpCode,6);
+   if(!identity||!password||password.length>128||!["admin","employee","attendance"].includes(accessMode))throw new ApiError(400,"Enter your assigned login ID, password and access portal.");
    const ip=req.headers.get("CF-Connecting-IP")||"unknown",ipHash=await sha256Hex(url.hostname+"|"+ip);
    const attempt=await db.prepare("SELECT failure_count,window_started_at,blocked_until FROM login_attempts WHERE ip_hash=?").bind(ipHash).first();
    if(attempt?.blocked_until&&new Date(attempt.blocked_until).getTime()>Date.now())throw new ApiError(429,"Too many unsuccessful attempts. Try later.");
-   const u=await db.prepare("SELECT id,employee_id,email,full_name,role,password_hash,is_active,must_change_password FROM users WHERE email=? LIMIT 1").bind(email).first();
+   const u=await db.prepare("SELECT u.id,u.employee_id,u.email,u.full_name,u.role,u.password_hash,u.is_active,u.must_change_password,u.login_id,u.totp_enabled,u.totp_secret_ciphertext,u.totp_secret_iv,oa.operator_code,oa.branch_1_access,oa.branch_2_access,CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END is_standalone_operator FROM users u LEFT JOIN attendance_operator_accounts oa ON oa.user_id=u.id AND oa.revoked_at IS NULL WHERE lower(u.email)=lower(?) OR upper(COALESCE(u.login_id,''))=upper(?) LIMIT 1").bind(identity,identity).first();
    const ok=Boolean(u&&u.is_active===1&&await verifyPassword(password,u.password_hash));
    if(!ok){
     const now=new Date(),within=attempt?.window_started_at&&now.getTime()-new Date(attempt.window_started_at).getTime()<900000,count=within?Number(attempt.failure_count||0)+1:1,blocked=count>=8?new Date(now.getTime()+900000).toISOString():null;
     await db.prepare("INSERT INTO login_attempts(ip_hash,failure_count,window_started_at,blocked_until) VALUES(?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET failure_count=excluded.failure_count,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until").bind(ipHash,count,within?attempt.window_started_at:now.toISOString(),blocked).run();
-    throw new ApiError(401,"Email or password is incorrect.");
+    throw new ApiError(401,"Login ID or password is incorrect.");
+   }
+   const role=u.is_standalone_operator?"attendance_operator":String(u.role);
+   let employee:any=null,canOperateAttendance=false,resolvedBranchId:string|null=null;
+   if(role==="admin"){
+    if(accessMode!=="admin"&&accessMode!=="attendance")throw new ApiError(403,"This account is an Admin account. Choose the Admin portal.");
+    const branch=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requestedBranch).first();
+    if(!branch)throw new ApiError(400,"Choose an active branch workspace.");
+    resolvedBranchId=String(branch.id);canOperateAttendance=true;
+   }else if(role==="attendance_operator"){
+    if(accessMode!=="attendance")throw new ApiError(403,"This account is authorized for Staff Attendance only.");
+    const branchAllowed=requestedBranch==="branch-1"?u.branch_1_access===1:requestedBranch==="branch-2"?u.branch_2_access===1:false;
+    const branch=branchAllowed?await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requestedBranch).first():null;
+    if(!branch)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+    resolvedBranchId=String(branch.id);canOperateAttendance=true;
+   }else{
+    if(accessMode==="admin")throw new ApiError(403,"This account is not an Admin account. Choose Employee or Staff Attendance.");
+    employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=? AND deleted_at IS NULL").bind(u.employee_id).first():null;
+    if(!employee?.branch_id)throw new ApiError(409,"Your employee profile is not assigned to Branch 1 or Branch 2. Ask the Admin to assign a branch.");
+    resolvedBranchId=String(employee.branch_id);
+    if(accessMode!=="employee")throw new ApiError(403,"Employee accounts can only use the Employee portal. Staff Attendance requires the dedicated operator login.");
+   }
+   const requiresTotp=role==="admin"||role==="attendance_operator";
+   if(requiresTotp&&Number(u.totp_enabled||0)===1){
+    if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Authenticator verification is temporarily unavailable. Configure AUTH_TOTP_ENCRYPTION_KEY.");
+    const secret=await decryptTotpSecret(String(u.totp_secret_ciphertext||""),String(u.totp_secret_iv||""),env.AUTH_TOTP_ENCRYPTION_KEY,String(u.id));
+    if(!await verifyTotpCode(secret,totpCode)){
+     const now=new Date(),within=attempt?.window_started_at&&now.getTime()-new Date(attempt.window_started_at).getTime()<900000,count=within?Number(attempt.failure_count||0)+1:1,blocked=count>=8?new Date(now.getTime()+900000).toISOString():null;
+     await db.prepare("INSERT INTO login_attempts(ip_hash,failure_count,window_started_at,blocked_until) VALUES(?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET failure_count=excluded.failure_count,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until").bind(ipHash,count,within?attempt.window_started_at:now.toISOString(),blocked).run();
+     throw new ApiError(401,"The authenticator code is missing, expired or incorrect.");
+    }
    }
    await db.prepare("DELETE FROM login_attempts WHERE ip_hash=?").bind(ipHash).run();
    const setCookie=await createSession(db,u.id,req);
-   const employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   const canOperateAttendance=u.role==="admin"||Boolean(employee?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,employee.branch_id).first());
-   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:employee?.branch_id||null,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
+   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:resolvedBranchId,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:String(u.email||"").endsWith("@accounts.kidsworld.invalid")?"":u.email,loginId:u.login_id||employee?.employee_code||u.operator_code||null,fullName:u.full_name,role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:Boolean(requiresTotp&&Number(u.totp_enabled||0)!==1),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
@@ -170,8 +227,45 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="auth/me"){
    const u=await getSessionUser(db,req);if(!u)throw new ApiError(401,"You are not signed in.");
    const e=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   const canOperateAttendance=u.role==="admin"||Boolean(e?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,e.branch_id).first());
-   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId:e?.branch_id||null,branchName:e?.branch_name||null,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance:Boolean(canOperateAttendance)}});
+   let branchId=e?.branch_id?String(e.branch_id):null,branchName=e?.branch_name||null,canOperateAttendance=u.role==="admin"||u.role==="attendance_operator";
+   if(u.role==="attendance_operator"){
+    const selected=(req.headers.get("X-Branch-Id")||"branch-1").trim();
+    const access=await db.prepare("SELECT branch_1_access,branch_2_access FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL").bind(u.id).first();
+    const allowed=selected==="branch-1"?access?.branch_1_access===1:selected==="branch-2"?access?.branch_2_access===1:false;
+    if(!allowed)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+    const branch=await db.prepare("SELECT id,name FROM branches WHERE id=? AND is_active=1").bind(selected).first();
+    if(!branch)throw new ApiError(403,"The selected operator branch is not active.");
+    branchId=String(branch.id);branchName=String(branch.name);
+   }else if(u.role==="employee"){
+    canOperateAttendance=false;
+   }
+   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId,branchName,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:String(u.email||"").endsWith("@accounts.kidsworld.invalid")?"":u.email,loginId:u.login_id||e?.employee_code||null,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:(u.role==="admin"||u.role==="attendance_operator")&&!Number(u.totp_enabled||0),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}});
+  }
+  if(method==="POST"&&path==="auth/totp/setup"){assertSameOrigin(req);
+   const user=await requireUser(db,req);
+   if(user.role!=="admin"&&user.role!=="attendance_operator")throw new ApiError(403,"Authenticator enrollment is required only for Admin and Attendance Operator accounts.");
+   if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Set AUTH_TOTP_ENCRYPTION_KEY in Cloudflare before enrolling an authenticator.");
+   if(Number(user.totp_enabled||0)===1)throw new ApiError(409,"An authenticator is already enabled. Use the documented account recovery process before replacing it.");
+   const secret=generateTotpSecret(),encrypted=await encryptTotpSecret(secret,env.AUTH_TOTP_ENCRYPTION_KEY,user.id),now=new Date().toISOString();
+   await db.prepare("UPDATE users SET totp_secret_ciphertext=?,totp_secret_iv=?,totp_enabled=0,totp_verified_at=NULL,updated_at=? WHERE id=?").bind(encrypted.ciphertext,encrypted.iv,now,user.id).run();
+   const label=encodeURIComponent("Kids World Workforce:"+String(user.login_id||user.email));
+   const issuer=encodeURIComponent("Kids World Workforce");
+   const otpauthUri="otpauth://totp/"+label+"?secret="+secret+"&issuer="+issuer+"&algorithm=SHA1&digits=6&period=30";
+   await audit(db,user,"Authenticator enrollment started","account_security",user.id);
+   return json({ok:true,secret,otpauthUri,issuer:"Kids World Workforce",account:String(user.login_id||user.email),periodSeconds:30,digits:6});
+  }
+  if(method==="POST"&&path==="auth/totp/confirm"){assertSameOrigin(req);
+   const user=await requireUser(db,req),body=await readJson<any>(req),code=text(body.code,6);
+   if(user.role!=="admin"&&user.role!=="attendance_operator")throw new ApiError(403,"This account does not require an authenticator.");
+   if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"AUTH_TOTP_ENCRYPTION_KEY is not configured.");
+   const row=await db.prepare("SELECT totp_secret_ciphertext,totp_secret_iv FROM users WHERE id=?").bind(user.id).first();
+   if(!row?.totp_secret_ciphertext||!row?.totp_secret_iv)throw new ApiError(409,"Start authenticator enrollment before confirming a code.");
+   const secret=await decryptTotpSecret(String(row.totp_secret_ciphertext),String(row.totp_secret_iv),env.AUTH_TOTP_ENCRYPTION_KEY,user.id);
+   if(!await verifyTotpCode(secret,code))throw new ApiError(400,"The authenticator code is invalid or expired. Check your device clock and try the current six-digit code.");
+   const now=new Date().toISOString();
+   await db.prepare("UPDATE users SET totp_enabled=1,totp_verified_at=?,updated_at=? WHERE id=?").bind(now,now,user.id).run();
+   await audit(db,user,"Authenticator enabled","account_security",user.id);
+   return json({ok:true,totpEnabled:true,verifiedAt:now});
   }
   if(method==="POST"&&path==="auth/change-password"){assertSameOrigin(req);
    const u=await requireUser(db,req),b=await readJson<any>(req),row=await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first();
@@ -183,6 +277,12 @@ export default defineHandler(async(event:any)=>{
   }
   if(["POST","PATCH","PUT","DELETE"].includes(method))assertSameOrigin(req);
   const user=await requireUser(db,req);
+  const mfaEnrollmentRoute=path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout";
+  if((user.role==="admin"||user.role==="attendance_operator")&&!Number(user.totp_enabled||0)&&!mfaEnrollmentRoute)throw new ApiError(428,"Authenticator setup is mandatory for this account. Complete authenticator enrollment before continuing.");
+  if(user.role==="attendance_operator"){
+   const allowed=path==="operator/face-match"||path==="operator/face-confirm"||path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout"||(method==="GET"&&path==="files")||(method==="GET"&&path.startsWith("attendance/receipt/"));
+   if(!allowed)throw new ApiError(403,"Attendance Operator accounts have scanner-only access.");
+  }
   if(user.must_change_password&&path!=="auth/change-password")throw new ApiError(428,"Change your initial password before using the application.");
   if(method==="GET"&&path==="branches"){
    requireAdmin(user);
@@ -191,6 +291,57 @@ export default defineHandler(async(event:any)=>{
     db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE branch_id IS NULL AND deleted_at IS NULL ORDER BY full_name LIMIT 200").all()
    ]);
    return json({branches:branches.results||[],unassignedEmployees:unassigned.results||[]});
+  }
+  if(method==="GET"&&path==="operators"){
+   requireAdmin(user);
+   const operator=await db.prepare("SELECT oa.user_id,oa.operator_code,u.login_id,u.full_name,u.is_active,oa.branch_1_access,oa.branch_2_access,oa.created_at FROM attendance_operator_accounts oa JOIN users u ON u.id=oa.user_id WHERE oa.revoked_at IS NULL AND u.is_active=1 LIMIT 1").first();
+   return json({operator:operator?{userId:operator.user_id,operatorCode:operator.operator_code,loginId:operator.login_id,fullName:operator.full_name,branch1Access:Boolean(operator.branch_1_access),branch2Access:Boolean(operator.branch_2_access),createdAt:operator.created_at}:null});
+  }
+  if(method==="POST"&&path==="operators"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),name=text(body.fullName,120),branch1=body.branch1Access===true,branch2=body.branch2Access===true;
+   if(name.length<2)throw new ApiError(400,"Enter the attendance operator's full name.");
+   if(!branch1&&!branch2)throw new ApiError(400,"Authorize the attendance operator for at least one branch.");
+   const active=await db.prepare("SELECT user_id FROM attendance_operator_accounts WHERE revoked_at IS NULL LIMIT 1").first();
+   if(active)throw new ApiError(409,"An active dedicated attendance operator already exists. Update or revoke that account first.");
+   const last=await db.prepare("SELECT MAX(CAST(SUBSTR(operator_code,8) AS INTEGER)) last_code FROM attendance_operator_accounts WHERE operator_code GLOB 'KW-ATT-[0-9]*'").first();
+   const operatorCode="KW-ATT-"+String(Number(last?.last_code||0)+1).padStart(3,"0"),uid=randomId(),now=new Date().toISOString();
+   const email=operatorCode.toLowerCase()+"@accounts.kidsworld.invalid";
+   const secretBytes=crypto.getRandomValues(new Uint8Array(24)),temporaryPassword=Array.from(secretBytes).map((value:number)=>value.toString(16).padStart(2,"0")).join("");
+   const passwordHash=await hashPassword(temporaryPassword);
+   try{
+    await db.batch([
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,NULL,?,?,'employee',?,?,1,1,?,?)").bind(uid,email,name,operatorCode,passwordHash,now,now),
+     db.prepare("INSERT INTO attendance_operator_accounts(user_id,operator_code,branch_1_access,branch_2_access,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(uid,operatorCode,branch1?1:0,branch2?1:0,user.id,now),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Attendance operator account created','attendance_operator',?,?,?)").bind(randomId(),user.id,user.full_name,uid,JSON.stringify({operatorCode,branch1Access:branch1,branch2Access:branch2}),now)
+    ]);
+   }catch(error){
+    if(String(error).includes("idx_one_active_standalone_attendance_operator")||String(error).includes("UNIQUE constraint"))throw new ApiError(409,"An active attendance operator already exists or the generated login ID is already used.");
+    throw error;
+   }
+   return json({ok:true,operator:{userId:uid,operatorCode,loginId:operatorCode,fullName:name,branch1Access:branch1,branch2Access:branch2},temporaryPassword,initialPasswordMustBeChanged:true},201);
+  }
+  if(parts[0]==="operators"&&parts.length===2&&method==="PATCH"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),operatorId=parts[1],branch1=body.branch1Access===true,branch2=body.branch2Access===true;
+   if(!branch1&&!branch2)throw new ApiError(400,"Keep at least one branch authorized for the attendance operator.");
+   const now=new Date().toISOString();
+   const result=await db.prepare("UPDATE attendance_operator_accounts SET branch_1_access=?,branch_2_access=? WHERE user_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM users WHERE id=? AND is_active=1)").bind(branch1?1:0,branch2?1:0,operatorId,operatorId).run();
+   if(result.meta?.changes!==1)throw new ApiError(404,"Active attendance operator was not found.");
+   await audit(db,user,"Attendance operator branch access updated","attendance_operator",operatorId,{branch1Access:branch1,branch2Access:branch2});
+   return json({ok:true,branch1Access:branch1,branch2Access:branch2});
+  }
+  if(parts[0]==="operators"&&parts.length===2&&method==="DELETE"){
+   requireAdmin(user);
+   const operatorId=parts[1],now=new Date().toISOString();
+   const result=await db.batch([
+    db.prepare("UPDATE attendance_operator_accounts SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,operatorId),
+    db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE id=? AND EXISTS(SELECT 1 FROM attendance_operator_accounts WHERE user_id=? AND revoked_at=?)").bind(now,operatorId,operatorId,now),
+    db.prepare("DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM attendance_operator_accounts WHERE user_id=? AND revoked_at=?)").bind(operatorId,operatorId,now)
+   ]);
+   if(result[0]?.meta?.changes!==1)throw new ApiError(404,"Active attendance operator was not found.");
+   await audit(db,user,"Attendance operator account revoked","attendance_operator",operatorId);
+   return json({ok:true,revoked:true});
   }
   const branchId=await resolveBranchContext(db,user,req);
   (user as any).branch_id=branchId;
@@ -206,25 +357,25 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
    const [r,unassigned]=await Promise.all([
-    db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.address,e.designation,e.joined_on,e.status,e.branch_id,b.name branch_name,e.profile_image_key,e.daily_wage_paise,e.staff_category,e.staff_subcategory,e.employment_type,e.shift_start_override,e.shift_end_override,e.late_deduction_override_paise,e.created_at,u.is_active account_active,CASE WHEN EXISTS(SELECT 1 FROM attendance_operator_access oa JOIN users ou ON ou.id=oa.user_id WHERE ou.employee_id=e.id AND oa.branch_id=e.branch_id AND oa.revoked_at IS NULL AND ou.is_active=1) THEN 1 ELSE 0 END can_operate_attendance,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id LEFT JOIN branches b ON b.id=e.branch_id WHERE e.branch_id=? AND e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION,branchId).all(),
+    db.prepare("SELECT e.id,e.employee_code,e.full_name,CASE WHEN e.email LIKE '%@accounts.kidsworld.invalid' THEN NULL ELSE e.email END email,e.phone,e.address,e.designation,e.joined_on,e.status,e.branch_id,b.name branch_name,e.profile_image_key,e.daily_wage_paise,e.staff_category,e.staff_subcategory,e.employment_type,e.shift_start_override,e.shift_end_override,e.late_deduction_override_paise,e.created_at,u.is_active account_active,0 can_operate_attendance,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id LEFT JOIN branches b ON b.id=e.branch_id WHERE e.branch_id=? AND e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION,branchId).all(),
     db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE branch_id IS NULL AND deleted_at IS NULL ORDER BY full_name LIMIT 200").all()
    ]);
    return json({branchId,employees:r.results||[],unassignedEmployees:unassigned.results||[]});
   }
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
-   const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),address=text(b.address??"",500),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16),assignedBranchId=text(b.branchId,80),staffCategory=text(b.staffCategory??"service",20),staffSubcategory=text(b.staffSubcategory??"",20),employmentType=text(b.employmentType??"full_time",20),shiftStartOverride=b.shiftStartOverride?text(b.shiftStartOverride,5):null,shiftEndOverride=b.shiftEndOverride?text(b.shiftEndOverride,5):null,lateDeductionOverride=b.lateDeductionOverride===null||b.lateDeductionOverride===""||b.lateDeductionOverride===undefined?null:Math.round(Number(b.lateDeductionOverride)*100);
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
+   const b=await readJson<any>(req),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),address=text(b.address??"",500),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16),assignedBranchId=text(b.branchId,80),staffCategory=text(b.staffCategory??"service",20),staffSubcategory=text(b.staffSubcategory??"",20),employmentType=text(b.employmentType??"full_time",20),shiftStartOverride=b.shiftStartOverride?text(b.shiftStartOverride,5):null,shiftEndOverride=b.shiftEndOverride?text(b.shiftEndOverride,5):null,lateDeductionOverride=b.lateDeductionOverride===null||b.lateDeductionOverride===""||b.lateDeductionOverride===undefined?null:Math.round(Number(b.lateDeductionOverride)*100);
+   if(name.length<2||(email&&!validEmail(email))||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
    if(!["girls","supervisor","manager","service"].includes(staffCategory)||!["","housekeeping","security","maintenance"].includes(staffSubcategory)||(!["","service"].includes(staffCategory)&&staffSubcategory!=="")||!["full_time","part_time"].includes(employmentType))throw new ApiError(400,"Choose a valid staff category, service subcategory and employment type.");
    if((shiftStartOverride&&!validTimeOfDay(shiftStartOverride))||(shiftEndOverride&&!validTimeOfDay(shiftEndOverride))||Boolean(shiftStartOverride)!==Boolean(shiftEndOverride))throw new ApiError(400,"Enter both a valid employee shift start and end time, or leave both blank.");
    if(lateDeductionOverride!==null&&(!Number.isSafeInteger(lateDeductionOverride)||lateDeductionOverride<0||lateDeductionOverride>100000000))throw new ApiError(400,"Late deduction must be between ₹0 and ₹1,000,000.");
    if(!assignedBranchId)throw new ApiError(400,"Choose Branch 1 or Branch 2 before registering the employee.");
    const assignedBranch=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(assignedBranchId).first();if(!assignedBranch)throw new ApiError(400,"Choose a valid active branch for this employee.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
-   const code=requestedCode||await makeEmployeeCode(db),dailyWagePaise=Math.round(dailyWage*100);
+   const code=await makeEmployeeCode(db,assignedBranchId),loginEmail=email||("employee-"+code.toLowerCase()+"@accounts.kidsworld.invalid"),dailyWagePaise=Math.round(dailyWage*100);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
-    db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
-    db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
+    db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(loginEmail).first(),
+    db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(loginEmail).first(),
     db.prepare("SELECT id FROM employees WHERE employee_code=? LIMIT 1").bind(code).first()
    ]);
    if(existingEmployeeEmail||existingUserEmail)throw new ApiError(409,"This email address is already used by an employee or account. Open the existing employee record to edit it, or use a different email address.");
@@ -232,11 +383,11 @@ export default defineHandler(async(event:any)=>{
    const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
    try{
     await db.batch([
-     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,branch_id,staff_category,staff_subcategory,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,address,designation,joined,dailyWagePaise,status,assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,now),
-     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,1,?,?)").bind(uid,id,email,name,pass,status==="active"?1:0,now,now),
+     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,branch_id,staff_category,staff_subcategory,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,loginEmail,phone,address,designation,joined,dailyWagePaise,status,assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,now),
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,?,1,?,?)").bind(uid,id,loginEmail,name,code,pass,status==="active"?1:0,now,now),
       db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) VALUES(?,?,NULL,?,?,?)").bind(randomId(),id,assignedBranchId,user.id,now),
       db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) VALUES(?,?,?,?,?,?,?)").bind(randomId(),id,assignedBranchId,dailyWagePaise,joined,user.id,now),
-      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee registered','employee',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email,branchId:assignedBranchId}),now,assignedBranchId)
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee registered','employee',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,hasPersonalEmail:Boolean(email),branchId:assignedBranchId}),now,assignedBranchId)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.(email|employee_code)/i.test(error.message)){
@@ -244,7 +395,7 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,address,designation,joinedOn:joined,dailyWagePaise,status,branchId:assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverridePaise:lateDeductionOverride,userId:uid},initialPasswordMustBeChanged:true},201);
+   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email:email||null,phone,address,designation,joinedOn:joined,dailyWagePaise,status,branchId:assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverridePaise:lateDeductionOverride,userId:uid},initialPasswordMustBeChanged:true},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
@@ -329,36 +480,19 @@ export default defineHandler(async(event:any)=>{
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&(method==="PUT"||method==="DELETE")){
    requireAdmin(user);
-   const employeeId=parts[1],employee=await db.prepare("SELECT id,branch_id,status,deleted_at FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
-   if(!employee||employee.deleted_at||employee.status!=="active")throw new ApiError(404,"Only an active employee in this branch can be the attendance operator.");
-   const account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
-   if(!account)throw new ApiError(409,"This employee needs an active login before operator access can be granted.");
-   const now=new Date().toISOString();
-   if(method==="PUT"){
-    try{
-     await db.prepare("INSERT INTO attendance_operator_access(user_id,granted_by,granted_at,revoked_at,branch_id) VALUES(?,?,?,NULL,?) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL,branch_id=excluded.branch_id").bind(account.id,user.id,now,branchId).run();
-    }catch(error){
-     if(String(error).includes("idx_single_active_attendance_operator_per_branch")||String(error).includes("UNIQUE constraint failed: attendance_operator_access.branch_id"))throw new ApiError(409,"This branch already has an active attendance operator. Revoke that operator first.");
-     throw error;
-    }
-    await audit(db,user,"Attendance operator access granted","attendance_operator",String(account.id),{employeeId,branchId});
-    return json({ok:true,granted:true,branchId,employeeId});
-   }
-   const revoked=await db.prepare("UPDATE attendance_operator_access SET revoked_at=? WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(now,account.id,branchId).run();
-   if(revoked.meta?.changes!==1)throw new ApiError(404,"This employee does not have active attendance operator access in this branch.");
-   await audit(db,user,"Attendance operator access revoked","attendance_operator",String(account.id),{employeeId,branchId});
-   return json({ok:true,revoked:true,branchId,employeeId});
+   throw new ApiError(410,"Employee-based operator grants are retired. Create the dedicated operator account in Admin Settings.");
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);
    const id=parts[1],b=await readJson<any>(req),e=await db.prepare("SELECT * FROM employees WHERE id=? AND (branch_id=? OR branch_id IS NULL) AND deleted_at IS NULL").bind(id,branchId).first();
    if(!e)throw new ApiError(404,"Employee was not found.");
-   const name=text(b.fullName??e.full_name,120),email=text(b.email??e.email,254).toLowerCase(),phone=text(b.phone??e.phone,30),address=text(b.address??e.address??"",500),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100)),status=text(b.status??e.status,16),staffCategory=text(b.staffCategory??e.staff_category??"service",20),staffSubcategory=text(b.staffSubcategory??e.staff_subcategory??"",20),employmentType=text(b.employmentType??e.employment_type??"full_time",20),shiftStartOverride=b.shiftStartOverride===undefined?e.shift_start_override:(b.shiftStartOverride?text(b.shiftStartOverride,5):null),shiftEndOverride=b.shiftEndOverride===undefined?e.shift_end_override:(b.shiftEndOverride?text(b.shiftEndOverride,5):null),lateDeductionOverride=b.lateDeductionOverride===undefined?e.late_deduction_override_paise:(b.lateDeductionOverride===null||b.lateDeductionOverride===""?null:Math.round(Number(b.lateDeductionOverride)*100));
+   const name=text(b.fullName??e.full_name,120),requestedEmail=text(b.email??e.email,254).toLowerCase(),email=requestedEmail||("employee-"+String(e.employee_code).toLowerCase()+"@accounts.kidsworld.invalid"),phone=text(b.phone??e.phone,30),address=text(b.address??e.address??"",500),job=text(b.designation??e.designation,80),joined=text(b.joinedOn??e.joined_on,10),dailyWage=Number(b.dailyWage??(Number(e.daily_wage_paise||0)/100)),status=text(b.status??e.status,16),staffCategory=text(b.staffCategory??e.staff_category??"service",20),staffSubcategory=text(b.staffSubcategory??e.staff_subcategory??"",20),employmentType=text(b.employmentType??e.employment_type??"full_time",20),shiftStartOverride=b.shiftStartOverride===undefined?e.shift_start_override:(b.shiftStartOverride?text(b.shiftStartOverride,5):null),shiftEndOverride=b.shiftEndOverride===undefined?e.shift_end_override:(b.shiftEndOverride?text(b.shiftEndOverride,5):null),lateDeductionOverride=b.lateDeductionOverride===undefined?e.late_deduction_override_paise:(b.lateDeductionOverride===null||b.lateDeductionOverride===""?null:Math.round(Number(b.lateDeductionOverride)*100));
    if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Employee details or Active/Inactive status are invalid.");
    if(!["girls","supervisor","manager","service"].includes(staffCategory)||!["","housekeeping","security","maintenance"].includes(staffSubcategory)||(!["","service"].includes(staffCategory)&&staffSubcategory!=="")||!["full_time","part_time"].includes(employmentType))throw new ApiError(400,"Choose a valid staff category, service subcategory and employment type.");
    if((shiftStartOverride&&!validTimeOfDay(String(shiftStartOverride)))||(shiftEndOverride&&!validTimeOfDay(String(shiftEndOverride)))||Boolean(shiftStartOverride)!==Boolean(shiftEndOverride))throw new ApiError(400,"Enter both a valid employee shift start and end time, or leave both blank.");
    if(lateDeductionOverride!==null&&(!Number.isSafeInteger(Number(lateDeductionOverride))||Number(lateDeductionOverride)<0||Number(lateDeductionOverride)>100000000))throw new ApiError(400,"Late deduction must be between ₹0 and ₹1,000,000.");
    const nextBranchId=text(b.branchId??e.branch_id??branchId,80),nextBranch=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(nextBranchId).first();if(!nextBranch)throw new ApiError(400,"Choose Branch 1 or Branch 2 for this employee.");
+    const nextEmployeeCode=!e.branch_id?await makeEmployeeCode(db,nextBranchId):String(e.employee_code);
    const [otherEmployee,otherUser]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) AND id<>? LIMIT 1").bind(email,id).first(),
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) AND (employee_id IS NULL OR employee_id<>?) LIMIT 1").bind(email,id).first()
@@ -369,12 +503,12 @@ export default defineHandler(async(event:any)=>{
    try{
     const nextWagePaise=Math.round(dailyWage*100),previousWagePaise=Number(e.daily_wage_paise||0),wageChanged=nextWagePaise!==previousWagePaise;
     const updateStatements:any[]=[
-     db.prepare("UPDATE employees SET full_name=?,email=?,phone=?,address=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,branch_id=?,staff_category=?,staff_subcategory=?,employment_type=?,shift_start_override=?,shift_end_override=?,late_deduction_override_paise=?,updated_at=? WHERE id=? AND deleted_at IS NULL AND COALESCE(branch_id,'')=?").bind(name,email,phone,address,job,joined,nextWagePaise,status,nextBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,id,previousBranchId),
-     db.prepare("UPDATE users SET full_name=?,email=?,is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(name,email,isActive,now,id,id,now),
+     db.prepare("UPDATE employees SET employee_code=?,full_name=?,email=?,phone=?,address=?,designation=?,joined_on=?,daily_wage_paise=?,status=?,branch_id=?,staff_category=?,staff_subcategory=?,employment_type=?,shift_start_override=?,shift_end_override=?,late_deduction_override_paise=?,updated_at=? WHERE id=? AND deleted_at IS NULL AND COALESCE(branch_id,'')=?").bind(nextEmployeeCode,name,email,phone,address,job,joined,nextWagePaise,status,nextBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,id,previousBranchId),
+     db.prepare("UPDATE users SET full_name=?,email=?,login_id=?,is_active=?,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(name,email,nextEmployeeCode,isActive,now,id,id,now),
      db.prepare("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND (?='inactive' OR ?<>?) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(id,status,status,e.status,id,now),
      db.prepare("UPDATE attendance_operator_access SET revoked_at=COALESCE(revoked_at,?) WHERE user_id=(SELECT id FROM users WHERE employee_id=? LIMIT 1) AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
      db.prepare("UPDATE employee_qr_credentials SET revoked_at=COALESCE(revoked_at,?) WHERE employee_id=? AND ?='inactive' AND EXISTS(SELECT 1 FROM employees WHERE id=? AND deleted_at IS NULL AND updated_at=?)").bind(now,id,status,id,now),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee updated','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,designation:job,status,statusChanged,branchId:nextBranchId,staffCategory,staffSubcategory,employmentType}),now,branchId,id,nextBranchId,now)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee updated','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL AND updated_at=?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({name,email,employeeCode:nextEmployeeCode,designation:job,status,statusChanged,branchId:nextBranchId,staffCategory,staffSubcategory,employmentType}),now,branchId,id,nextBranchId,now)
     ];
     if(!e.branch_id){
      updateStatements.push(db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) SELECT ?,?,?,?,?,NULL,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?) AND NOT EXISTS(SELECT 1 FROM employee_wage_history WHERE employee_id=?)").bind(randomId(),id,nextBranchId,previousWagePaise,String(e.joined_on),now,id,nextBranchId,now,id));
@@ -390,6 +524,7 @@ export default defineHandler(async(event:any)=>{
     if(!e.branch_id){
      updateStatements.push(
       db.prepare("UPDATE attendance_days SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
+       db.prepare("UPDATE attendance_cycles SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
       db.prepare("UPDATE attendance_events SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
       db.prepare("UPDATE absence_requests SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
       db.prepare("UPDATE audit_events SET branch_id=? WHERE branch_id IS NULL AND ((entity_type='employee' AND entity_id=?) OR entity_id IN (SELECT id FROM attendance_events WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM absence_requests WHERE employee_id=? AND branch_id=?)) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,id,nextBranchId,id,nextBranchId,id,nextBranchId,now)
@@ -442,13 +577,18 @@ export default defineHandler(async(event:any)=>{
    if(reason.length<12)throw new ApiError(400,"Enter a correction reason of at least 12 characters.");
    const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name,e.employment_type,e.shift_start_override FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=? AND e.branch_id=?").bind(attendanceId,branchId).first();
    if(!existing)throw new ApiError(404,"Attendance record was not found.");
+   const cycleRowsResult=await db.prepare("SELECT id,cycle_number,check_in_at,check_out_at FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=? ORDER BY cycle_number").bind(existing.employee_id,branchId,existing.work_date).all();
+   const cycleRows=cycleRowsResult.results||[];
+   if(!cycleRows.length)throw new ApiError(409,"This attendance record has no cycle ledger. Run the attendance migration reconciliation before correcting it.");
    const hasIn=Object.prototype.hasOwnProperty.call(body,"checkInTime"),hasOut=Object.prototype.hasOwnProperty.call(body,"checkOutTime");
    if(!hasIn&&!hasOut)throw new ApiError(400,"Change the check-in or check-out time.");
    const s=await settings(db,branchId),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
    const toTimestamp=(value:unknown)=>localDateTimeToIso(String(existing.work_date),String(value),timezone);
    const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
    const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
-   if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(checkInAt))throw new ApiError(400,"Check-out must be later than check-in.");
+   const lastCycle=cycleRows[cycleRows.length-1],firstCycle=cycleRows[0];
+   if(cycleRows.slice(1).some((cycle:any)=>Date.parse(checkInAt)>=Date.parse(String(cycle.check_in_at))))throw new ApiError(400,"The corrected first check-in must remain earlier than every later attendance cycle.");
+   if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(String(lastCycle.check_in_at)))throw new ApiError(400,"Check-out must be later than the final cycle check-in.");
    if(existing.work_date>today)throw new ApiError(400,"Future attendance records cannot be corrected.");
    if(existing.work_date===today&&(Date.parse(checkInAt)>nowDate.getTime()||(checkOutAt&&Date.parse(checkOutAt)>nowDate.getTime())))throw new ApiError(400,"A corrected time cannot be in the future.");
    if(checkInAt===existing.check_in_at&&checkOutAt===existing.check_out_at)throw new ApiError(400,"No attendance time has changed.");
@@ -458,11 +598,14 @@ export default defineHandler(async(event:any)=>{
    const after={checkInAt,checkOutAt,state};
    const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
    const results=await db.batch([
-    db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkInAt,state,checkOutAt,now,existing.id,branchId,existing.check_in_at,existing.check_out_at),
-     db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,branchId,existing.work_date,now,user.id,metadata,existing.id,branchId,now,checkInAt,checkOutAt),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,branchId,existing.id,branchId,now,checkInAt,checkOutAt)
+    db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') AND EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND check_in_at=?) AND EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(checkInAt,state,checkOutAt,now,existing.id,branchId,existing.check_in_at,existing.check_out_at,firstCycle.id,firstCycle.check_in_at,lastCycle.id,lastCycle.check_out_at),
+    db.prepare("UPDATE attendance_cycles SET check_in_at=?,state=?,updated_at=? WHERE id=? AND check_in_at=? AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(checkInAt,state,now,firstCycle.id,firstCycle.check_in_at,existing.id,branchId,now,checkInAt,checkOutAt),
+    db.prepare("UPDATE attendance_cycles SET check_out_at=?,updated_at=? WHERE id=? AND COALESCE(check_out_at,'')=COALESCE(?,'') AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(checkOutAt,now,lastCycle.id,lastCycle.check_out_at,existing.id,branchId,now,checkInAt,checkOutAt),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,branchId,existing.work_date,now,user.id,metadata,existing.id,branchId,now,checkInAt,checkOutAt),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,branchId,existing.id,branchId,now,checkInAt,checkOutAt)
    ]);
    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"This attendance record changed during correction. Refresh and try again.");
+   if(results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)throw new ApiError(409,"An attendance cycle changed during correction. Refresh the register and try again.");
    return json({ok:true,attendanceId:existing.id,employeeCode:existing.employee_code,employeeName:existing.full_name,workDate:existing.work_date,before,after,correctedAt:now});
   }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
@@ -472,7 +615,7 @@ export default defineHandler(async(event:any)=>{
    await requireAttendanceOperator(db,user,branchId);
    const eventId=text(parts[2],100);
    if(!eventId)throw new ApiError(400,"An attendance event reference is required.");
-   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ad.id attendance_id FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date WHERE ae.id=? AND e.branch_id=? AND ae.branch_id=? AND ad.branch_id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId,branchId,branchId,branchId).first();
+   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ac.id attendance_id,ac.cycle_number FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_cycles ac ON ac.id=json_extract(ae.metadata_json,'$.cycleId') WHERE ae.id=? AND e.branch_id=? AND ae.branch_id=? AND ac.branch_id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId,branchId,branchId,branchId).first();
    if(!row)throw new ApiError(404,"The face attendance event could not be found in the database.");
    const auditRow=await db.prepare("SELECT id,actor_name,action,created_at FROM audit_events WHERE entity_type='attendance' AND entity_id=? AND actor_user_id=? ORDER BY created_at DESC LIMIT 1").bind(eventId,row.actor_user_id).first();
    if(!auditRow)throw new ApiError(503,"The attendance event exists, but its audit receipt could not be verified.");
@@ -527,7 +670,7 @@ export default defineHandler(async(event:any)=>{
     let candidate=grouped.get(row.employee_id);
     if(!candidate){
      candidate={
-      employee:{id:row.employee_id,employeeCode:row.employee_code,fullName:row.full_name,designation:row.designation,profileImageUrl:row.profile_image_key?"/api/files?key="+encodeURIComponent(row.profile_image_key):null},
+      employee:{id:row.employee_id,employeeCode:row.employee_code,fullName:row.full_name,designation:row.designation,profileImageUrl:row.profile_image_key?"/api/files?key="+encodeURIComponent(row.profile_image_key)+"&branchId="+encodeURIComponent(branchId):null},
       bestSimilarity:0,sampleCount:0,views:new Set<string>(),viewScores:{} as Record<string,number>
      };
      grouped.set(row.employee_id,candidate);
@@ -563,15 +706,13 @@ export default defineHandler(async(event:any)=>{
     return json({matched:false,reason:"The two closest employee matches are too similar to identify safely. Do not record attendance; move other people out of the camera view and retry.",topSimilarity:best.bestSimilarity,secondSimilarity:second.bestSimilarity,matchMargin:margin,gps});
    }
 
-   // Decide the event separately for each identified employee. A person with no
-   // check-in gets check-in; a checked-in person without checkout gets checkout.
-   // The one-use challenge preserves this decision until operator confirmation.
+   // Determine the next legal event from the cycle ledger and branch-specific limits.
    const workDate=todayInZone(loc.s.timezone||"Asia/Kolkata");
-   const attendanceState=await db.prepare("SELECT check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(best.employee.id,workDate,branchId).first();
-   const kind: "check_in"|"check_out"|null = !attendanceState?.check_in_at
-    ? "check_in"
-    : !attendanceState.check_out_at ? "check_out" : null;
-   if(!kind)return json({matched:false,reasonCode:"already_complete",reason:"This employee already has both check-in and check-out recorded for today. No new attendance was recorded.",employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},gps});
+   const cycleState=await db.prepare("SELECT COUNT(*) check_in_count,SUM(CASE WHEN check_out_at IS NOT NULL THEN 1 ELSE 0 END) check_out_count,MAX(CASE WHEN check_out_at IS NULL THEN id END) open_cycle_id FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=?").bind(best.employee.id,branchId,workDate).first();
+   const checkInCount=Number(cycleState?.check_in_count||0),checkOutCount=Number(cycleState?.check_out_count||0);
+   const maxCheckIns=Number(loc.s.max_check_ins_per_day||3),maxCheckOuts=Number(loc.s.max_check_outs_per_day||3);
+   const kind=nextAttendanceAction(checkInCount,checkOutCount,Boolean(cycleState?.open_cycle_id),maxCheckIns,maxCheckOuts);
+   if(!kind)return json({matched:false,reasonCode:"daily_limit_reached",reason:`The configured daily punch limit has been reached (check-ins ${checkInCount}/${maxCheckIns}, check-outs ${checkOutCount}/${maxCheckOuts}). No new attendance was recorded.`,employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},attendanceProgress:{checkInCount,checkOutCount,maxCheckIns,maxCheckOuts},gps});
 
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
@@ -589,7 +730,7 @@ export default defineHandler(async(event:any)=>{
     // A confirmation response can be lost after D1 has committed the event.
     // Replay the exact event for this one-use challenge rather than creating a
     // second punch or forcing the operator to guess whether it was saved.
-    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ad.id attendance_id,ad.state,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date AND ad.branch_id=ae.branch_id JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND json_extract(ae.metadata_json,'$.challengeId')=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
+    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ac.id attendance_id,ac.state,ac.cycle_number,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_cycles ac ON ac.id=json_extract(ae.metadata_json,'$.cycleId') JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND json_extract(ae.metadata_json,'$.challengeId')=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
     if(!prior)throw new ApiError(409,"This face match was already used, but its attendance event could not be verified. Check the register before retrying.");
     const branchSettings=await db.prepare("SELECT radius_meters,max_accuracy_meters FROM branch_settings WHERE branch_id=?").bind(branchId).first();
     return json({ok:true,event:prior.event_type,attendanceId:prior.attendance_id,eventId:prior.event_id,date:prior.work_date,timestamp:prior.occurred_at,state:prior.state,distanceMeters:Math.round(Number(prior.distance_meters||0)),accuracyMeters:Number(prior.accuracy_meters||0),gps:{latitude:Number(prior.latitude),longitude:Number(prior.longitude),accuracyMeters:Number(prior.accuracy_meters||0),distanceMeters:Math.round(Number(prior.distance_meters||0)),radiusMeters:Number(branchSettings?.radius_meters||100),maxAccuracyMeters:Number(branchSettings?.max_accuracy_meters||35),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:prior.employee_id,employeeCode:prior.employee_code,fullName:prior.full_name,designation:prior.designation}});
@@ -599,34 +740,50 @@ export default defineHandler(async(event:any)=>{
    if(!employee||employee.status!=="active"||String(challenge.branch_id)!==branchId)throw new ApiError(404,"The matched employee is no longer active in this branch.");
    const loc=await location(db,body,branchId),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
    if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
-   // Check the daily record before consuming the one-use ticket so a correctable attendance state does not waste the match.
-   const existingBefore=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(employee.id,day,branchId).first();
-   if(challenge.event_type==="check_in"&&existingBefore?.check_in_at)throw new ApiError(409,"This employee already has a check-in today.");
-   if(challenge.event_type==="check_out"&&(!existingBefore?.check_in_at||existingBefore?.check_out_at))throw new ApiError(409,!existingBefore?.check_in_at?"The employee has no check-in for today.":"This employee has already checked out today.");
-   const consumed=await db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>?").bind(timestamp,challenge.id,branchId,user.id,timestamp).run();
-   if(consumed.meta?.changes!==1)throw new ApiError(409,"This face match was already confirmed. Scan the employee again.");
+   const cycleState=await db.prepare("SELECT COUNT(*) check_in_count,SUM(CASE WHEN check_out_at IS NOT NULL THEN 1 ELSE 0 END) check_out_count,MAX(CASE WHEN check_out_at IS NULL THEN id END) open_cycle_id FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=?").bind(employee.id,branchId,day).first();
+   const checkInCount=Number(cycleState?.check_in_count||0),checkOutCount=Number(cycleState?.check_out_count||0);
+   const maxCheckIns=Number(loc.s.max_check_ins_per_day||3),maxCheckOuts=Number(loc.s.max_check_outs_per_day||3);
+   const nextAction=nextAttendanceAction(checkInCount,checkOutCount,Boolean(cycleState?.open_cycle_id),maxCheckIns,maxCheckOuts);
+   if(nextAction!==challenge.event_type)throw new ApiError(409,`Attendance state changed while the face match was awaiting confirmation. Current daily counts: ${checkInCount}/${maxCheckIns} check-ins and ${checkOutCount}/${maxCheckOuts} check-outs. Scan the employee again.`);
    if(challenge.event_type==="check_in"){
     const configuredShiftStart=employee.shift_start_override||(employee.employment_type==="part_time"?loc.s.part_time_shift_start:loc.s.full_time_shift_start)||loc.s.shift_start;
-    const state=statusForTime(now,configuredShiftStart,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
+    const isFirstCheckIn=checkInCount===0;
+    const state=isFirstCheckIn?statusForTime(now,configuredShiftStart,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata"):"present";
+    const cycleId=randomId(),cycleNumber=checkInCount+1,summaryId=randomId();
+    const metadata=JSON.stringify({state,method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,cycleId,cycleNumber,radiusMeters:loc.s.radius_meters,employmentType:employee.employment_type||"full_time",shiftStart:configuredShiftStart,lateDeductionPaise:isFirstCheckIn?Number(employee.late_deduction_override_paise??loc.s.late_deduction_paise??0):0});
     try{
-     await db.batch([
-      db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(recordId,employee.id,branchId,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp),
-      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_in',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters,employmentType:employee.employment_type||"full_time",shiftStart:configuredShiftStart,lateDeductionPaise:Number(employee.late_deduction_override_paise??loc.s.late_deduction_paise??0)})),
-      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Operator confirmed face-matched check-in','attendance',?,?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp,branchId)
+     const results=await db.batch([
+      db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? AND event_type='check_in' AND NOT EXISTS(SELECT 1 FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=? AND check_out_at IS NULL)").bind(timestamp,challenge.id,branchId,user.id,timestamp,employee.id,branchId,day),
+      db.prepare("INSERT INTO attendance_cycles(id,employee_id,branch_id,work_date,cycle_number,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,check_in_actor_user_id,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM face_scan_challenges WHERE id=? AND used_at=? AND actor_user_id=?) AND NOT EXISTS(SELECT 1 FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=? AND check_out_at IS NULL)").bind(cycleId,employee.id,branchId,day,cycleNumber,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,timestamp,timestamp,challenge.id,timestamp,user.id,employee.id,branchId,day),
+      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_in',?,?,?,?,?,NULL,?,? WHERE EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND employee_id=? AND branch_id=? AND work_date=?)").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,metadata,cycleId,employee.id,branchId,day),
+      db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND employee_id=? AND branch_id=? AND work_date=?) ON CONFLICT(employee_id,work_date) DO UPDATE SET branch_id=COALESCE(attendance_days.branch_id,excluded.branch_id),state=CASE WHEN attendance_days.check_in_at IS NULL THEN excluded.state ELSE attendance_days.state END,check_in_at=COALESCE(attendance_days.check_in_at,excluded.check_in_at),check_in_latitude=COALESCE(attendance_days.check_in_latitude,excluded.check_in_latitude),check_in_longitude=COALESCE(attendance_days.check_in_longitude,excluded.check_in_longitude),check_in_accuracy=COALESCE(attendance_days.check_in_accuracy,excluded.check_in_accuracy),check_in_distance_meters=COALESCE(attendance_days.check_in_distance_meters,excluded.check_in_distance_meters),check_out_at=NULL,check_out_latitude=NULL,check_out_longitude=NULL,check_out_accuracy=NULL,check_out_distance_meters=NULL,check_out_evidence_key=NULL,updated_at=excluded.updated_at").bind(summaryId,employee.id,branchId,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp,cycleId,employee.id,branchId,day),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Operator confirmed face-matched check-in','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_cycles WHERE id=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,cycleId,cycleNumber,method:"face-match",similarity:challenge.similarity}),timestamp,branchId,cycleId)
      ]);
-    }catch(error){const message=String(error);if(message.includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has a check-in today.");throw error;}
-    return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+     if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1)throw new ApiError(409,"This face match was already used or the employee's daily check-in limit was reached. Scan again.");
+    }catch(error){
+     if(error instanceof ApiError)throw error;
+     const message=String(error);
+     if(message.includes("attendance_cycles")||message.includes("UNIQUE constraint"))throw new ApiError(409,"The employee's attendance cycle changed or reached its daily limit. Scan again.");
+     throw error;
+    }
+    return json({ok:true,event:"check_in",attendanceId:cycleId,cycleNumber,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),attendanceProgress:{checkInCount:cycleNumber,checkOutCount,maxCheckIns,maxCheckOuts},employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
    }
-   const existing=existingBefore;
-   if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
-   if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
-   const updated=await db.batch([
-    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id,branchId),
-    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_out',?,?,?,?,?,NULL,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=?)").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters}),existing.id,branchId,timestamp),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Operator confirmed face-matched check-out','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp,branchId,existing.id,branchId,timestamp)
+
+   const openCycleId=String(cycleState?.open_cycle_id||"");
+   if(!openCycleId)throw new ApiError(409,"No open attendance cycle exists. Scan the employee again.");
+   const openCycle=await db.prepare("SELECT id,cycle_number,state FROM attendance_cycles WHERE id=? AND employee_id=? AND branch_id=? AND work_date=? AND check_out_at IS NULL").bind(openCycleId,employee.id,branchId,day).first();
+   if(!openCycle)throw new ApiError(409,"The open attendance cycle changed. Scan the employee again.");
+   const cycleId=String(openCycle.id),cycleNumber=Number(openCycle.cycle_number);
+   const metadata=JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,cycleId,cycleNumber,radiusMeters:loc.s.radius_meters});
+   const results=await db.batch([
+    db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? AND event_type='check_out' AND EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND employee_id=? AND branch_id=? AND work_date=? AND check_out_at IS NULL)").bind(timestamp,challenge.id,branchId,user.id,timestamp,cycleId,employee.id,branchId,day),
+    db.prepare("UPDATE attendance_cycles SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,check_out_actor_user_id=?,updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND work_date=? AND check_out_at IS NULL AND EXISTS(SELECT 1 FROM face_scan_challenges WHERE id=? AND used_at=? AND actor_user_id=?)").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,timestamp,cycleId,employee.id,branchId,day,challenge.id,timestamp,user.id),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_out',?,?,?,?,?,NULL,?,? WHERE EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND check_out_at=? AND check_out_actor_user_id=?)").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,metadata,cycleId,timestamp,user.id),
+    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE employee_id=? AND work_date=? AND branch_id=? AND EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND check_out_at=? AND check_out_actor_user_id=?)").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,employee.id,day,branchId,cycleId,timestamp,user.id),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Operator confirmed face-matched check-out','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND check_out_at=? AND check_out_actor_user_id=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,cycleId,cycleNumber,method:"face-match",similarity:challenge.similarity}),timestamp,branchId,cycleId,timestamp,user.id)
    ]);
-   if(updated[0]?.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Scan again.");
-   return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
+   if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1)throw new ApiError(409,"This face match was already used or the attendance cycle changed. Scan again.");
+   return json({ok:true,event:"check_out",attendanceId:cycleId,cycleNumber,eventId,date:day,timestamp,state:openCycle.state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),attendanceProgress:{checkInCount,checkOutCount:checkOutCount+1,maxCheckIns,maxCheckOuts},employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
   }
   if(method==="POST"&&path==="operator/scan"){
    requireAdmin(user);
@@ -678,15 +835,22 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,key,purpose,sizeBytes:file.size},201);
   }
   if(method==="GET"&&path==="files"){
-   if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
-   const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
-   if(m.employeeId===undefined||m.employeeId===null)throw new ApiError(403,"This file has no valid employee owner.");
-    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
-   const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(m.employeeId).first();
-   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
+   if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");
+   const key=url.searchParams.get("key")||"";
+   if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
+   const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");
+   const metadata=object.customMetadata||{},employeeId=String(metadata.employeeId||"");
+   if(!employeeId)throw new ApiError(403,"This file has no valid employee owner.");
+   const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first();
+   if(user.role==="attendance_operator"){
+    const grant=await db.prepare("SELECT 1 allowed FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL AND ((?='branch-1' AND branch_1_access=1) OR (?='branch-2' AND branch_2_access=1))").bind(user.id,branchId,branchId).first();
+    if(!grant||!mediaEmployee?.branch_id||mediaEmployee.branch_id!==branchId)throw new ApiError(403,"The operator can only view reference photos for employees in the selected authorized branch.");
+   }else{
+    if(user.role!=="admin"&&employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
+    if(!canAccessEmployeeFile(user.role,user.employee_id,employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
+   }
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
-  
   if(method==="POST"&&path==="workflow-requests"){
    if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only employees can submit workplace requests.");
    const b=await readJson<any>(req),requestType=text(b.requestType,40),reason=text(b.reason,500),evidenceKey=text(b.evidenceKey,500)||null;
@@ -756,13 +920,20 @@ export default defineHandler(async(event:any)=>{
     const proposed=JSON.parse(String(request.payload_json||"{}")),s=await settings(db,branchId);
     const existing=await db.prepare("SELECT id,check_in_at,check_out_at,state FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(request.employee_id,branchId,request.work_date).first();
     if(!existing)throw new ApiError(409,"The attendance record was removed or moved. The request cannot be applied.");
+    const cycleResult=await db.prepare("SELECT id,cycle_number,check_in_at,check_out_at FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=? ORDER BY cycle_number").bind(request.employee_id,branchId,request.work_date).all();
+    const cycles=cycleResult.results||[];
+    if(!cycles.length)throw new ApiError(409,"The attendance cycle ledger is missing. The request cannot be applied until it is reconciled.");
+    const firstCycle=cycles[0],lastCycle=cycles[cycles.length-1];
     const timeZone=String(s.timezone||"Asia/Kolkata");
     const nextIn=proposed.checkInTime?localDateTimeToIso(String(request.work_date),String(proposed.checkInTime),timeZone):String(existing.check_in_at);
     const nextOut=proposed.checkOutTime?localDateTimeToIso(String(request.work_date),String(proposed.checkOutTime),timeZone):(existing.check_out_at?String(existing.check_out_at):null);
-    if(nextOut&&Date.parse(nextOut)<=Date.parse(nextIn))throw new ApiError(400,"The corrected check-out time must be later than check-in.");
+    if(cycles.slice(1).some((cycle:any)=>Date.parse(nextIn)>=Date.parse(String(cycle.check_in_at))))throw new ApiError(400,"The corrected first check-in must remain earlier than every later attendance cycle.");
+    if(nextOut&&Date.parse(nextOut)<=Date.parse(String(lastCycle.check_in_at)))throw new ApiError(400,"The corrected check-out time must be later than the final attendance cycle check-in.");
     const shiftStart=String(request.shift_start_override||(request.employment_type==="part_time"?s.part_time_shift_start:s.full_time_shift_start)||s.shift_start||"09:00");
     const nextState=statusForTime(new Date(nextIn),shiftStart,Number(s.late_grace_minutes||0),timeZone);
-    statements.push(db.prepare("UPDATE attendance_days SET check_in_at=?,check_out_at=?,state=?,updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending')").bind(nextIn,nextOut,nextState,now,existing.id,request.employee_id,branchId,id));
+    statements.push(db.prepare("UPDATE attendance_days SET check_in_at=?,check_out_at=?,state=?,updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending') AND EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND check_in_at=?) AND EXISTS(SELECT 1 FROM attendance_cycles WHERE id=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(nextIn,nextOut,nextState,now,existing.id,request.employee_id,branchId,id,firstCycle.id,firstCycle.check_in_at,lastCycle.id,lastCycle.check_out_at));
+    statements.push(db.prepare("UPDATE attendance_cycles SET check_in_at=?,state=?,updated_at=? WHERE id=? AND check_in_at=? AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(nextIn,nextState,now,firstCycle.id,firstCycle.check_in_at,existing.id,now,nextIn,nextOut));
+    statements.push(db.prepare("UPDATE attendance_cycles SET check_out_at=?,updated_at=? WHERE id=? AND COALESCE(check_out_at,'')=COALESCE(?,'') AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(nextOut,now,lastCycle.id,lastCycle.check_out_at,existing.id,now,nextIn,nextOut));
     decisionStatementIndex=statements.length;
     statements.push(db.prepare("UPDATE employee_workflow_requests SET status='approved',review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending' AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') AND updated_at=?)").bind(reviewNote,user.id,now,nonce,now,id,branchId,existing.id,nextIn,nextOut,now));
     statements.push(db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json,workflow_request_id) SELECT ?,?,?,?,'correction',?,?,?,? WHERE EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='approved' AND review_nonce=?)").bind(randomId(),request.employee_id,branchId,request.work_date,now,user.id,JSON.stringify({requestId:id,reason:request.reason,before:{checkInAt:existing.check_in_at,checkOutAt:existing.check_out_at},after:{checkInAt:nextIn,checkOutAt:nextOut}}),id,id,nonce));
@@ -814,12 +985,12 @@ export default defineHandler(async(event:any)=>{
    requireAdmin(user);const now=new Date().toISOString(),r=await db.prepare("UPDATE branch_holidays SET deleted_at=?,deleted_by=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(now,user.id,parts[1],branchId).run();if(r.meta?.changes!==1)throw new ApiError(404,"Active holiday was not found in this branch.");await audit(db,user,"Holiday moved to Trash","holiday",parts[1]);return json({ok:true,trashed:true});
   }
   if(method==="GET"&&path==="settings"){
-   requireAdmin(user);const s=await settings(db,branchId);return json({shopName:s.shop_name,timezone:s.timezone,latitude:s.latitude,longitude:s.longitude,radiusMeters:s.radius_meters,maxAccuracyMeters:s.max_accuracy_meters,shiftStart:s.shift_start,fullTimeShiftStart:s.full_time_shift_start||s.shift_start,fullTimeShiftEnd:s.full_time_shift_end||"18:00",partTimeShiftStart:s.part_time_shift_start||s.shift_start,partTimeShiftEnd:s.part_time_shift_end||"14:00",lateGraceMinutes:s.late_grace_minutes,lateDeductionPaise:Number(s.late_deduction_paise||0),weeklyHolidays:parseWeekly(s.weekly_holidays_json),locationConfigured:s.latitude!==null&&s.longitude!==null});
+   requireAdmin(user);const s=await settings(db,branchId);return json({shopName:s.shop_name,timezone:s.timezone,latitude:s.latitude,longitude:s.longitude,radiusMeters:s.radius_meters,maxAccuracyMeters:s.max_accuracy_meters,shiftStart:s.shift_start,fullTimeShiftStart:s.full_time_shift_start||s.shift_start,fullTimeShiftEnd:s.full_time_shift_end||"18:00",partTimeShiftStart:s.part_time_shift_start||s.shift_start,partTimeShiftEnd:s.part_time_shift_end||"14:00",lateGraceMinutes:s.late_grace_minutes,lateDeductionPaise:Number(s.late_deduction_paise||0),maxCheckInsPerDay:Number(s.max_check_ins_per_day||3),maxCheckOutsPerDay:Number(s.max_check_outs_per_day||3),weeklyHolidays:parseWeekly(s.weekly_holidays_json),locationConfigured:s.latitude!==null&&s.longitude!==null});
   }
   if(method==="PATCH"&&path==="settings"){
-   requireAdmin(user);const b=await readJson<any>(req),s=await settings(db,branchId),name=text(b.shopName??s.shop_name,120),lat=b.latitude===null?null:b.latitude===undefined?s.latitude:Number(b.latitude),lng=b.longitude===null?null:b.longitude===undefined?s.longitude:Number(b.longitude),radius=Number(b.radiusMeters??s.radius_meters),accuracy=Number(b.maxAccuracyMeters??s.max_accuracy_meters),shift=text(b.shiftStart??s.shift_start,5),fullTimeStart=text(b.fullTimeShiftStart??s.full_time_shift_start??s.shift_start,5),fullTimeEnd=text(b.fullTimeShiftEnd??s.full_time_shift_end??"18:00",5),partTimeStart=text(b.partTimeShiftStart??s.part_time_shift_start??s.shift_start,5),partTimeEnd=text(b.partTimeShiftEnd??s.part_time_shift_end??"14:00",5),grace=Number(b.lateGraceMinutes??s.late_grace_minutes),lateDeductionPaise=Math.round(Number(b.lateDeductionPaise??s.late_deduction_paise??0)),weekly=b.weeklyHolidays===undefined?parseWeekly(s.weekly_holidays_json):parseWeekly(JSON.stringify(b.weeklyHolidays));
-   if(name.length<2||(lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))||!Number.isInteger(radius)||radius<25||radius>1000||!Number.isInteger(accuracy)||accuracy<5||accuracy>200||accuracy>=radius||shift.length!==5||shift[2]!==":"||![0,1,3,4].every(index=>shift.charCodeAt(index)>=48&&shift.charCodeAt(index)<=57)||Number(shift.slice(0,2))>23||Number(shift.slice(3,5))>59||!validTimeOfDay(shift)||!validTimeOfDay(fullTimeStart)||!validTimeOfDay(fullTimeEnd)||!validTimeOfDay(partTimeStart)||!validTimeOfDay(partTimeEnd)||fullTimeEnd<=fullTimeStart||partTimeEnd<=partTimeStart||!Number.isInteger(grace)||grace<0||grace>180||!Number.isSafeInteger(lateDeductionPaise)||lateDeductionPaise<0||lateDeductionPaise>100000000)throw new ApiError(400,"One or more store settings are invalid. Check GPS limits, shift times and late deduction.");
-   await db.prepare("UPDATE branch_settings SET shop_name=?,latitude=?,longitude=?,radius_meters=?,max_accuracy_meters=?,shift_start=?,full_time_shift_start=?,full_time_shift_end=?,part_time_shift_start=?,part_time_shift_end=?,late_grace_minutes=?,late_deduction_paise=?,weekly_holidays_json=?,updated_at=? WHERE branch_id=?").bind(name,lat,lng,radius,accuracy,shift,fullTimeStart,fullTimeEnd,partTimeStart,partTimeEnd,grace,lateDeductionPaise,JSON.stringify(weekly),new Date().toISOString(),branchId).run();await audit(db,user,"Branch settings updated","branch_settings",branchId,{branchId,fullTimeShiftStart:fullTimeStart,fullTimeShiftEnd:fullTimeEnd,partTimeShiftStart:partTimeStart,partTimeShiftEnd:partTimeEnd,lateDeductionPaise});return json({ok:true});
+   requireAdmin(user);const b=await readJson<any>(req),s=await settings(db,branchId),name=text(b.shopName??s.shop_name,120),lat=b.latitude===null?null:b.latitude===undefined?s.latitude:Number(b.latitude),lng=b.longitude===null?null:b.longitude===undefined?s.longitude:Number(b.longitude),radius=Number(b.radiusMeters??s.radius_meters),accuracy=Number(b.maxAccuracyMeters??s.max_accuracy_meters),shift=text(b.shiftStart??s.shift_start,5),fullTimeStart=text(b.fullTimeShiftStart??s.full_time_shift_start??s.shift_start,5),fullTimeEnd=text(b.fullTimeShiftEnd??s.full_time_shift_end??"18:00",5),partTimeStart=text(b.partTimeShiftStart??s.part_time_shift_start??s.shift_start,5),partTimeEnd=text(b.partTimeShiftEnd??s.part_time_shift_end??"14:00",5),grace=Number(b.lateGraceMinutes??s.late_grace_minutes),lateDeductionPaise=Math.round(Number(b.lateDeductionPaise??s.late_deduction_paise??0)),maxCheckIns=Number(b.maxCheckInsPerDay??s.max_check_ins_per_day??3),maxCheckOuts=Number(b.maxCheckOutsPerDay??s.max_check_outs_per_day??3),weekly=b.weeklyHolidays===undefined?parseWeekly(s.weekly_holidays_json):parseWeekly(JSON.stringify(b.weeklyHolidays));
+   if(name.length<2||(lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))||!Number.isInteger(radius)||radius<25||radius>1000||!Number.isInteger(accuracy)||accuracy<5||accuracy>200||accuracy>=radius||shift.length!==5||shift[2]!==":"||![0,1,3,4].every(index=>shift.charCodeAt(index)>=48&&shift.charCodeAt(index)<=57)||Number(shift.slice(0,2))>23||Number(shift.slice(3,5))>59||!validTimeOfDay(shift)||!validTimeOfDay(fullTimeStart)||!validTimeOfDay(fullTimeEnd)||!validTimeOfDay(partTimeStart)||!validTimeOfDay(partTimeEnd)||fullTimeEnd<=fullTimeStart||partTimeEnd<=partTimeStart||!Number.isInteger(grace)||grace<0||grace>180||!Number.isSafeInteger(lateDeductionPaise)||lateDeductionPaise<0||lateDeductionPaise>100000000||!Number.isInteger(maxCheckIns)||maxCheckIns<1||maxCheckIns>20||!Number.isInteger(maxCheckOuts)||maxCheckOuts<1||maxCheckOuts>20)throw new ApiError(400,"One or more branch settings are invalid. Check GPS limits, shift times, late deduction and attendance cycle limits (1–20).");
+   await db.prepare("UPDATE branch_settings SET shop_name=?,latitude=?,longitude=?,radius_meters=?,max_accuracy_meters=?,shift_start=?,full_time_shift_start=?,full_time_shift_end=?,part_time_shift_start=?,part_time_shift_end=?,late_grace_minutes=?,late_deduction_paise=?,max_check_ins_per_day=?,max_check_outs_per_day=?,weekly_holidays_json=?,updated_at=? WHERE branch_id=?").bind(name,lat,lng,radius,accuracy,shift,fullTimeStart,fullTimeEnd,partTimeStart,partTimeEnd,grace,lateDeductionPaise,maxCheckIns,maxCheckOuts,JSON.stringify(weekly),new Date().toISOString(),branchId).run();await audit(db,user,"Branch settings updated","branch_settings",branchId,{branchId,fullTimeShiftStart:fullTimeStart,fullTimeShiftEnd:fullTimeEnd,partTimeShiftStart:partTimeStart,partTimeShiftEnd:partTimeEnd,lateDeductionPaise,maxCheckInsPerDay:maxCheckIns,maxCheckOutsPerDay:maxCheckOuts});return json({ok:true});
   }
   if(method==="GET"&&path==="reports/monthly"){
    const month=text(url.searchParams.get("month"),7);
@@ -843,7 +1014,7 @@ const es=user.role==="admin"?await db.prepare("SELECT e.id,e.branch_id,e.employe
     user.role==="admin"?db.prepare("SELECT employee_id,minutes,amount_paise FROM overtime_entries WHERE branch_id=? AND status='approved' AND work_date BETWEEN ? AND ?").bind(branchId,start,end).all():db.prepare("SELECT employee_id,minutes,amount_paise FROM overtime_entries WHERE branch_id=? AND employee_id=? AND status='approved' AND work_date BETWEEN ? AND ?").bind(branchId,user.employee_id,start,end).all(),
     user.role==="admin"?db.prepare("SELECT employee_id,amount_paise FROM employee_advances WHERE branch_id=? AND status='active' AND paid_on BETWEEN ? AND ?").bind(branchId,start,end).all():db.prepare("SELECT employee_id,amount_paise FROM employee_advances WHERE branch_id=? AND employee_id=? AND status='active' AND paid_on BETWEEN ? AND ?").bind(branchId,user.employee_id,start,end).all(),
     user.role==="admin"?db.prepare("SELECT employee_id,direction,amount_paise FROM payroll_adjustments WHERE branch_id=? AND adjustment_date BETWEEN ? AND ?").bind(branchId,start,end).all():db.prepare("SELECT employee_id,direction,amount_paise FROM payroll_adjustments WHERE branch_id=? AND employee_id=? AND adjustment_date BETWEEN ? AND ?").bind(branchId,user.employee_id,start,end).all(),
-    reportEmployeeIds.length?db.prepare("SELECT employee_id,branch_id,work_date,metadata_json FROM attendance_events WHERE employee_id IN ("+reportEmployeeIds.map(()=>"?").join(",")+") AND event_type='check_in' AND work_date BETWEEN ? AND ? ORDER BY employee_id,work_date").bind(...reportEmployeeIds,start,end).all():Promise.resolve({results:[]})
+    reportEmployeeIds.length?db.prepare("SELECT employee_id,branch_id,work_date,metadata_json FROM attendance_events WHERE employee_id IN ("+reportEmployeeIds.map(()=>"?").join(",")+") AND event_type='check_in' AND work_date BETWEEN ? AND ? ORDER BY employee_id,work_date,occurred_at ASC").bind(...reportEmployeeIds,start,end).all():Promise.resolve({results:[]})
    ]);
    const branchHistoryByEmployee=new Map<string,any[]>();
    for(const entry of branchHistory.results||[]){const key=String(entry.employee_id);branchHistoryByEmployee.set(key,[...(branchHistoryByEmployee.get(key)||[]),entry]);}
@@ -854,6 +1025,11 @@ const es=user.role==="admin"?await db.prepare("SELECT e.id,e.branch_id,e.employe
    const checkInEventsByEmployee=new Map<string,any[]>();for(const entry of checkInEventsResult.results||[]){const key=String(entry.employee_id);checkInEventsByEmployee.set(key,[...(checkInEventsByEmployee.get(key)||[]),entry]);}
 const ar=user.role==="admin"?await db.prepare("SELECT employee_id,work_date,state,check_in_at,check_out_at FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end).all():await db.prepare("SELECT employee_id,work_date,state,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date BETWEEN ? AND ?").bind(user.employee_id,branchId,start,end).all();
 const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,start_date,end_date FROM absence_requests WHERE branch_id=? AND status='approved' AND end_date>=? AND start_date<=?").bind(branchId,start,end).all():await db.prepare("SELECT employee_id,request_type,start_date,end_date FROM absence_requests WHERE employee_id=? AND branch_id=? AND status='approved' AND end_date>=? AND start_date<=?").bind(user.employee_id,branchId,start,end).all();
+const cycleReportResult=user.role==="admin"
+ ?await db.prepare("SELECT id,employee_id,work_date,cycle_number,state,check_in_at,check_out_at FROM attendance_cycles WHERE branch_id=? AND work_date BETWEEN ? AND ? ORDER BY employee_id,work_date,cycle_number").bind(branchId,start,end).all()
+ :await db.prepare("SELECT id,employee_id,work_date,cycle_number,state,check_in_at,check_out_at FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date BETWEEN ? AND ? ORDER BY work_date,cycle_number").bind(user.employee_id,branchId,start,end).all();
+const cycleReportByEmployeeDate=new Map<string,any[]>();
+for(const cycle of cycleReportResult.results||[]){const key=String(cycle.employee_id)+"|"+String(cycle.work_date);cycleReportByEmployeeDate.set(key,[...(cycleReportByEmployeeDate.get(key)||[]),cycle]);}
    const rows=(es.results||[]).map((e:any)=>{
     const er=(ar.results||[]).filter((r:any)=>r.employee_id===e.id),employeeRequests=(lr.results||[]).filter((r:any)=>r.employee_id===e.id),employeeLeaves=employeeRequests.filter((r:any)=>r.request_type==="leave"),employeeAbsenceExplanations=employeeRequests.filter((r:any)=>r.request_type==="absence"),employeeHistory=branchHistoryByEmployee.get(String(e.id))||[],branchAttendanceDates=new Set(er.map((r:any)=>r.work_date)),attendanceByDate=new Map(er.map((r:any)=>[r.work_date,r])),employeeBranchDates=elapsed.filter(d=>d>=e.joined_on&&(branchForWorkDate(e,employeeHistory,d,reportTimeZone)===branchId||branchAttendanceDates.has(d))),pastEmployeeWorking=employeeBranchDates.filter(d=>working.includes(d)),todayAssigned=visibleDates.includes(today)&&today>=e.joined_on&&branchForWorkDate(e,employeeHistory,today,reportTimeZone)===branchId,todayScheduled=todayAssigned&&!weekly.includes(weekdayName(today))&&!holidaySet.has(today),todayRecord:any=attendanceByDate.get(today),employeeWorking=[...pastEmployeeWorking,...(todayScheduled&&todayRecord?.check_in_at?[today]:[])],present=new Set(er.filter((r:any)=>r.check_in_at&&employeeWorking.includes(r.work_date)).map((r:any)=>r.work_date)),late=new Set(er.filter((r:any)=>r.state==="late"&&present.has(r.work_date)).map((r:any)=>r.work_date)),leaves=new Set<string>(),excusedAbsences=new Set<string>();
     employeeLeaves.forEach((r:any)=>dateList(r.start_date>start?r.start_date:start,r.end_date<end?r.end_date:end).forEach(d=>{if(employeeWorking.includes(d)&&!present.has(d))leaves.add(d);}));
@@ -873,10 +1049,14 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     const netPayPaise=earnedWagesPaise+overtimePaise+adjustmentAdditionsPaise-adjustmentDeductionsPaise-lateDeductionPaise-advancePaise;
     const days=visibleDates.map(d=>{const record:any=attendanceByDate.get(d),isWeekly=weekly.includes(weekdayName(d)),isSpecial=holidaySet.has(d),onLeave=employeeLeaves.some((r:any)=>r.start_date<=d&&r.end_date>=d),assignedToBranch=branchForWorkDate(e,employeeHistory,d,reportTimeZone)===branchId||branchAttendanceDates.has(d);let status="Absent";
      if(d<e.joined_on)status="Not employed";else if(record?.check_in_at)status=record.state==="late"?"Late":"Present";else if(!assignedToBranch)status="Not assigned to this branch";else if(isWeekly||isSpecial)status="Holiday";else if(onLeave)status="On leave";else if(employeeAbsenceExplanations.some((r:any)=>r.start_date<=d&&r.end_date>=d))status="Excused absence";else if(d===today)status="In progress";
-     return {date:d,status,checkInAt:record?.check_in_at||null,checkOutAt:record?.check_out_at||null};
+     const dayCycles=cycleReportByEmployeeDate.get(String(e.id)+"|"+d)||[];
+     const workedMinutes=dayCycles.reduce((total:number,cycle:any)=>{if(!cycle.check_out_at)return total;const minutes=(Date.parse(String(cycle.check_out_at))-Date.parse(String(cycle.check_in_at)))/60000;return Number.isFinite(minutes)&&minutes>0?total+Math.floor(minutes):total;},0);
+     return {date:d,status,checkInAt:record?.check_in_at||null,checkOutAt:record?.check_out_at||null,cycles:dayCycles,cycleCount:dayCycles.length,totalWorkedMinutes:workedMinutes};
     });
     const eligibleDays=Math.max(0,w-l-excused),attendancePercentage=eligibleDays===0?null:Math.round(p/eligibleDays*100);
-    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:Math.max(0,employeeBranchDates.length-w),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,days};
+    const employeeCycles=cycleReportResult.results?.filter((cycle:any)=>cycle.employee_id===e.id)||[];
+    const totalWorkedMinutes=days.reduce((total:number,day:any)=>total+Number(day.totalWorkedMinutes||0),0);
+    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:Math.max(0,employeeBranchDates.length-w),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,totalCycles:employeeCycles.length,totalWorkedMinutes,days};
    });
     return json({month,startDate:start,endDate:end,branchId,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,totals:{earnedWagesPaise:rows.reduce((n:any,r:any)=>n+r.earnedWagesPaise,0),overtimePaise:rows.reduce((n:any,r:any)=>n+r.overtimePaise,0),lateDeductionPaise:rows.reduce((n:any,r:any)=>n+r.lateDeductionPaise,0),advancePaise:rows.reduce((n:any,r:any)=>n+r.advancePaise,0),netPayPaise:rows.reduce((n:any,r:any)=>n+r.netPayPaise,0)},reports:rows});
   }
@@ -988,13 +1168,14 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
    if(confirmation!=="DELETE ATTENDANCE")throw new ApiError(400,"Type DELETE ATTENDANCE exactly to confirm.");
    const id=randomId(),now=new Date().toISOString();
    await db.batch([
-     db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at,branch_id) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?),?,?,?)").bind(id,user.id,user.full_name,start,end,branchId,start,end,branchId,start,end,reason,now,branchId),
+     db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,attendance_cycles_deleted,reason,deleted_at,branch_id) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_cycles WHERE branch_id=? AND work_date BETWEEN ? AND ?),?,?,?)").bind(id,user.id,user.full_name,start,end,branchId,start,end,branchId,start,end,branchId,start,end,reason,now,branchId),
+     db.prepare("DELETE FROM attendance_cycles WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
      db.prepare("DELETE FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
      db.prepare("DELETE FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Attendance data permanently deleted','attendance_data_deletion',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({startDate:start,endDate:end,reason}),now,branchId)
    ]);
-    const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted FROM attendance_data_deletion_logs WHERE id=? AND branch_id=?").bind(id,branchId).first();
-   return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
+    const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted,attendance_cycles_deleted FROM attendance_data_deletion_logs WHERE id=? AND branch_id=?").bind(id,branchId).first();
+   return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),attendanceCyclesDeleted:Number(result?.attendance_cycles_deleted||0),message:"Attendance records and cycle ledger were deleted. The deletion audit record was retained."});
   }
 
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
@@ -1005,12 +1186,13 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     if(confirmation!==employee.employee_code)throw new ApiError(400,"Type the exact employee ID to confirm permanent deletion.");
     if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
 
-    const [account,documents,requests,days,events,templates,faceSamples,challenges,qrCredentials,operatorGrants]=await Promise.all([
+    const [account,documents,requests,days,events,cycles,templates,faceSamples,challenges,qrCredentials,operatorGrants]=await Promise.all([
      db.prepare("SELECT id FROM users WHERE employee_id=? LIMIT 1").bind(id).first(),
      db.prepare("SELECT storage_key FROM employee_documents WHERE employee_id=?").bind(id).all(),
      db.prepare("SELECT evidence_key FROM absence_requests WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
      db.prepare("SELECT check_in_evidence_key,check_out_evidence_key FROM attendance_days WHERE employee_id=?").bind(id).all(),
      db.prepare("SELECT evidence_key FROM attendance_events WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
+     db.prepare("SELECT COUNT(*) count FROM attendance_cycles WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM employee_face_templates WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM employee_face_samples WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM face_scan_challenges WHERE employee_id=?").bind(id).first(),
@@ -1035,7 +1217,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     }
 
     const accountId=account?.id||null;
-    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
+    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(cycles?.count||0)+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
     const statements=[
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(id),
@@ -1043,6 +1225,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM attendance_cycles WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
     ];

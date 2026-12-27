@@ -1,20 +1,20 @@
 # Implementation Status
 
-This file describes the current source in `feature/workforce-requirements-implementation`. A source feature is not considered production-verified until its API, database, browser and physical-device tests pass.
+This file describes the current source in `feature/multi-cycle-attendance-operator-security` and its base branch. A source feature is not considered production-verified until its API, database, browser and physical-device tests pass.
 
 ## Implemented in source
 
 | Area | Current implementation |
 |---|---|
-| Accounts | Admin and employee roles only; employee role assigned by server |
-| Employee registration | Full name, email, phone, designation, joining date, fixed daily rate, initial password, profile photo, face consent and optional supporting document |
-| Employee ID | Server-generated KW sequence; ID is a record label, not a login credential |
-| Authentication | HTTP-only sessions, PBKDF2-SHA-256 password hashing, forced initial password change |
+| Accounts | Admin, employee and one standalone attendance-operator account; operator identity maps to an existing `users` row to preserve session/audit foreign keys |
+| Employee registration | Full name, optional personal email, phone, designation, joining date, fixed daily rate, branch-coded login ID and random/assigned initial password, profile photo, face consent and optional supporting document |
+| Employee login ID | Automatically generated `KW-B1-###` or `KW-B2-###`; employees sign in with this ID, not a personal email. Migration 0015 re-numbers branch-assigned existing employees and stores the value in `users.login_id`. |
+| Authentication | Separate Admin / Attendance Operator / Employee portals; login ID and password checked server-side before session issuance; HTTP-only sessions, PBKDF2-SHA-256, forced temporary-password change; mandatory TOTP authenticator enrollment for Admin and Operator using encrypted AES-GCM secrets |
 | Profile images/documents | Private R2 upload/read routes with type/signature and size validation |
 | Face enrolment | Admin enrolls the front profile photo plus 2–4 additional left/right/other views. Each image is quality-checked in the browser; the additional reference images are uploaded to private R2, while the front and each view descriptor are encrypted separately with AES-GCM in D1. Consent is recorded. Attendance requires a complete front/left/right set. |
 | Face attendance | Front/rear camera selection, Human 3.3.6 model warmup, 720px preprocessing, face framing/size/brightness/blur checks, two blinks, two Human liveness signals and multi-view descriptor matching. MiniFASNet-V2 is a pinned shadow-only diagnostic; it never gates identity or attendance. The current scanner UI permits single-scan operation only: the server returns a short-lived one-use challenge and the operator must review the employee name/photo and explicitly confirm. Continuous auto-punch is disabled until a real-device biometric pilot calibrates false-accept/false-reject rates. A database receipt is read back after saving. |
 | Location | Single scans collect a fresh high-accuracy browser GPS fix. The Worker checks its timestamp, configured accuracy and uncertainty-aware Haversine geofence. Continuous-session GPS monitor remains in source but the UI is locked. Missing/poor GPS prevents attendance. |
-| Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
+| Attendance | Branch-configured alternating check-in/check-out cycles per employee and Asia/Kolkata business date (independent 1–20 check-in and check-out caps per branch, default 3/3); each cycle records operator and GPS metadata, while `attendance_days` remains a first-in/latest-out daily summary for existing payroll and day-level attendance calculations. Existing one-pair rows are backfilled as cycle 1 by migration 0014. The scanner reads back the saved cycle/event and Admin audit receipt. |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
 | Employee portal | Own profile, attendance, requests and monthly report |
 | Requests | Leave/absence, attendance-time corrections, phone/address changes, general workplace support and salary advance requests. Advance requests are branch-scoped, amount-validated, pending/approved/rejected/cancelled, and create an employee_advances payroll entry only after Admin approval with the actual payment date. |
@@ -34,6 +34,7 @@ This file describes the current source in `feature/workforce-requirements-implem
 - Raw live frames are processed in browser memory and never uploaded to the server. A small cropped JPEG preview is retained in page memory while a job is processed; successful attendance releases it automatically. Unidentified or failed jobs retain the crop locally for Admin review until it is discarded or the page closes. The Worker receives only the live face descriptor and GPS data. No review crop is persisted to D1 or R2.
 - Continuous auto-punch is disabled in the scanner UI because the current face similarity threshold and candidate margin are not calibrated. Single-scan mode requires the operator to visually review the match and explicitly confirm each event. Do not re-enable unattended auto-punch until a consented onsite pilot measures false accepts and false rejects on the supported phones.
 - The 100 employee / 10 minute target has not been benchmarked. Camera capture is sequential; two backend jobs are processed concurrently. Actual throughput depends on phone inference latency, GPS acquisition, how quickly employees move through the frame and network/server response times.
+- Multi-cycle attendance, the standalone `KW-ATT-001` operator identity, separate portal login and mandatory Admin/Operator TOTP are implemented in source on `feature/multi-cycle-attendance-operator-security` with migrations 0014 and 0015. This feature branch has not yet passed CI or been merged/deployed to staging. Do not apply migrations 0014/0015 or deploy this source until CI passes and a fresh D1/R2/secret backup is verified.
 - The database receipt proves that the API can read back the saved attendance event and its audit row. It does not prove that the camera feed was genuine or that GPS cannot be spoofed.
 - GPS can be spoofed on compromised devices and validates the scanner device location, not the employee's physical location.
 - No QR or employee self-punch fallback is offered.
@@ -77,6 +78,14 @@ This is an application-level request workflow, not a statutory HR grievance syst
 - Rejection and approval store reviewer, review timestamp, note and an audit event. A request approval is not itself proof that the money was physically paid; the Admin must enter the actual payment date after disbursement.
 - Focused unit tests cover rupee-to-paise conversion, precision and invalid/over-limit values. The D1 CI migration job applies migration 0013 to its isolated test database.
 
+## Multi-cycle attendance development track
+
+- Migration 0014 adds `attendance_cycles`, independent per-branch daily check-in/check-out limits (1–20; default 3 each), and a legacy backfill from `attendance_days` to cycle 1.
+- The central face-match flow chooses the next alternating event from the cycle ledger, rechecks the state at confirmation, and writes the challenge consumption, cycle, event, daily summary and audit in a D1 batch.
+- Repeated check-ins clear the daily summary's previous checkout, while the summary preserves the first check-in for one-day attendance/payroll logic. Daily and monthly report payloads expose each cycle and completed work minutes.
+- Admin correction, employee correction approval, branch assignment, attendance cleanup and permanent employee purge are being updated to keep cycle rows consistent.
+- This branch is still under CI/review. Do not apply migration 0014 to staging or production until the branch is merged, the backup is verified, and the new Worker code is deployed in the matching sequence.
+
 ## Verification status
 
 - GitHub Actions run 51370334874 (feature branch) and 51370347630 (release branch) passed on commit 93d4563e525665601d35030a5063bfd1a120cb6c: dependency installation, D1 migration tests through 0013, TypeScript, 25 focused unit tests, production build and ESLint.
@@ -99,13 +108,15 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Additional workforce requirements implementation track
 
-The branch `feature/workforce-requirements-implementation` contains these source changes in addition to the centralized face-attendance work:
+The base branch `feature/workforce-requirements-implementation` and follow-on branch `feature/multi-cycle-attendance-operator-security` contain these source changes in addition to the centralized face-attendance work:
 
 | Requirement | Source status |
 |---|---|
-| Separate Staff Attendance / Employee / Admin login choices | Implemented in source |
+| Separate Staff Attendance / Employee / Admin portals with login-ID fields and distinct login screens | Implemented on the feature branch; CI and end-to-end validation pending |
+| Separate `KW-ADMIN-001`, `KW-ATT-001` and `KW-B1/B2-###` login identities; server validates the selected portal before issuing a session | Implemented on the feature branch; requires migration 0015 and CI/integration verification |
+| Mandatory Admin and Attendance Operator authenticator (Aegis / Microsoft Authenticator TOTP) with AES-GCM encrypted secret storage | Implemented on the feature branch; requires migration 0015 and `AUTH_TOTP_ENCRYPTION_KEY` Worker secret; recovery/restore runbook and staging verification still required |
 | Branch 1 / Branch 2 selection on the login screen | Implemented in source; production requires migration 0009 |
-| One authorized attendance operator per branch, with Admin override | Implemented in source; production requires migration 0010 |
+| One standalone `KW-ATT-001` Attendance Operator account with branch 1/2 grants and Admin override | Implemented on `feature/multi-cycle-attendance-operator-security`; requires migration 0015 and staging verification |
 | Employee categories and Service subcategories | Implemented in source; production requires migration 0010 |
 | Full-time / Part-time shift defaults and employee overrides | Implemented in source; production requires migration 0010 |
 | Admin-configured flat late deduction per late day | Implemented in source; not a statutory payroll engine |
@@ -128,6 +139,6 @@ The branch `feature/workforce-requirements-implementation` contains these source
 - The 100-employee / 10-minute goal has not been benchmarked on the target Android phones. No speed guarantee is claimed.
 - Payroll is a basic attendance-linked wage statement. Admin can record overtime and advances; employees can request advances, which only become payroll deductions after Admin approval and actual payment-date entry. The system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or a full payroll ledger.
 - Payroll entry correction/void UI, advance-repayment schedules and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
-- The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests, context-bound descriptor encryption and salary-advance request approvals additionally require 0011, 0012 and 0013. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
+- Branch selection and employee category / shift settings depend on migrations 0009 and 0010; employee workflows, context-bound descriptor encryption and salary-advance requests require 0011–0013; configurable cycles and standalone operator/TOTP require 0014–0015. Apply pending migrations only after a fresh verified D1 export, R2 inventory/backup, and encryption-key backup.
 - Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
 - Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.

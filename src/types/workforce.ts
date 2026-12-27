@@ -10,7 +10,10 @@ export type User = {
   profileImageUrl?: string | null;
   email: string;
   fullName: string;
-  role: "admin" | "employee";
+  role: "admin" | "employee" | "attendance_operator";
+  loginId?: string | null;
+  mustEnrollTotp?: boolean;
+  totpEnabled?: boolean;
   canOperateAttendance?: boolean;
   mustChangePassword: boolean;
 };

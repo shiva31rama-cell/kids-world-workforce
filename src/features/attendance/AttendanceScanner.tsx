@@ -230,14 +230,14 @@ export function AttendanceScanner({
       });
 
       if (!match.matched) {
-        if (match.reasonCode === "already_complete" && match.employee?.id) {
+        if ((match.reasonCode === "already_complete" || match.reasonCode === "daily_limit_reached") && match.employee?.id) {
           const completedEmployee = match.employee as Pick<EmployeeMatch, "id" | "employeeCode" | "fullName">;
           seenEmployeeIdsRef.current.add(completedEmployee.id);
           updateQueueItem(job.id, {
             status: "already_complete",
             employeeName: completedEmployee.fullName,
             employeeCode: completedEmployee.employeeCode,
-            message: "This employee has already completed both attendance actions today. No new event was created and no review image was retained.",
+            message: match.reason || "The configured daily attendance cycle limits have been reached. No new event was created.",
           });
           return;
         }

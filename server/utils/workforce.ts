@@ -1,5 +1,5 @@
-export type AuthUser = { id:string; employee_id:string|null; email:string; full_name:string; role:"admin"|"employee"; must_change_password:number; branch_id?:string|null };
-export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string; FACE_TEMPLATE_ENCRYPTION_KEY?:string };
+export type AuthUser = { id:string; employee_id:string|null; email:string; full_name:string; role:"admin"|"employee"|"attendance_operator"; must_change_password:number; branch_id?:string|null; login_id?:string|null; totp_enabled?:number };
+export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string; FACE_TEMPLATE_ENCRYPTION_KEY?:string; AUTH_TOTP_ENCRYPTION_KEY?:string };
 export class ApiError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 
 export function getEnv(event:any):AppEnv {
@@ -49,12 +49,56 @@ export function dateList(start:string,end:string){const a:string[]=[];const d=ne
 export function weekdayName(day:string){return new Intl.DateTimeFormat("en-US",{weekday:"long",timeZone:"UTC"}).format(new Date(day+"T12:00:00Z"));}
 export function randomId(){return crypto.randomUUID();}
 export async function sha256Hex(v:string){const h=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return Array.from(new Uint8Array(h)).map(x=>x.toString(16).padStart(2,"0")).join("");}
+
+const TOTP_BASE32="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+export function generateTotpSecret():string {
+ const bytes=crypto.getRandomValues(new Uint8Array(20));
+ let output="",buffer=0,bits=0;
+ for(const byte of bytes){buffer=(buffer<<8)|byte;bits+=8;while(bits>=5){output+=TOTP_BASE32[(buffer>>(bits-5))&31];bits-=5;}}
+ if(bits>0)output+=TOTP_BASE32[(buffer<<(5-bits))&31];
+ return output;
+}
+function decodeBase32(value:string):Uint8Array {
+ const clean=value.toUpperCase().replace(/=+$/,"").replace(/\s/g,"");
+ let buffer=0,bits=0;const out:number[]=[];
+ for(const char of clean){const index=TOTP_BASE32.indexOf(char);if(index<0)throw new ApiError(400,"Stored authenticator secret is invalid.");buffer=(buffer<<5)|index;bits+=5;if(bits>=8){out.push((buffer>>(bits-8))&255);bits-=8;}}
+ return new Uint8Array(out);
+}
+function encryptionKeyBytes(value:string):Uint8Array {
+ try{const bytes=unb64(value.replace(/-/g,"+").replace(/_/g,"/"));if(bytes.length!==32)throw new Error("invalid key size");return bytes;}
+ catch{throw new ApiError(503,"AUTH_TOTP_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");}
+}
+export async function encryptTotpSecret(secret:string,encryptionKey:string,userId:string):Promise<{ciphertext:string;iv:string}> {
+ const key=await crypto.subtle.importKey("raw",encryptionKeyBytes(encryptionKey),"AES-GCM",false,["encrypt"]);
+ const iv=crypto.getRandomValues(new Uint8Array(12)),additionalData=new TextEncoder().encode("kids-world:totp:v1:"+userId);
+ const ciphertext=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData},key,new TextEncoder().encode(secret));
+ return {ciphertext:b64(new Uint8Array(ciphertext)),iv:b64(iv)};
+}
+export async function decryptTotpSecret(ciphertext:string,ivValue:string,encryptionKey:string,userId:string):Promise<string> {
+ const key=await crypto.subtle.importKey("raw",encryptionKeyBytes(encryptionKey),"AES-GCM",false,["decrypt"]);
+ const additionalData=new TextEncoder().encode("kids-world:totp:v1:"+userId);
+ try{const clear=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(ivValue),additionalData},key,unb64(ciphertext));return new TextDecoder().decode(clear);}
+ catch{throw new ApiError(503,"The authenticator secret could not be decrypted. Check AUTH_TOTP_ENCRYPTION_KEY.");}
+}
+async function totpAt(secret:string,epochMs:number):Promise<string>{
+ const key=await crypto.subtle.importKey("raw",decodeBase32(secret),{name:"HMAC",hash:"SHA-1"},false,["sign"]);
+ let counter=BigInt(Math.floor(epochMs/30000));const message=new Uint8Array(8);
+ for(let i=7;i>=0;i--){message[i]=Number(counter&255n);counter>>=8n;}
+ const digest=new Uint8Array(await crypto.subtle.sign("HMAC",key,message)),offset=digest[digest.length-1]&15;
+ const binary=((digest[offset]&127)<<24)|(digest[offset+1]<<16)|(digest[offset+2]<<8)|digest[offset+3];
+ return String(binary%1000000).padStart(6,"0");
+}
+export async function verifyTotpCode(secret:string,code:string,epochMs=Date.now()):Promise<boolean>{
+ if(!/^\d{6}$/.test(code))return false;
+ for(const drift of [-1,0,1])if(await totpAt(secret,epochMs+drift*30000)===code)return true;
+ return false;
+}
 function b64(bytes:Uint8Array){let s="";bytes.forEach(x=>s+=String.fromCharCode(x));return btoa(s);}
 function unb64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 export async function insertInitialAdmin(db:any,id:string,email:string,name:string,passwordHash:string,now:string):Promise<boolean>{
  // SQLite evaluates NOT EXISTS and performs this INSERT as one write statement.
  // This is safe against concurrent first-owner bootstrap requests.
- const result=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,passwordHash,now,now).run();
+ const result=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin','KW-ADMIN-001',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,passwordHash,now,now).run();
  return result?.meta?.changes===1;
 }
 export async function hashPassword(password:string){
@@ -75,7 +119,7 @@ export async function createSession(db:any,userId:string,req:Request){
 }
 export async function getSessionUser(db:any,req:Request):Promise<AuthUser|null>{
  const token=cookie(req,"KW_SESSION");if(!token)return null;const h=await sha256Hex(token);
- const row=await db.prepare("SELECT u.id,u.employee_id,u.email,u.full_name,u.role,u.must_change_password FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1 LIMIT 1").bind(h,new Date().toISOString()).first();return row||null;
+ const row=await db.prepare("SELECT u.id,u.employee_id,u.email,u.full_name,CASE WHEN oa.user_id IS NOT NULL THEN 'attendance_operator' ELSE u.role END role,u.must_change_password,u.login_id,u.totp_enabled FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN attendance_operator_accounts oa ON oa.user_id=u.id AND oa.revoked_at IS NULL WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1 LIMIT 1").bind(h,new Date().toISOString()).first();return row||null;
 }
 export async function requireUser(db:any,req:Request):Promise<AuthUser>{const user=await getSessionUser(db,req);if(!user)throw new ApiError(401,"Please sign in to continue.");return user;}
 export function requireAdmin(user:AuthUser){if(user.role!=="admin")throw new ApiError(403,"Administrator permission is required.");}
@@ -100,7 +144,7 @@ export function branchForWorkDate(employee:{branch_id?:string|null},history:Arra
 export function hasConfiguredWorkplaceLocation(settings:{latitude?:unknown;longitude?:unknown}|null|undefined):boolean{
  return typeof settings?.latitude==="number"&&Number.isFinite(settings.latitude)&&typeof settings?.longitude==="number"&&Number.isFinite(settings.longitude);
 }
-export function canAccessEmployeeFile(role:"admin"|"employee",requestingEmployeeId:string|null|undefined,targetEmployeeId:string|null|undefined,targetBranchId:string|null|undefined,activeBranchId:string):boolean{
+export function canAccessEmployeeFile(role:"admin"|"employee"|"attendance_operator",requestingEmployeeId:string|null|undefined,targetEmployeeId:string|null|undefined,targetBranchId:string|null|undefined,activeBranchId:string):boolean{
  if(!targetEmployeeId||!targetBranchId||!activeBranchId||targetBranchId!==activeBranchId)return false;
  return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId);
 }
@@ -115,6 +159,30 @@ export function evaluateGeofence(distance:number,accuracy:number,radius:number,m
 }
 export function localMinutes(date:Date,zone="Asia/Kolkata"){const p=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date);const v:Record<string,string>={};p.forEach(x=>v[x.type]=x.value);return Number(v.hour)*60+Number(v.minute);}
 export function statusForTime(date:Date,start:string,grace:number,zone:string){const parts=start.split(":").map(Number);if(parts.length!==2||!Number.isInteger(parts[0])||!Number.isInteger(parts[1])||parts[0]<0||parts[0]>23||parts[1]<0||parts[1]>59)return "present";const startMinutes=parts[0]*60+parts[1];return localMinutes(date,zone)>startMinutes+Math.max(0,Number(grace)||0)?"late":"present";}
+
+export type AttendanceAction = "check_in" | "check_out" | null;
+
+/**
+ * Determine the only legal next event for an employee's business day.
+ * Check-in and check-out caps are independent, but a new cycle cannot be
+ * opened once the checkout cap is exhausted because it could never be closed.
+ */
+export function nextAttendanceAction(
+  checkInCount:number,
+  checkOutCount:number,
+  hasOpenCycle:boolean,
+  maxCheckIns:number,
+  maxCheckOuts:number,
+):AttendanceAction {
+  const values=[checkInCount,checkOutCount,maxCheckIns,maxCheckOuts];
+  if(!values.every(Number.isInteger)||checkInCount<0||checkOutCount<0||maxCheckIns<1||maxCheckOuts<1||maxCheckIns>20||maxCheckOuts>20)return null;
+  if(hasOpenCycle){
+    if(checkInCount!==checkOutCount+1)return null;
+    return checkOutCount<maxCheckOuts?"check_out":null;
+  }
+  if(checkInCount!==checkOutCount)return null;
+  return checkInCount<maxCheckIns&&checkOutCount<maxCheckOuts?"check_in":null;
+}
 export function parseWeekly(v:string|null|undefined){try{const p=JSON.parse(v||'["Sunday"]');const allowed=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];return Array.isArray(p)?p.filter(x=>allowed.includes(x)):["Sunday"];}catch{return ["Sunday"];}}
 export function validDateRange(a:string,b:string){if(!validDate(a)||!validDate(b)||b<a)return false;const days=(Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/86400000;return Number.isInteger(days)&&days<31;}
 
