@@ -108,11 +108,11 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Additional workforce requirements implementation track
 
-The branch `feature/workforce-requirements-implementation` contains these source changes in addition to the centralized face-attendance work:
+The base branch `feature/workforce-requirements-implementation` and follow-on branch `feature/multi-cycle-attendance-operator-security` contain these source changes in addition to the centralized face-attendance work:
 
 | Requirement | Source status |
 |---|---|
-| Separate Staff Attendance / Employee / Admin login choices | Implemented in source |
+| Separate Staff Attendance / Employee / Admin portals with login-ID fields and distinct login screens | Implemented on the feature branch; CI and end-to-end validation pending |
 | Separate `KW-ADMIN-001`, `KW-ATT-001` and `KW-B1/B2-###` login identities; server validates the selected portal before issuing a session | Implemented on the feature branch; requires migration 0015 and CI/integration verification |
 | Mandatory Admin and Attendance Operator authenticator (Aegis / Microsoft Authenticator TOTP) with AES-GCM encrypted secret storage | Implemented on the feature branch; requires migration 0015 and `AUTH_TOTP_ENCRYPTION_KEY` Worker secret; recovery/restore runbook and staging verification still required |
 | Branch 1 / Branch 2 selection on the login screen | Implemented in source; production requires migration 0009 |
