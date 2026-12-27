@@ -102,3 +102,63 @@ test("API client preserves server error messages", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("API deadline also covers a stalled JSON response body", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        init?.signal?.addEventListener("abort", () => {
+          controller.error(new DOMException("The response body was aborted.", "AbortError"));
+        }, { once: true });
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      api("dashboard", { timeoutMs: 10 }),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        assert.equal(error.status, 408);
+        assert.match(error.message, /did not respond in time/);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("caller cancellation is not reported as a server timeout", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Caller cancelled the request.", "AbortError"));
+      }, { once: true });
+    });
+  }) as typeof fetch;
+
+  const caller = new AbortController();
+  try {
+    const pending = api("dashboard", { signal: caller.signal, timeoutMs: 1000 });
+    caller.abort();
+    await assert.rejects(
+      pending,
+      (error: unknown) => {
+        assert.ok(error instanceof ApiError);
+        assert.equal(error.status, 499);
+        assert.equal(error.message, "The request was cancelled.");
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
