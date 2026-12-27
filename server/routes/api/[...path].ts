@@ -58,9 +58,12 @@ async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<strin
 }
 
 
-async function makeEmployeeCode(db:any){
- const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,4) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB 'KW-[0-9]*'").first();
- return "KW-"+String(Number(row?.last_code||0)+1).padStart(4,"0");
+async function makeEmployeeCode(db:any,branchId:string){
+ const branchKey=branchId==="branch-1"?"B1":branchId==="branch-2"?"B2":"";
+ if(!branchKey)throw new ApiError(400,"Choose a valid branch before generating an employee login ID.");
+ const pattern="KW-"+branchKey+"-[0-9]*";
+ const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,7) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB ?").bind(pattern).first();
+ return "KW-"+branchKey+"-"+String(Number(row?.last_code||0)+1).padStart(3,"0");
 }
 
 function validTimeOfDay(value:string):boolean{
@@ -247,7 +250,7 @@ export default defineHandler(async(event:any)=>{
    if(!assignedBranchId)throw new ApiError(400,"Choose Branch 1 or Branch 2 before registering the employee.");
    const assignedBranch=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(assignedBranchId).first();if(!assignedBranch)throw new ApiError(400,"Choose a valid active branch for this employee.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
-   const code=requestedCode||await makeEmployeeCode(db),dailyWagePaise=Math.round(dailyWage*100);
+   const code=requestedCode||await makeEmployeeCode(db,assignedBranchId),dailyWagePaise=Math.round(dailyWage*100);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
     db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
     db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
@@ -259,7 +262,7 @@ export default defineHandler(async(event:any)=>{
    try{
     await db.batch([
      db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,branch_id,staff_category,staff_subcategory,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,address,designation,joined,dailyWagePaise,status,assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,now),
-     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,1,?,?)").bind(uid,id,email,name,pass,status==="active"?1:0,now,now),
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,?,1,?,?)").bind(uid,id,email,name,code,pass,status==="active"?1:0,now,now),
       db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) VALUES(?,?,NULL,?,?,?)").bind(randomId(),id,assignedBranchId,user.id,now),
       db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) VALUES(?,?,?,?,?,?,?)").bind(randomId(),id,assignedBranchId,dailyWagePaise,joined,user.id,now),
       db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee registered','employee',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email,branchId:assignedBranchId}),now,assignedBranchId)
