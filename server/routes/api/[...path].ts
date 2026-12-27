@@ -1101,7 +1101,9 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      // Enumerate employee-scoped prefixes as well as D1 references so older
      // replaced photos and orphaned media are also captured by the outbox.
      for(const key of await listEmployeeMediaKeys(env.MEDIA,id))mediaKeys.add(key);
-    }catch{
+     if(mediaKeys.size>200)throw new ApiError(413,"This employee has more than 200 private media objects. Permanent deletion is paused to keep the request bounded; review the media inventory before retrying.");
+    }catch(error){
+     if(error instanceof ApiError)throw error;
      throw new ApiError(503,"Private media inventory could not be completed. The employee remains in Trash; retry after R2 storage is available.");
     }
     const cleanupJobs=Array.from(mediaKeys).map(key=>db.prepare(
