@@ -185,7 +185,7 @@ export default defineHandler(async(event:any)=>{
     await db.prepare("INSERT INTO login_attempts(ip_hash,failure_count,window_started_at,blocked_until) VALUES(?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET failure_count=excluded.failure_count,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until").bind(ipHash,count,within?attempt.window_started_at:now.toISOString(),blocked).run();
     throw new ApiError(401,"Login ID or password is incorrect.");
    }
-   const role=Boolean(u.is_standalone_operator)?"attendance_operator":String(u.role);
+   const role=u.is_standalone_operator?"attendance_operator":String(u.role);
    let employee:any=null,canOperateAttendance=false,resolvedBranchId:string|null=null;
    if(role==="admin"){
     if(accessMode!=="admin"&&accessMode!=="attendance")throw new ApiError(403,"This account is an Admin account. Choose the Admin portal.");
