@@ -454,6 +454,56 @@ export default defineHandler(async(event:any)=>{
    const isHoliday=Boolean(special||weekly.includes(weekdayName(day))),today=todayInZone(s?.timezone||"Asia/Kolkata");
    return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):isHoliday?"Holiday":leaveIds.has(r.employee_id)?"On leave":excusedIds.has(r.employee_id)?"Excused absence":day>today?"Future":day===today?"In progress":"Absent"}))});
   }
+  if(method==="POST"&&path==="attendance/manual"){
+   await requireAttendanceOperator(db,user,branchId);
+   const body=await readJson<any>(req),employeeId=text(body.employeeId,80),eventType=text(body.eventType,16),time=text(body.time,5),reason=text(body.reason,500).trim();
+   if(!employeeId||!["check_in","check_out"].includes(eventType)||!validClockTime(time))throw new ApiError(400,"Choose an employee, check-in or check-out, and a valid 24-hour time.");
+   if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the manual attendance audit.");
+   const branchSettings=await settings(db,branchId),timezone=String(branchSettings.timezone||"Asia/Kolkata"),now=new Date(),nowIso=now.toISOString(),day=todayInZone(timezone,now);
+   if(body.workDate!==undefined&&String(body.workDate)!==day)throw new ApiError(400,"Manual fallback is for the current business date only. Use the audited correction workflow for earlier dates.");
+   const occurredAt=localDateTimeToIso(day,time,timezone);
+   if(Date.parse(occurredAt)>now.getTime())throw new ApiError(400,"Manual attendance time cannot be in the future.");
+   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,joined_on,status FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first();
+   if(!employee)throw new ApiError(404,"Choose an active employee assigned to this branch.");
+   if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
+   const eventId=randomId(),recordId=randomId(),metadata=JSON.stringify({method:"manual",reason,operatorId:user.id,branchId});
+   if(eventType==="check_in"){
+    const existing=await db.prepare("SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(employeeId,branchId,day).first();
+    if(existing)throw new ApiError(409,"This employee already has an attendance record for today. Use the correction workflow if its time is wrong.");
+    const shiftStartRow=await db.prepare("SELECT employment_type,shift_start_override FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
+    const shiftStart=String(shiftStartRow?.shift_start_override||(shiftStartRow?.employment_type==="part_time"?branchSettings.part_time_shift_start:branchSettings.full_time_shift_start)||branchSettings.shift_start||"09:00");
+    const state=statusForTime(new Date(occurredAt),shiftStart,Number(branchSettings.late_grace_minutes||0),timezone);
+    try{
+     const results=await db.batch([
+      db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,check_in_evidence_key,check_out_at,check_out_latitude,check_out_longitude,check_out_accuracy,check_out_distance_meters,check_out_evidence_key,check_in_method,check_in_manual_reason,check_out_method,check_out_manual_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'manual',?,NULL,NULL,?,?)")
+       .bind(recordId,employeeId,branchId,day,state,occurredAt,reason,nowIso,nowIso),
+      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_in',?,?,?)")
+       .bind(eventId,employeeId,branchId,day,occurredAt,user.id,metadata),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Manual attendance check-in recorded','attendance',?,?,?,?)")
+       .bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId,employeeCode:employee.employee_code,attendanceId:recordId,workDate:day,occurredAt,reason,method:"manual"}),nowIso,branchId)
+     ]);
+     if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)throw new ApiError(409,"The manual check-in could not be saved completely. Refresh the register and try again.");
+    }catch(error){
+     if(String(error).includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has an attendance record for today.");
+     throw error;
+    }
+    return json({ok:true,manual:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp:occurredAt,state,employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation},message:"Manual check-in saved with an audit reason. GPS was not recorded."},201);
+   }
+   const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(employeeId,branchId,day).first();
+   if(!existing?.check_in_at)throw new ApiError(409,"This employee has no check-in today. Record a check-in first.");
+   if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
+   if(Date.parse(occurredAt)<=Date.parse(String(existing.check_in_at)))throw new ApiError(400,"Manual check-out time must be later than the recorded check-in.");
+   const results=await db.batch([
+    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=NULL,check_out_longitude=NULL,check_out_accuracy=NULL,check_out_distance_meters=NULL,check_out_evidence_key=NULL,check_out_method='manual',check_out_manual_reason=?,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL AND check_in_at<?")
+     .bind(occurredAt,reason,nowIso,existing.id,branchId,occurredAt),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_out',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=? AND check_out_method='manual')")
+     .bind(eventId,employeeId,branchId,day,occurredAt,user.id,metadata,existing.id,branchId,occurredAt),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Manual attendance check-out recorded','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_events WHERE id=?)")
+     .bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId,employeeCode:employee.employee_code,attendanceId:existing.id,workDate:day,occurredAt,reason,method:"manual"}),nowIso,branchId,eventId)
+   ]);
+   if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)throw new ApiError(409,"The manual check-out could not be saved completely. Refresh the register and try again.");
+   return json({ok:true,manual:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp:occurredAt,employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation},message:"Manual check-out saved with an audit reason. GPS was not recorded."},201);
+  }
   if(parts[0]==="attendance"&&parts.length===3&&parts[2]==="correct"&&method==="POST"){
    requireAdmin(user);
    const attendanceId=parts[1],body=await readJson<any>(req),reason=text(body.reason,500);
