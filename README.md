@@ -35,6 +35,8 @@ The application supports **Branch 1** and **Branch 2** with separate employee, a
 
 Migrations `0009_two_branch_workspaces.sql` through `0016_manual_attendance_fallback.sql` are additive and must be reviewed and applied in sequence to the intended D1 environment only after a verified backup. Existing employees remain unassigned until the owner confirms each branch. Branch 2 deliberately starts without GPS coordinates and must be configured separately in Settings.
 
+- The `deploy` and `db:migrate:remote` scripts both require the reviewed `release/kids-world-workforce` branch. Local migration testing remains available from feature branches.
+
 ## Technology
 
 - React 19, TypeScript, Vite and Tailwind CSS
