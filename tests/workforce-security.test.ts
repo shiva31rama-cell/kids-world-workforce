@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, errorResponse, readJson } from "../server/utils/workforce.ts";
+import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, errorResponse, canViewBranchAttendanceRoster, readJson } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
@@ -334,4 +334,11 @@ test("unexpected API failures tell operators to verify the register before retry
   const body = await response.json() as { error: string };
   assert.match(body.error, /Check whether the record was saved before repeating/);
   assert.doesNotMatch(body.error, /database binding detail/);
+});
+
+test("only Admin or an explicitly requesting branch operator can load the branch roster", () => {
+  assert.equal(canViewBranchAttendanceRoster("admin", false, false), true);
+  assert.equal(canViewBranchAttendanceRoster("employee", true, true), true);
+  assert.equal(canViewBranchAttendanceRoster("employee", false, true), false);
+  assert.equal(canViewBranchAttendanceRoster("employee", true, false), false);
 });
