@@ -466,6 +466,7 @@ export default defineHandler(async(event:any)=>{
    const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
    const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
    const lastCycle=cycleRows[cycleRows.length-1],firstCycle=cycleRows[0];
+   if(cycleRows.slice(1).some((cycle:any)=>Date.parse(checkInAt)>=Date.parse(String(cycle.check_in_at))))throw new ApiError(400,"The corrected first check-in must remain earlier than every later attendance cycle.");
    if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(String(lastCycle.check_in_at)))throw new ApiError(400,"Check-out must be later than the final cycle check-in.");
    if(existing.work_date>today)throw new ApiError(400,"Future attendance records cannot be corrected.");
    if(existing.work_date===today&&(Date.parse(checkInAt)>nowDate.getTime()||(checkOutAt&&Date.parse(checkOutAt)>nowDate.getTime())))throw new ApiError(400,"A corrected time cannot be in the future.");
@@ -798,6 +799,7 @@ export default defineHandler(async(event:any)=>{
     const timeZone=String(s.timezone||"Asia/Kolkata");
     const nextIn=proposed.checkInTime?localDateTimeToIso(String(request.work_date),String(proposed.checkInTime),timeZone):String(existing.check_in_at);
     const nextOut=proposed.checkOutTime?localDateTimeToIso(String(request.work_date),String(proposed.checkOutTime),timeZone):(existing.check_out_at?String(existing.check_out_at):null);
+    if(cycles.slice(1).some((cycle:any)=>Date.parse(nextIn)>=Date.parse(String(cycle.check_in_at))))throw new ApiError(400,"The corrected first check-in must remain earlier than every later attendance cycle.");
     if(nextOut&&Date.parse(nextOut)<=Date.parse(String(lastCycle.check_in_at)))throw new ApiError(400,"The corrected check-out time must be later than the final attendance cycle check-in.");
     const shiftStart=String(request.shift_start_override||(request.employment_type==="part_time"?s.part_time_shift_start:s.full_time_shift_start)||s.shift_start||"09:00");
     const nextState=statusForTime(new Date(nextIn),shiftStart,Number(s.late_grace_minutes||0),timeZone);
