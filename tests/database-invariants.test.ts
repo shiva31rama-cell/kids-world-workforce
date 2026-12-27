@@ -194,7 +194,7 @@ test("manual attendance stores no fabricated GPS and requires a reason", () => {
 });
 
 
-test("migration 0016 preserves existing face and legacy checkout attendance rows", () => {
+test("migration 0016 preserves records and labels Face only with a matching face-confirm event", () => {
   const db = migratedDatabase(15);
   try {
     addUser(db, "migration-admin", "admin");
@@ -283,6 +283,26 @@ test("migration 0016 preserves existing face and legacy checkout attendance rows
       "2026-12-20T18:05:00.000Z",
     );
 
+    const insertFaceEvent = db.prepare(`
+      INSERT INTO attendance_events(
+        id,employee_id,branch_id,work_date,event_type,occurred_at,
+        latitude,longitude,accuracy_meters,distance_meters,evidence_key,
+        actor_user_id,metadata_json
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `);
+    insertFaceEvent.run(
+      "face-check-in-event","migration-employee-1","branch-1","2026-12-20","check_in",
+      "2026-12-20T09:00:00.000Z",16.5401,81.5201,8,12,null,"migration-admin",'{"method":"face-match"}'
+    );
+    insertFaceEvent.run(
+      "face-check-out-event","migration-employee-1","branch-1","2026-12-20","check_out",
+      "2026-12-20T18:00:00.000Z",16.5402,81.5202,9,13,null,"migration-admin",'{"method":"face-match"}'
+    );
+    insertFaceEvent.run(
+      "legacy-gps-event","migration-employee-2","branch-1","2026-12-20","check_in",
+      "2026-12-20T09:30:00.000Z",16.5411,81.5211,11,16,null,"migration-admin",'{"state":"late"}'
+    );
+
     db.exec(readFileSync(
       new URL("../migrations/0016_manual_attendance_fallback.sql", import.meta.url),
       "utf8",
@@ -309,7 +329,7 @@ test("migration 0016 preserves existing face and legacy checkout attendance rows
 
     const legacy = records[1];
     assert.equal(legacy?.id, "legacy-checkout-record");
-    assert.equal(legacy?.check_in_method, "face");
+    assert.equal(legacy?.check_in_method, "legacy");
     assert.equal(legacy?.check_out_method, "legacy");
     assert.equal(legacy?.check_out_at, "2026-12-20T18:05:00.000Z");
     assert.equal(legacy?.check_out_latitude, null);
