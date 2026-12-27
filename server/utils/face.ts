@@ -22,16 +22,36 @@ function readDescriptor(value: unknown): number[] {
   return descriptor;
 }
 
+// Cloudflare Worker isolates are reused across requests. Cache only the non-extractable
+// CryptoKey (never plaintext descriptors or raw key bytes) to avoid re-importing the same
+// key for every employee/view during one face-match request.
+let importedKeySecret: string | null = null;
+let importedKeyPromise: Promise<CryptoKey> | null = null;
+
 async function encryptionKey(secret: string | undefined): Promise<CryptoKey> {
   if (!secret) throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY is not configured.");
-  let raw: Uint8Array;
-  try {
-    raw = decodeBase64(secret);
-  } catch {
-    throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must be base64-encoded.");
+  if (importedKeySecret !== secret) {
+    importedKeySecret = secret;
+    importedKeyPromise = null;
   }
-  if (raw.length !== 32) throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must decode to exactly 32 bytes.");
-  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  if (!importedKeyPromise) {
+    importedKeyPromise = (async () => {
+      let raw: Uint8Array;
+      try {
+        raw = decodeBase64(secret);
+      } catch {
+        throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must be base64-encoded.");
+      }
+      if (raw.length !== 32) throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must decode to exactly 32 bytes.");
+      return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    })();
+  }
+  try {
+    return await importedKeyPromise;
+  } catch (error) {
+    importedKeyPromise = null;
+    throw error;
+  }
 }
 
 export type FaceDescriptorContext = {
