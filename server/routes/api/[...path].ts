@@ -173,23 +173,51 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,user:{id,email,fullName:name,role:"admin",mustChangePassword:false}},201,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/login"){assertSameOrigin(req);
-   const b=await readJson<any>(req),email=text(b.email,254).toLowerCase(),password=String(b.password||"");
-   if(!validEmail(email)||!password||password.length>128)throw new ApiError(400,"Enter email and password.");
+   const b=await readJson<any>(req),identity=text(b.loginId??b.email,254),password=String(b.password||""),accessMode=text(b.accessMode,20)||"employee",requestedBranch=text(b.branchId,80)||"branch-1",totpCode=text(b.totpCode,6);
+   if(!identity||!password||password.length>128||!["admin","employee","attendance"].includes(accessMode))throw new ApiError(400,"Enter your assigned login ID, password and access portal.");
    const ip=req.headers.get("CF-Connecting-IP")||"unknown",ipHash=await sha256Hex(url.hostname+"|"+ip);
    const attempt=await db.prepare("SELECT failure_count,window_started_at,blocked_until FROM login_attempts WHERE ip_hash=?").bind(ipHash).first();
    if(attempt?.blocked_until&&new Date(attempt.blocked_until).getTime()>Date.now())throw new ApiError(429,"Too many unsuccessful attempts. Try later.");
-   const u=await db.prepare("SELECT id,employee_id,email,full_name,role,password_hash,is_active,must_change_password FROM users WHERE email=? LIMIT 1").bind(email).first();
+   const u=await db.prepare("SELECT u.id,u.employee_id,u.email,u.full_name,u.role,u.password_hash,u.is_active,u.must_change_password,u.login_id,u.totp_enabled,u.totp_secret_ciphertext,u.totp_secret_iv,oa.operator_code,oa.branch_1_access,oa.branch_2_access,CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END is_standalone_operator FROM users u LEFT JOIN attendance_operator_accounts oa ON oa.user_id=u.id AND oa.revoked_at IS NULL WHERE lower(u.email)=lower(?) OR upper(COALESCE(u.login_id,''))=upper(?) LIMIT 1").bind(identity,identity).first();
    const ok=Boolean(u&&u.is_active===1&&await verifyPassword(password,u.password_hash));
    if(!ok){
     const now=new Date(),within=attempt?.window_started_at&&now.getTime()-new Date(attempt.window_started_at).getTime()<900000,count=within?Number(attempt.failure_count||0)+1:1,blocked=count>=8?new Date(now.getTime()+900000).toISOString():null;
     await db.prepare("INSERT INTO login_attempts(ip_hash,failure_count,window_started_at,blocked_until) VALUES(?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET failure_count=excluded.failure_count,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until").bind(ipHash,count,within?attempt.window_started_at:now.toISOString(),blocked).run();
-    throw new ApiError(401,"Email or password is incorrect.");
+    throw new ApiError(401,"Login ID or password is incorrect.");
+   }
+   const role=Boolean(u.is_standalone_operator)?"attendance_operator":String(u.role);
+   let employee:any=null,canOperateAttendance=false,resolvedBranchId:string|null=null;
+   if(role==="admin"){
+    if(accessMode!=="admin"&&accessMode!=="attendance")throw new ApiError(403,"This account is an Admin account. Choose the Admin portal.");
+    const branch=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requestedBranch).first();
+    if(!branch)throw new ApiError(400,"Choose an active branch workspace.");
+    resolvedBranchId=String(branch.id);canOperateAttendance=true;
+   }else if(role==="attendance_operator"){
+    if(accessMode!=="attendance")throw new ApiError(403,"This account is authorized for Staff Attendance only.");
+    const branchAllowed=requestedBranch==="branch-1"?u.branch_1_access===1:requestedBranch==="branch-2"?u.branch_2_access===1:false;
+    const branch=branchAllowed?await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requestedBranch).first():null;
+    if(!branch)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+    resolvedBranchId=String(branch.id);canOperateAttendance=true;
+   }else{
+    if(accessMode==="admin")throw new ApiError(403,"This account is not an Admin account. Choose Employee or Staff Attendance.");
+    employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=? AND deleted_at IS NULL").bind(u.employee_id).first():null;
+    if(!employee?.branch_id)throw new ApiError(409,"Your employee profile is not assigned to Branch 1 or Branch 2. Ask the Admin to assign a branch.");
+    resolvedBranchId=String(employee.branch_id);
+    if(accessMode==="attendance"){
+     const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,resolvedBranchId).first();
+     if(!grant)throw new ApiError(403,"This employee has not been authorized for Staff Attendance. Ask the Admin to create the dedicated attendance operator account or grant access.");
+     canOperateAttendance=true;
+    }else if(accessMode!=="employee")throw new ApiError(403,"Choose the Employee portal.");
+   }
+   const requiresTotp=role==="admin"||role==="attendance_operator";
+   if(requiresTotp&&Number(u.totp_enabled||0)===1){
+    if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Authenticator verification is temporarily unavailable. Configure AUTH_TOTP_ENCRYPTION_KEY.");
+    const secret=await decryptTotpSecret(String(u.totp_secret_ciphertext||""),String(u.totp_secret_iv||""),env.AUTH_TOTP_ENCRYPTION_KEY,String(u.id));
+    if(!await verifyTotpCode(secret,totpCode))throw new ApiError(401,"The authenticator code is missing, expired or incorrect.");
    }
    await db.prepare("DELETE FROM login_attempts WHERE ip_hash=?").bind(ipHash).run();
    const setCookie=await createSession(db,u.id,req);
-   const employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   const canOperateAttendance=u.role==="admin"||Boolean(employee?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,employee.branch_id).first());
-   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:employee?.branch_id||null,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
+   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:resolvedBranchId,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,loginId:u.login_id||employee?.employee_code||u.operator_code||null,fullName:u.full_name,role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:Boolean(requiresTotp&&Number(u.totp_enabled||0)!==1),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
