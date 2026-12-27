@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ADMIN_ATTENDANCE_CORRECTION_UPDATE_SQL, APPROVED_REQUEST_ATTENDANCE_CORRECTION_UPDATE_SQL } from "../server/utils/workforce.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -316,4 +317,72 @@ test("migration 0016 preserves existing face and legacy checkout attendance rows
   } finally {
     db.close();
   }
+});
+
+test("Admin correction adding a missing checkout stores a reasoned manual source without GPS", () => {
+  const db = migratedDatabase();
+  try {
+    addUser(db, "admin-checkout", "admin");
+    db.prepare(`
+      INSERT INTO employees(id,employee_code,full_name,email,designation,joined_on,daily_wage_paise,status,created_at,updated_at,branch_id)
+      VALUES('correct-employee','KW-9201','Correction Employee','correct@example.test','Staff','2026-01-01',100000,'active',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'branch-1')
+    `).run();
+    db.prepare(`
+      INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,
+        check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,
+        check_in_method,created_at,updated_at)
+      VALUES('correct-day','correct-employee','branch-1','2026-12-27','present','2026-12-27T09:00:00.000Z',
+        16.54,81.52,8,10,'face',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+    `).run();
+
+    const updated = db.prepare(ADMIN_ATTENDANCE_CORRECTION_UPDATE_SQL).run(
+      "2026-12-27T09:00:00.000Z","present","2026-12-27T18:00:00.000Z",
+      "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
+      "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
+      "Administrator corrected checkout after checking the signed paper register.",
+      "2026-12-27T19:00:00.000Z","correct-day","branch-1",
+      "2026-12-27T09:00:00.000Z",null,
+    );
+    assert.equal(updated.changes,1);
+    const row=db.prepare("SELECT check_out_at,check_out_method,check_out_manual_reason,check_out_latitude FROM attendance_days WHERE id='correct-day'").get();
+    assert.equal(row?.check_out_at,"2026-12-27T18:00:00.000Z");
+    assert.equal(row?.check_out_method,"manual");
+    assert.equal(row?.check_out_latitude,null);
+    assert.match(String(row?.check_out_manual_reason),/signed paper register/);
+  } finally { db.close(); }
+});
+
+test("Approved employee correction adding a missing checkout stores manual provenance", () => {
+  const db = migratedDatabase();
+  try {
+    addUser(db,"admin-request","admin");
+    db.prepare(`
+      INSERT INTO employees(id,employee_code,full_name,email,designation,joined_on,daily_wage_paise,status,created_at,updated_at,branch_id)
+      VALUES('request-employee','KW-9202','Request Employee','request@example.test','Staff','2026-01-01',100000,'active',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'branch-1')
+    `).run();
+    db.prepare(`
+      INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,
+        check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,
+        check_in_method,created_at,updated_at)
+      VALUES('request-day','request-employee','branch-1','2026-12-27','present','2026-12-27T09:00:00.000Z',
+        16.54,81.52,8,10,'face',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+    `).run();
+    db.prepare(`
+      INSERT INTO employee_workflow_requests(id,employee_id,branch_id,request_type,work_date,payload_json,reason,status,submitted_at,updated_at)
+      VALUES('request-1','request-employee','branch-1','attendance_correction','2026-12-27','{}','Employee submitted a correction reason','pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+    `).run();
+    const reason="Employee request approved after checking the signed register.";
+    const updated=db.prepare(APPROVED_REQUEST_ATTENDANCE_CORRECTION_UPDATE_SQL).run(
+      "2026-12-27T09:00:00.000Z","2026-12-27T18:00:00.000Z","present",
+      "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
+      "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
+      reason,"2026-12-27T19:00:00.000Z","request-day","request-employee","branch-1","request-1"
+    );
+    assert.equal(updated.changes,1);
+    const row=db.prepare("SELECT check_out_at,check_out_method,check_out_manual_reason,check_out_latitude FROM attendance_days WHERE id='request-day'").get();
+    assert.equal(row?.check_out_at,"2026-12-27T18:00:00.000Z");
+    assert.equal(row?.check_out_method,"manual");
+    assert.equal(row?.check_out_latitude,null);
+    assert.equal(row?.check_out_manual_reason,reason);
+  } finally { db.close(); }
 });
