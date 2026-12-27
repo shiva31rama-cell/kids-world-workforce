@@ -79,6 +79,7 @@ Verify with test accounts before importing live employees:
 - Verify the daily wage, effective-date history, late deduction, advances, overtime and manual adjustments against the business's approved rules.
 - This module records and reports workforce wage figures; it is not a statutory Indian payroll, tax, provident-fund, ESI or payslip compliance engine.
 - Test employee Trash, restore and permanent deletion only against a backed-up staging copy. Verify linked R2 media cleanup and the retained deletion audit.
+- Simulate R2 deletion failure after the D1 employee purge and confirm the cleanup outbox remains retryable. Verify an employee with more than 200 media objects is rejected before database mutation.
 - Verify activity-log restore/permanent-delete behavior and confirm that recent-activity export is not being mistaken for a database backup.
 
 ## 9. Devices, network and recovery
