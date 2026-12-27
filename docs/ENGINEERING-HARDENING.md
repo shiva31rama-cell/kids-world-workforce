@@ -36,7 +36,8 @@ Before handover: apply migrations to a backed-up staging database; run schema an
 
 ## Additional hardening in the production-hardening branch
 
-- Employee Trash records face-sample R2 cleanup work in a D1 outbox in the same batch that disables the account and removes biometric references. R2 deletion is attempted after the database commit; failures remain retryable and are retried when the Admin opens Trash. This avoids deleting an image before the database's Trash transition commits.
+- Employee Trash records face-sample R2 cleanup work in a D1 outbox in the same batch that disables the account and removes biometric references.
+- Employee permanent purge now commits all discovered private-media keys into the D1 cleanup outbox in the same batch as the relational deletion. R2 deletes run after the D1 commit and can retry after failure; an oversized (>200 objects) per-employee inventory is rejected before any database mutation so one request cannot perform an unbounded purge. R2 deletion is attempted after the database commit; failures remain retryable and are retried when the Admin opens Trash. This avoids deleting an image before the database's Trash transition commits.
 - Permanently removed activity entries are copied into a separate deletion ledger in the same D1 batch that removes the trashed event. SQLite triggers reject normal application UPDATE and DELETE statements against this ledger. The Admin Activity page exposes the target action, original date, deletion administrator and reason. A database owner with direct D1 privileges remains outside this in-app control boundary; this is not a cryptographic or external WORM audit service.
 - Per-employee holiday totals are calculated only across dates the employee was assigned to the selected branch, rather than subtracting the branch-wide working-day count from an individual's tenure. This avoids inflated holiday totals for new joiners and branch transfers.
 
