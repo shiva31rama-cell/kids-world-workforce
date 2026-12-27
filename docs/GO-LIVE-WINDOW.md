@@ -5,16 +5,36 @@
 
 ## Before starting the 180-minute window
 
-Have the owner/Cloudflare account holder, the authorized Admin, the attendance operator and one test employee available. Use a staging Worker, a staging D1 database, a staging R2 bucket and a separate secret binding. Do not point the staging worker at production D1 or production R2.
+Have the owner/Cloudflare account holder, the authorized Admin, the attendance operator and one test employee available.
 
-Do not place credentials, OTPs, face images, government identity documents or the face-encryption key in GitHub, source files, chat or screenshots.
+**Current repository configuration limitation:** `wrangler.jsonc` currently defines only the production Worker/D1/R2 bindings; it does not yet define a staging environment or staging resource IDs. The staging rehearsal cannot begin until the account holder creates isolated resources and adds a staging environment block with its own Worker name, D1 database ID, R2 bucket and secret binding. Never point staging at the production database or bucket.
+
+Create separate staging resources using the owner's authenticated Cloudflare session, for example:
+
+```powershell
+pnpm exec wrangler d1 create kids-world-workforce-staging
+pnpm exec wrangler r2 bucket create kids-world-workforce-staging-media
+```
+
+Use the generated D1 ID in the `env.staging.d1_databases` binding in `wrangler.jsonc`; set the staging R2 bucket and a distinct Worker name in the same environment. Then configure the staging face-encryption secret securely (using the exact key already backed up). Do not commit the key or any generated database export.
+
+The repository does not create these Cloudflare resources automatically. If the account holder cannot create/configure them during the release window, stop at staging setup and do not run a remote migration against production.
+
+Do not place credentials, OTPs, face images, government identity documents, raw D1 exports or the face-encryption key in GitHub, source files, chat or screenshots. Local backups should be stored under the ignored `.private-backups/` directory and copied to an approved secure backup location.
 
 ## 0–25 minutes — release identity and data backup
 
 - [ ] Confirm the reviewed code commit and the successful GitHub Actions run for that exact commit.
 - [ ] Confirm the deployment target is the reviewed `release/kids-world-workforce` branch. The feature branch is not deployable.
 - [ ] In Cloudflare, identify the exact production Worker, D1 database, R2 bucket and custom domain. Compare these with `wrangler.jsonc`; do not infer by display name alone.
-- [ ] Export/snapshot the complete production D1 database.
+- [ ] Export/snapshot the complete production D1 database. Wrangler export command for this repository's current production database name:
+
+```powershell
+New-Item -ItemType Directory -Force .private-backups
+pnpm exec wrangler d1 export kids-world-workforce --remote --output=.private-backups/kids-world-workforce-production.sql
+```
+
+Verify that the file exists, is non-empty and can be imported into the separate staging database. Never commit this file.
 - [ ] Back up every required private R2 object, preserving object keys and custom metadata.
 - [ ] Back up the current `FACE_TEMPLATE_ENCRYPTION_KEY` in the owner's approved secret manager. Do not rotate it during this release.
 - [ ] Verify that the D1 export, R2 backup and encryption-key backup are readable and stored separately from the live resources.
@@ -22,6 +42,8 @@ Do not place credentials, OTPs, face images, government identity documents or th
 **STOP** if a complete backup cannot be produced or the key is missing. Never use `wrangler d1 reset`, drop/recreate the live database, or delete migration history.
 
 ## 25–65 minutes — restore and migration rehearsal
+
+After the staging bindings have been added, run `pnpm exec wrangler d1 migrations list kids-world-workforce-staging --remote --env staging` to inspect pending migrations. Apply them only to the staging DB using `pnpm exec wrangler d1 migrations apply kids-world-workforce-staging --remote --env staging`. The current `pnpm db:migrate:remote` script is production-only and branch-guarded; do not use it for the staging DB.
 
 - [ ] Restore the D1 backup into a separate staging database.
 - [ ] Restore the R2 backup into a separate private staging bucket with the same object keys/metadata.
