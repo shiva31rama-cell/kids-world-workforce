@@ -115,6 +115,26 @@ export function evaluateGeofence(distance:number,accuracy:number,radius:number,m
 }
 export function localMinutes(date:Date,zone="Asia/Kolkata"){const p=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date);const v:Record<string,string>={};p.forEach(x=>v[x.type]=x.value);return Number(v.hour)*60+Number(v.minute);}
 export function statusForTime(date:Date,start:string,grace:number,zone:string){const parts=start.split(":").map(Number);if(parts.length!==2||!Number.isInteger(parts[0])||!Number.isInteger(parts[1])||parts[0]<0||parts[0]>23||parts[1]<0||parts[1]>59)return "present";const startMinutes=parts[0]*60+parts[1];return localMinutes(date,zone)>startMinutes+Math.max(0,Number(grace)||0)?"late":"present";}
+
+export type AttendanceAction = "check_in" | "check_out" | null;
+
+/**
+ * Determine the only legal next event for an employee's business day.
+ * Check-in and check-out caps are independent, but a new cycle cannot be
+ * opened once the checkout cap is exhausted because it could never be closed.
+ */
+export function nextAttendanceAction(
+  checkInCount:number,
+  checkOutCount:number,
+  hasOpenCycle:boolean,
+  maxCheckIns:number,
+  maxCheckOuts:number,
+):AttendanceAction {
+  const values=[checkInCount,checkOutCount,maxCheckIns,maxCheckOuts];
+  if(!values.every(Number.isInteger)||checkInCount<0||checkOutCount<0||maxCheckIns<1||maxCheckOuts<1||maxCheckIns>20||maxCheckOuts>20)return null;
+  if(hasOpenCycle)return checkOutCount<maxCheckOuts?"check_out":null;
+  return checkInCount<maxCheckIns&&checkOutCount<maxCheckOuts?"check_in":null;
+}
 export function parseWeekly(v:string|null|undefined){try{const p=JSON.parse(v||'["Sunday"]');const allowed=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];return Array.isArray(p)?p.filter(x=>allowed.includes(x)):["Sunday"];}catch{return ["Sunday"];}}
 export function validDateRange(a:string,b:string){if(!validDate(a)||!validDate(b)||b<a)return false;const days=(Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/86400000;return Number.isInteger(days)&&days<31;}
 
