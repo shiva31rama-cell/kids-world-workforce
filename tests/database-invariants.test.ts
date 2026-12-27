@@ -339,6 +339,7 @@ test("Admin correction adding a missing checkout stores a reasoned manual source
       "2026-12-27T09:00:00.000Z","present","2026-12-27T18:00:00.000Z",
       "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
       "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
+      "2026-12-27T18:00:00.000Z",
       "Administrator corrected checkout after checking the signed paper register.",
       "2026-12-27T19:00:00.000Z","correct-day","branch-1",
       "2026-12-27T09:00:00.000Z",null,
@@ -376,6 +377,7 @@ test("Approved employee correction adding a missing checkout stores manual prove
       "2026-12-27T09:00:00.000Z","2026-12-27T18:00:00.000Z","present",
       "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
       "2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z","2026-12-27T18:00:00.000Z",
+      "2026-12-27T18:00:00.000Z",
       reason,"2026-12-27T19:00:00.000Z","request-day","request-employee","branch-1","request-1"
     );
     assert.equal(updated.changes,1);
