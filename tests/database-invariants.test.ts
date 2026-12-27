@@ -10,7 +10,7 @@ function migratedDatabase(): DatabaseSync {
   const migrations = readdirSync(migrationDirectory)
     .filter((name) => /^\d{4}_.+\.sql$/.test(name))
     .sort();
-  assert.equal(migrations.length, 14, "The complete migration chain through 0014 must be present.");
+  assert.equal(migrations.length, 15, "The complete migration chain through 0015 must be present.");
   for (const migration of migrations) {
     db.exec(readFileSync(new URL("../migrations/" + migration, import.meta.url), "utf8"));
   }
