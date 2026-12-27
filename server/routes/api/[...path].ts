@@ -39,9 +39,7 @@ async function requireAttendanceOperator(db:any,user:any,branchId:string){
   if(!grant)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
   return;
  }
- if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an administrator or authorized attendance operator can use the scanner.");
- const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
- if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
+ throw new ApiError(403,"Only an administrator or dedicated attendance operator account can use the scanner.");
 }
 async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
@@ -205,11 +203,7 @@ export default defineHandler(async(event:any)=>{
     employee=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=? AND deleted_at IS NULL").bind(u.employee_id).first():null;
     if(!employee?.branch_id)throw new ApiError(409,"Your employee profile is not assigned to Branch 1 or Branch 2. Ask the Admin to assign a branch.");
     resolvedBranchId=String(employee.branch_id);
-    if(accessMode==="attendance"){
-     const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,resolvedBranchId).first();
-     if(!grant)throw new ApiError(403,"This employee has not been authorized for Staff Attendance. Ask the Admin to create the dedicated attendance operator account or grant access.");
-     canOperateAttendance=true;
-    }else if(accessMode!=="employee")throw new ApiError(403,"Choose the Employee portal.");
+    if(accessMode!=="employee")throw new ApiError(403,"Employee accounts can only use the Employee portal. Staff Attendance requires the dedicated operator login.");
    }
    const requiresTotp=role==="admin"||role==="attendance_operator";
    if(requiresTotp&&Number(u.totp_enabled||0)===1){
@@ -243,7 +237,7 @@ export default defineHandler(async(event:any)=>{
     if(!branch)throw new ApiError(403,"The selected operator branch is not active.");
     branchId=String(branch.id);branchName=String(branch.name);
    }else if(u.role==="employee"){
-    canOperateAttendance=Boolean(e?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,e.branch_id).first());
+    canOperateAttendance=false;
    }
    return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId,branchName,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:String(u.email||"").endsWith("@accounts.kidsworld.invalid")?"":u.email,loginId:u.login_id||e?.employee_code||null,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:(u.role==="admin"||u.role==="attendance_operator")&&!Number(u.totp_enabled||0),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}});
   }
@@ -363,7 +357,7 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
    const [r,unassigned]=await Promise.all([
-    db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.phone,e.address,e.designation,e.joined_on,e.status,e.branch_id,b.name branch_name,e.profile_image_key,e.daily_wage_paise,e.staff_category,e.staff_subcategory,e.employment_type,e.shift_start_override,e.shift_end_override,e.late_deduction_override_paise,e.created_at,u.is_active account_active,CASE WHEN EXISTS(SELECT 1 FROM attendance_operator_access oa JOIN users ou ON ou.id=oa.user_id WHERE ou.employee_id=e.id AND oa.branch_id=e.branch_id AND oa.revoked_at IS NULL AND ou.is_active=1) THEN 1 ELSE 0 END can_operate_attendance,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id LEFT JOIN branches b ON b.id=e.branch_id WHERE e.branch_id=? AND e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION,branchId).all(),
+    db.prepare("SELECT e.id,e.employee_code,e.full_name,CASE WHEN e.email LIKE '%@accounts.kidsworld.invalid' THEN NULL ELSE e.email END email,e.phone,e.address,e.designation,e.joined_on,e.status,e.branch_id,b.name branch_name,e.profile_image_key,e.daily_wage_paise,e.staff_category,e.staff_subcategory,e.employment_type,e.shift_start_override,e.shift_end_override,e.late_deduction_override_paise,e.created_at,u.is_active account_active,CASE WHEN EXISTS(SELECT 1 FROM attendance_operator_access oa JOIN users ou ON ou.id=oa.user_id WHERE ou.employee_id=e.id AND oa.branch_id=e.branch_id AND oa.revoked_at IS NULL AND ou.is_active=1) THEN 1 ELSE 0 END can_operate_attendance,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id LEFT JOIN branches b ON b.id=e.branch_id WHERE e.branch_id=? AND e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION,branchId).all(),
     db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE branch_id IS NULL AND deleted_at IS NULL ORDER BY full_name LIMIT 200").all()
    ]);
    return json({branchId,employees:r.results||[],unassignedEmployees:unassigned.results||[]});
@@ -486,6 +480,7 @@ export default defineHandler(async(event:any)=>{
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&(method==="PUT"||method==="DELETE")){
    requireAdmin(user);
+   throw new ApiError(410,"Employee-based operator grants are retired. Create the dedicated operator account in Admin Settings.");
    const employeeId=parts[1],employee=await db.prepare("SELECT id,branch_id,status,deleted_at FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
    if(!employee||employee.deleted_at||employee.status!=="active")throw new ApiError(404,"Only an active employee in this branch can be the attendance operator.");
    const account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
