@@ -173,8 +173,8 @@ export default function Index() {
       if(active)setPayload(result);
     }catch(e){if(active)setPageError(e instanceof Error?e.message:"Unable to load this page.");}finally{if(active)setLoading(false);}};
     run();
-    let timer:any=null;if(page==="Overview"&&user.role==="admin")timer=setInterval(()=>run(),45000);
-    return()=>{active=false;if(timer)clearInterval(timer);};
+    let timer:any=null;let visibilityHandler:(()=>void)|null=null;if(page==="Overview"&&user.role==="admin"){visibilityHandler=()=>{if(document.visibilityState==="visible")void run();};timer=setInterval(visibilityHandler,180000);document.addEventListener("visibilitychange",visibilityHandler);}
+    return()=>{active=false;if(timer)clearInterval(timer);if(visibilityHandler)document.removeEventListener("visibilitychange",visibilityHandler);};
   },[user,page,date,month,reload,activeBranchId,reportPeriod,reportAnchorDate]);
   useEffect(()=>{
     if(user?.role==="admin"&&page==="Overview"&&payload&&payload.configured===false)setShowLocationSetup(true);
