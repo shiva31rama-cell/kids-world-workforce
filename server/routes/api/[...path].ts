@@ -215,11 +215,15 @@ export default defineHandler(async(event:any)=>{
    if(requiresTotp&&Number(u.totp_enabled||0)===1){
     if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Authenticator verification is temporarily unavailable. Configure AUTH_TOTP_ENCRYPTION_KEY.");
     const secret=await decryptTotpSecret(String(u.totp_secret_ciphertext||""),String(u.totp_secret_iv||""),env.AUTH_TOTP_ENCRYPTION_KEY,String(u.id));
-    if(!await verifyTotpCode(secret,totpCode))throw new ApiError(401,"The authenticator code is missing, expired or incorrect.");
+    if(!await verifyTotpCode(secret,totpCode)){
+     const now=new Date(),within=attempt?.window_started_at&&now.getTime()-new Date(attempt.window_started_at).getTime()<900000,count=within?Number(attempt.failure_count||0)+1:1,blocked=count>=8?new Date(now.getTime()+900000).toISOString():null;
+     await db.prepare("INSERT INTO login_attempts(ip_hash,failure_count,window_started_at,blocked_until) VALUES(?,?,?,?) ON CONFLICT(ip_hash) DO UPDATE SET failure_count=excluded.failure_count,window_started_at=excluded.window_started_at,blocked_until=excluded.blocked_until").bind(ipHash,count,within?attempt.window_started_at:now.toISOString(),blocked).run();
+     throw new ApiError(401,"The authenticator code is missing, expired or incorrect.");
+    }
    }
    await db.prepare("DELETE FROM login_attempts WHERE ip_hash=?").bind(ipHash).run();
    const setCookie=await createSession(db,u.id,req);
-   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:resolvedBranchId,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:u.email,loginId:u.login_id||employee?.employee_code||u.operator_code||null,fullName:u.full_name,role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:Boolean(requiresTotp&&Number(u.totp_enabled||0)!==1),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
+   return json({ok:true,user:{id:u.id,employeeId:u.employee_id,employeeCode:employee?.employee_code||null,branchId:resolvedBranchId,branchName:employee?.branch_name||null,designation:employee?.designation||null,phone:employee?.phone||null,joinedOn:employee?.joined_on||null,profileImageUrl:employee?.profile_image_key?"/api/files?key="+encodeURIComponent(employee.profile_image_key):null,email:String(u.email||"").endsWith("@accounts.kidsworld.invalid")?"":u.email,loginId:u.login_id||employee?.employee_code||u.operator_code||null,fullName:u.full_name,role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:Boolean(requiresTotp&&Number(u.totp_enabled||0)!==1),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}},200,{"Set-Cookie":setCookie});
   }
   if(method==="POST"&&path==="auth/logout"){assertSameOrigin(req);
    const c=(req.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("KW_SESSION="));
@@ -241,12 +245,13 @@ export default defineHandler(async(event:any)=>{
    }else if(u.role==="employee"){
     canOperateAttendance=Boolean(e?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,e.branch_id).first());
    }
-   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId,branchName,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,loginId:u.login_id||e?.employee_code||null,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:(u.role==="admin"||u.role==="attendance_operator")&&!Number(u.totp_enabled||0),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}});
+   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId,branchName,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:String(u.email||"").endsWith("@accounts.kidsworld.invalid")?"":u.email,loginId:u.login_id||e?.employee_code||null,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:(u.role==="admin"||u.role==="attendance_operator")&&!Number(u.totp_enabled||0),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}});
   }
   if(method==="POST"&&path==="auth/totp/setup"){assertSameOrigin(req);
    const user=await requireUser(db,req);
    if(user.role!=="admin"&&user.role!=="attendance_operator")throw new ApiError(403,"Authenticator enrollment is required only for Admin and Attendance Operator accounts.");
    if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Set AUTH_TOTP_ENCRYPTION_KEY in Cloudflare before enrolling an authenticator.");
+   if(Number(user.totp_enabled||0)===1)throw new ApiError(409,"An authenticator is already enabled. Use the documented account recovery process before replacing it.");
    const secret=generateTotpSecret(),encrypted=await encryptTotpSecret(secret,env.AUTH_TOTP_ENCRYPTION_KEY,user.id),now=new Date().toISOString();
    await db.prepare("UPDATE users SET totp_secret_ciphertext=?,totp_secret_iv=?,totp_enabled=0,totp_verified_at=NULL,updated_at=? WHERE id=?").bind(encrypted.ciphertext,encrypted.iv,now,user.id).run();
    const label=encodeURIComponent("Kids World Workforce:"+String(user.login_id||user.email));
