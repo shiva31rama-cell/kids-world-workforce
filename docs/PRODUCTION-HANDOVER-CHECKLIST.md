@@ -21,11 +21,11 @@ Store backups separately from the live Cloudflare account where practical. Restr
 
 ## 3. Secrets and Cloudflare bindings
 
-Verify the Worker has the `DB` D1 binding and `MEDIA` R2 binding configured for the intended production resources.
+Verify the Worker has the `DB` D1 binding and `MEDIA` R2 binding configured for the intended production resources. The current `wrangler.jsonc` contains production bindings only; create separate staging D1/R2 resources and an `env.staging` configuration before attempting a restore rehearsal. Do not reuse production IDs or bucket names for staging.
 
 - `FACE_TEMPLATE_ENCRYPTION_KEY`: base64 encoding of exactly 32 random bytes. Keep it secret and backed up.
 - `BOOTSTRAP_SECRET`: use only for first-owner provisioning; remove it after the owner account has been created.
-- Do not store secrets in GitHub source, issue comments, screenshots, chat or the app's client bundle.
+- Do not store secrets in GitHub source, issue comments, screenshots, chat or the app's client bundle. Cloudflare Worker secrets cannot replace an offline key backup; the owner must already possess the original `FACE_TEMPLATE_ENCRYPTION_KEY` in an approved secret manager. If the original value is lost, do not rotate it casually because existing face descriptors will no longer decrypt.
 - Confirm R2 is private. Public object listing or public access to employee photographs/documents is not acceptable.
 
 ## 4. Database rollout
