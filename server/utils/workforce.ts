@@ -60,7 +60,7 @@ export function generateTotpSecret():string {
 }
 function decodeBase32(value:string):Uint8Array {
  const clean=value.toUpperCase().replace(/=+$/,"").replace(/\s/g,"");
- let buffer=0,bits=0,out:number[]=[];
+ let buffer=0,bits=0;const out:number[]=[];
  for(const char of clean){const index=TOTP_BASE32.indexOf(char);if(index<0)throw new ApiError(400,"Stored authenticator secret is invalid.");buffer=(buffer<<5)|index;bits+=5;if(bits>=8){out.push((buffer>>(bits-8))&255);bits-=8;}}
  return new Uint8Array(out);
 }
@@ -82,7 +82,7 @@ export async function decryptTotpSecret(ciphertext:string,ivValue:string,encrypt
 }
 async function totpAt(secret:string,epochMs:number):Promise<string>{
  const key=await crypto.subtle.importKey("raw",decodeBase32(secret),{name:"HMAC",hash:"SHA-1"},false,["sign"]);
- let counter=BigInt(Math.floor(epochMs/30000)),message=new Uint8Array(8);
+ let counter=BigInt(Math.floor(epochMs/30000));const message=new Uint8Array(8);
  for(let i=7;i>=0;i--){message[i]=Number(counter&255n);counter>>=8n;}
  const digest=new Uint8Array(await crypto.subtle.sign("HMAC",key,message)),offset=digest[digest.length-1]&15;
  const binary=((digest[offset]&127)<<24)|(digest[offset+1]<<16)|(digest[offset+2]<<8)|digest[offset+3];
