@@ -26,6 +26,7 @@ This file describes the current source in `feature/production-hardening`. A sour
 
 ## Important limitations
 
+- Admin time corrections and approved employee attendance-correction requests that add a previously missing checkout mark it as manual, preserve the correction reason and keep GPS fields NULL; changing or clearing an existing checkout preserves or clears its provenance consistently.
 - Manual attendance is a controlled exception path, not equivalent to biometric/GPS verification. It is restricted to Admin or the branch-granted attendance operator, requires a reason, records the actor and is visibly labelled Manual · no GPS. Keep the signed paper register or other business evidence as the source of truth for exceptional entries.
 
 - Browser-side liveness signals are not a security boundary. A modified client or direct API caller with an authorized Admin session may bypass them.
@@ -44,7 +45,7 @@ This file describes the current source in `feature/production-hardening`. A sour
 - Attendance cleanup does not provide a complete D1/R2 backup or restore.
 - Activity export covers the recent API result window (currently up to 250 events), not a full database backup.
 - Admins can directly correct check-in/check-out times with a reason and audit trail. Employees can now request time corrections through the approval workflow; branch-transfer and payroll-reconciliation correction flows remain incomplete.
-- CI now runs D1 migration application, TypeScript project checks, focused unit tests (including request-body caps, timezone/geofence rules and biometric crypto), production build and lint. Route-level integration, browser end-to-end and real-device suites are still incomplete.
+- CI now runs D1 migration application, TypeScript project checks, focused unit tests (including request-body caps, timezone/geofence rules and biometric crypto), production build and lint. Route-level integration and browser end-to-end suites are still incomplete; actual Cloudflare staging and Android device validation are required.
 - The product currently supports exactly two fixed branch workspaces. It does not yet support arbitrary workplace counts, certified offline mode, background mobile scanning, overnight shifts, breaks, split shifts or statutory/full payroll processing.
 
 ## Biometric model integration status
@@ -87,7 +88,7 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Verification status
 
-- GitHub Actions runs 52084422357 and 52084426601 passed on current branch head `c924e76ab1abd282e8b00acca5ae08023f6c1e1b`: dependency installation, D1 migrations through 0016, TypeScript, all 40 unit tests, production build and ESLint.
+- GitHub Actions runs 52084921476 and 52084930446 passed on code commit `54fa3333d3304af9bb9042e37455eac038cfb885`: dependency installation, D1 migrations through 0016, TypeScript, all 42 unit tests, production build and ESLint.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
