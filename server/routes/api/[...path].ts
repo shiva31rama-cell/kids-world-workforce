@@ -484,7 +484,7 @@ export default defineHandler(async(event:any)=>{
    await requireAttendanceOperator(db,user,branchId);
    const eventId=text(parts[2],100);
    if(!eventId)throw new ApiError(400,"An attendance event reference is required.");
-   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ad.id attendance_id FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date WHERE ae.id=? AND e.branch_id=? AND ae.branch_id=? AND ad.branch_id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId,branchId,branchId,branchId).first();
+   const row=await db.prepare("SELECT ae.id event_id,ae.event_type,ae.work_date,ae.occurred_at,ae.accuracy_meters,ae.distance_meters,ae.actor_user_id,e.employee_code,e.full_name,ac.id attendance_id,ac.cycle_number FROM attendance_events ae JOIN employees e ON e.id=ae.employee_id JOIN attendance_cycles ac ON ac.id=json_extract(ae.metadata_json,'$.cycleId') WHERE ae.id=? AND e.branch_id=? AND ae.branch_id=? AND ac.branch_id=? AND ae.event_type IN ('check_in','check_out') AND json_extract(ae.metadata_json,'$.method')='face-match' LIMIT 1").bind(eventId,branchId,branchId,branchId).first();
    if(!row)throw new ApiError(404,"The face attendance event could not be found in the database.");
    const auditRow=await db.prepare("SELECT id,actor_name,action,created_at FROM audit_events WHERE entity_type='attendance' AND entity_id=? AND actor_user_id=? ORDER BY created_at DESC LIMIT 1").bind(eventId,row.actor_user_id).first();
    if(!auditRow)throw new ApiError(503,"The attendance event exists, but its audit receipt could not be verified.");
@@ -575,15 +575,13 @@ export default defineHandler(async(event:any)=>{
     return json({matched:false,reason:"The two closest employee matches are too similar to identify safely. Do not record attendance; move other people out of the camera view and retry.",topSimilarity:best.bestSimilarity,secondSimilarity:second.bestSimilarity,matchMargin:margin,gps});
    }
 
-   // Decide the event separately for each identified employee. A person with no
-   // check-in gets check-in; a checked-in person without checkout gets checkout.
-   // The one-use challenge preserves this decision until operator confirmation.
+   // Determine the next legal event from the cycle ledger and branch-specific limits.
    const workDate=todayInZone(loc.s.timezone||"Asia/Kolkata");
-   const attendanceState=await db.prepare("SELECT check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(best.employee.id,workDate,branchId).first();
-   const kind: "check_in"|"check_out"|null = !attendanceState?.check_in_at
-    ? "check_in"
-    : !attendanceState.check_out_at ? "check_out" : null;
-   if(!kind)return json({matched:false,reasonCode:"already_complete",reason:"This employee already has both check-in and check-out recorded for today. No new attendance was recorded.",employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},gps});
+   const cycleState=await db.prepare("SELECT COUNT(*) check_in_count,SUM(CASE WHEN check_out_at IS NOT NULL THEN 1 ELSE 0 END) check_out_count,MAX(CASE WHEN check_out_at IS NULL THEN id END) open_cycle_id FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=?").bind(best.employee.id,branchId,workDate).first();
+   const checkInCount=Number(cycleState?.check_in_count||0),checkOutCount=Number(cycleState?.check_out_count||0);
+   const maxCheckIns=Number(loc.s.max_check_ins_per_day||3),maxCheckOuts=Number(loc.s.max_check_outs_per_day||3);
+   const kind=nextAttendanceAction(checkInCount,checkOutCount,Boolean(cycleState?.open_cycle_id),maxCheckIns,maxCheckOuts);
+   if(!kind)return json({matched:false,reasonCode:"daily_limit_reached",reason:`The configured daily punch limit has been reached (check-ins ${checkInCount}/${maxCheckIns}, check-outs ${checkOutCount}/${maxCheckOuts}). No new attendance was recorded.`,employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},attendanceProgress:{checkInCount,checkOutCount,maxCheckIns,maxCheckOuts},gps});
 
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
    await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
@@ -601,7 +599,7 @@ export default defineHandler(async(event:any)=>{
     // A confirmation response can be lost after D1 has committed the event.
     // Replay the exact event for this one-use challenge rather than creating a
     // second punch or forcing the operator to guess whether it was saved.
-    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ad.id attendance_id,ad.state,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date AND ad.branch_id=ae.branch_id JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND json_extract(ae.metadata_json,'$.challengeId')=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
+    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ac.id attendance_id,ac.state,ac.cycle_number,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_cycles ac ON ac.id=json_extract(ae.metadata_json,'$.cycleId') JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND json_extract(ae.metadata_json,'$.challengeId')=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
     if(!prior)throw new ApiError(409,"This face match was already used, but its attendance event could not be verified. Check the register before retrying.");
     const branchSettings=await db.prepare("SELECT radius_meters,max_accuracy_meters FROM branch_settings WHERE branch_id=?").bind(branchId).first();
     return json({ok:true,event:prior.event_type,attendanceId:prior.attendance_id,eventId:prior.event_id,date:prior.work_date,timestamp:prior.occurred_at,state:prior.state,distanceMeters:Math.round(Number(prior.distance_meters||0)),accuracyMeters:Number(prior.accuracy_meters||0),gps:{latitude:Number(prior.latitude),longitude:Number(prior.longitude),accuracyMeters:Number(prior.accuracy_meters||0),distanceMeters:Math.round(Number(prior.distance_meters||0)),radiusMeters:Number(branchSettings?.radius_meters||100),maxAccuracyMeters:Number(branchSettings?.max_accuracy_meters||35),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:prior.employee_id,employeeCode:prior.employee_code,fullName:prior.full_name,designation:prior.designation}});
