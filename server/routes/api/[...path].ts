@@ -14,7 +14,7 @@ async function settings(db:any,branchId:string){
  return row;
 }
 async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>{
- const requested=(req.headers.get("X-Branch-Id")||"branch-1").trim();
+ const requested=(req.headers.get("X-Branch-Id")||new URL(req.url).searchParams.get("branchId")||"branch-1").trim();
  if(user.role==="attendance_operator"){
   const grant=await db.prepare("SELECT branch_1_access,branch_2_access FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL").bind(user.id).first();
   const allowed=requested==="branch-1"?grant?.branch_1_access===1:requested==="branch-2"?grant?.branch_2_access===1:false;
