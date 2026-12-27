@@ -62,9 +62,8 @@ export async function api<T = any>(path: string, options: ApiRequestInit = {}): 
     controller.abort();
   }, timeoutMs);
 
-  let response: Response;
   try {
-    response = await fetch("/api/" + normalizedPath, {
+    const response = await fetch("/api/" + normalizedPath, {
       ...requestOptions,
       method,
       headers,
@@ -72,7 +71,29 @@ export async function api<T = any>(path: string, options: ApiRequestInit = {}): 
       credentials: "same-origin",
       cache: "no-store",
     });
-  } catch {
+
+    const type = response.headers.get("Content-Type") || "";
+    let payload: any = null;
+    if (type.toLowerCase().includes("application/json")) {
+      try {
+        payload = await response.json();
+      } catch {
+        if (timedOut || controller.signal.aborted) {
+          throw new ApiError(408, timeoutMessage(method, true));
+        }
+        throw new ApiError(
+          502,
+          "The server returned an unreadable response. Refresh the register before repeating the action.",
+        );
+      }
+    }
+
+    if (!response.ok) {
+      throw new ApiError(response.status, payload?.error || "The request could not be completed.");
+    }
+    return payload as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     if (timedOut) throw new ApiError(408, timeoutMessage(method, true));
     if (callerSignal?.aborted) throw new ApiError(499, "The request was cancelled.");
     throw new ApiError(0, timeoutMessage(method, false));
@@ -80,27 +101,6 @@ export async function api<T = any>(path: string, options: ApiRequestInit = {}): 
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
     callerSignal?.removeEventListener("abort", abortFromCaller);
   }
-
-  const type = response.headers.get("Content-Type") || "";
-  let payload: any = null;
-  if (type.toLowerCase().includes("application/json")) {
-    try {
-      payload = await response.json();
-    } catch {
-      if (timedOut || controller.signal.aborted) {
-        throw new ApiError(408, timeoutMessage(method, true));
-      }
-      throw new ApiError(
-        502,
-        "The server returned an unreadable response. Refresh the register before repeating the action.",
-      );
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(response.status, payload?.error || "The request could not be completed.");
-  }
-  return payload as T;
 }
 
 export function jsonBody(value: unknown) {
