@@ -63,7 +63,9 @@ async function makeEmployeeCode(db:any,branchId:string){
  if(!branchKey)throw new ApiError(400,"Choose a valid branch before generating an employee login ID.");
  const pattern="KW-"+branchKey+"-[0-9]*";
  const row=await db.prepare("SELECT MAX(CAST(SUBSTR(employee_code,7) AS INTEGER)) AS last_code FROM employees WHERE employee_code GLOB ?").bind(pattern).first();
- return "KW-"+branchKey+"-"+String(Number(row?.last_code||0)+1).padStart(3,"0");
+ const next=Number(row?.last_code||0)+1;
+ if(next>999)throw new ApiError(409,"This branch has reached its 999 employee login-ID limit.");
+ return "KW-"+branchKey+"-"+String(next).padStart(3,"0");
 }
 
 function validTimeOfDay(value:string):boolean{
@@ -364,17 +366,17 @@ export default defineHandler(async(event:any)=>{
   if(method==="POST"&&path==="employees"){
    requireAdmin(user);
    const b=await readJson<any>(req),requestedCode=text(b.employeeCode,24).toUpperCase(),name=text(b.fullName,120),email=text(b.email,254).toLowerCase(),phone=text(b.phone,30),address=text(b.address??"",500),designation=text(b.designation,80)||"Employee",joined=text(b.joinedOn,10),dailyWage=Number(b.dailyWage??0),status=text(b.status??"active",16),assignedBranchId=text(b.branchId,80),staffCategory=text(b.staffCategory??"service",20),staffSubcategory=text(b.staffSubcategory??"",20),employmentType=text(b.employmentType??"full_time",20),shiftStartOverride=b.shiftStartOverride?text(b.shiftStartOverride,5):null,shiftEndOverride=b.shiftEndOverride?text(b.shiftEndOverride,5):null,lateDeductionOverride=b.lateDeductionOverride===null||b.lateDeductionOverride===""||b.lateDeductionOverride===undefined?null:Math.round(Number(b.lateDeductionOverride)*100);
-   if(name.length<2||!validEmail(email)||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
+   if(name.length<2||(email&&!validEmail(email))||phone.replace(/\D/g,"").length<7||!validDate(joined)||!Number.isFinite(dailyWage)||dailyWage<0||dailyWage>10000000||!["active","inactive"].includes(status))throw new ApiError(400,"Enter valid employee details, Active/Inactive status and a daily wage between ₹0 and ₹10,000,000.");
    if(!["girls","supervisor","manager","service"].includes(staffCategory)||!["","housekeeping","security","maintenance"].includes(staffSubcategory)||(!["","service"].includes(staffCategory)&&staffSubcategory!=="")||!["full_time","part_time"].includes(employmentType))throw new ApiError(400,"Choose a valid staff category, service subcategory and employment type.");
    if((shiftStartOverride&&!validTimeOfDay(shiftStartOverride))||(shiftEndOverride&&!validTimeOfDay(shiftEndOverride))||Boolean(shiftStartOverride)!==Boolean(shiftEndOverride))throw new ApiError(400,"Enter both a valid employee shift start and end time, or leave both blank.");
    if(lateDeductionOverride!==null&&(!Number.isSafeInteger(lateDeductionOverride)||lateDeductionOverride<0||lateDeductionOverride>100000000))throw new ApiError(400,"Late deduction must be between ₹0 and ₹1,000,000.");
    if(!assignedBranchId)throw new ApiError(400,"Choose Branch 1 or Branch 2 before registering the employee.");
    const assignedBranch=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(assignedBranchId).first();if(!assignedBranch)throw new ApiError(400,"Choose a valid active branch for this employee.");
    if(requestedCode&&!/^[A-Z0-9-]{3,24}$/.test(requestedCode))throw new ApiError(400,"Employee ID must contain 3–24 letters, numbers or hyphens.");
-   const code=requestedCode||await makeEmployeeCode(db,assignedBranchId),dailyWagePaise=Math.round(dailyWage*100);
+   const code=requestedCode||await makeEmployeeCode(db,assignedBranchId),loginEmail=email||("employee-"+code.toLowerCase()+"@accounts.kidsworld.invalid"),dailyWagePaise=Math.round(dailyWage*100);
    const [existingEmployeeEmail,existingUserEmail,existingCode]=await Promise.all([
-    db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
-    db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(email).first(),
+    db.prepare("SELECT id FROM employees WHERE lower(email)=lower(?) LIMIT 1").bind(loginEmail).first(),
+    db.prepare("SELECT id FROM users WHERE lower(email)=lower(?) LIMIT 1").bind(loginEmail).first(),
     db.prepare("SELECT id FROM employees WHERE employee_code=? LIMIT 1").bind(code).first()
    ]);
    if(existingEmployeeEmail||existingUserEmail)throw new ApiError(409,"This email address is already used by an employee or account. Open the existing employee record to edit it, or use a different email address.");
@@ -382,11 +384,11 @@ export default defineHandler(async(event:any)=>{
    const pass=await hashPassword(String(b.initialPassword||"")),id=randomId(),uid=randomId(),now=new Date().toISOString();
    try{
     await db.batch([
-     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,branch_id,staff_category,staff_subcategory,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,email,phone,address,designation,joined,dailyWagePaise,status,assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,now),
-     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,?,1,?,?)").bind(uid,id,email,name,code,pass,status==="active"?1:0,now,now),
+     db.prepare("INSERT INTO employees(id,employee_code,full_name,email,phone,address,designation,joined_on,daily_wage_paise,status,branch_id,staff_category,staff_subcategory,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,code,name,loginEmail,phone,address,designation,joined,dailyWagePaise,status,assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverride,now,now),
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,'employee',?,?,?,1,?,?)").bind(uid,id,loginEmail,name,code,pass,status==="active"?1:0,now,now),
       db.prepare("INSERT INTO employee_branch_history(id,employee_id,from_branch_id,to_branch_id,changed_by,changed_at) VALUES(?,?,NULL,?,?,?)").bind(randomId(),id,assignedBranchId,user.id,now),
       db.prepare("INSERT INTO employee_wage_history(id,employee_id,branch_id,daily_wage_paise,effective_from,created_by,created_at) VALUES(?,?,?,?,?,?,?)").bind(randomId(),id,assignedBranchId,dailyWagePaise,joined,user.id,now),
-      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee registered','employee',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,email,branchId:assignedBranchId}),now,assignedBranchId)
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee registered','employee',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({employeeCode:code,hasPersonalEmail:Boolean(email),branchId:assignedBranchId}),now,assignedBranchId)
     ]);
    }catch(error){
     if(error instanceof Error&&/UNIQUE constraint failed: (employees|users)\.(email|employee_code)/i.test(error.message)){
@@ -394,7 +396,7 @@ export default defineHandler(async(event:any)=>{
     }
     throw error;
    }
-   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email,phone,address,designation,joinedOn:joined,dailyWagePaise,status,branchId:assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverridePaise:lateDeductionOverride,userId:uid},initialPasswordMustBeChanged:true},201);
+   return json({ok:true,employee:{id,employeeCode:code,fullName:name,email:email||null,phone,address,designation,joinedOn:joined,dailyWagePaise,status,branchId:assignedBranchId,staffCategory,staffSubcategory,employmentType,shiftStartOverride,shiftEndOverride,lateDeductionOverridePaise:lateDeductionOverride,userId:uid},initialPasswordMustBeChanged:true},201);
   }
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="face-template"&&method==="POST"){
    requireAdmin(user);
