@@ -137,9 +137,18 @@ export function branchForWorkDate(employee:{branch_id?:string|null},history:Arra
 export function hasConfiguredWorkplaceLocation(settings:{latitude?:unknown;longitude?:unknown}|null|undefined):boolean{
  return typeof settings?.latitude==="number"&&Number.isFinite(settings.latitude)&&typeof settings?.longitude==="number"&&Number.isFinite(settings.longitude);
 }
-export function canAccessEmployeeFile(role:"admin"|"employee",requestingEmployeeId:string|null|undefined,targetEmployeeId:string|null|undefined,targetBranchId:string|null|undefined,activeBranchId:string):boolean{
+export function canAccessEmployeeFile(
+ role:"admin"|"employee",
+ requestingEmployeeId:string|null|undefined,
+ targetEmployeeId:string|null|undefined,
+ targetBranchId:string|null|undefined,
+ activeBranchId:string,
+ branchOperatorProfileAccess=false,
+ purpose="",
+):boolean{
  if(!targetEmployeeId||!targetBranchId||!activeBranchId||targetBranchId!==activeBranchId)return false;
- return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId);
+ return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId)
+  ||(role==="employee"&&branchOperatorProfileAccess&&purpose==="profile");
 }
 export function haversineMeters(a:number,b:number,c:number,d:number){const r=(x:number)=>x*Math.PI/180;const dl=r(c-a),dn=r(d-b);const z=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 6371000*2*Math.atan2(Math.sqrt(z),Math.sqrt(1-z));}
 export type GeofenceDecision={allowed:true}|{allowed:false;reason:"poor_accuracy"|"outside"|"uncertain"|"invalid"};
