@@ -30,14 +30,17 @@ async function requireAttendanceOperator(db:any,user:any,branchId:string){
  const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
  if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
 }
-async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
+async function listEmployeeMediaKeys(bucket:any,employeeId:string,maxObjects=200):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
  const keys=new Set<string>();
  for(const prefix of prefixes){
   let cursor:string|undefined;
   do{
-   const page=await bucket.list({prefix,limit:1000,...(cursor?{cursor}:{})});
-   for(const object of page.objects||[])if(object.key)keys.add(String(object.key));
+   const page=await bucket.list({prefix,limit:Math.min(100, maxObjects+1-keys.size),...(cursor?{cursor}:{})});
+   for(const object of page.objects||[])if(object.key){
+    keys.add(String(object.key));
+    if(keys.size>maxObjects)throw new ApiError(413,"This employee has more than 200 private media objects. Permanent deletion is paused to keep the request bounded; contact the system administrator to review the media inventory.");
+   }
    cursor=page.truncated&&page.cursor?String(page.cursor):undefined;
   }while(cursor);
  }
