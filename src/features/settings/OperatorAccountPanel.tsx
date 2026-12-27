@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, KeyRound, RefreshCw, ShieldCheck, UserPlus, XCircle } from "lucide-react";
+import { Copy, RefreshCw, ShieldCheck, UserPlus, XCircle } from "lucide-react";
 import { api, jsonBody } from "@/lib/api";
 import { Notice, field, button, outline, card } from "@/components/workforce/primitives";
 
@@ -27,7 +27,7 @@ export function OperatorAccountPanel({onNotice}:{onNotice:(message:string)=>void
     setLoading(true);
     try{
       const result=await api<any>("operators");
-      setOperator(result.operator||null);
+      setOperator(result.operator||null);if(result.operator){setBranch1(Boolean(result.operator.branch1Access));setBranch2(Boolean(result.operator.branch2Access));}
     }catch(e){
       setError(e instanceof Error?e.message:"Operator account could not be loaded.");
     }finally{setLoading(false);}
