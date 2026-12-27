@@ -48,8 +48,6 @@ export async function api<T = any>(path: string, options: ApiRequestInit = {}): 
   const { timeoutMs: _timeoutOverride, signal: callerSignal, ...requestOptions } = options;
   const controller = new AbortController();
   let timedOut = false;
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-
   const abortFromCaller = () => controller.abort(callerSignal?.reason);
   if (callerSignal?.aborted) {
     abortFromCaller();
@@ -57,7 +55,7 @@ export async function api<T = any>(path: string, options: ApiRequestInit = {}): 
     callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
   }
 
-  timeoutHandle = setTimeout(() => {
+  const timeoutHandle = setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, timeoutMs);
