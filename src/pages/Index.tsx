@@ -151,7 +151,7 @@ export default function Index() {
       let result:any=null;
       if(page==="Overview"&&user.role==="admin"){const [dashboard,team]=await Promise.all([api<any>("dashboard"),api<any>("employees")]);const metrics=dashboard.metrics||{};result={...dashboard,metrics:{totalEmployees:Number(metrics.totalEmployees||0),present:Number(metrics.present||0),checkedOut:Number(metrics.checkedOut||0),onLeave:Number(metrics.onLeave||0),notCheckedIn:Number(metrics.notCheckedIn||0),pendingRequests:Number(metrics.pendingRequests||0)},attendance:Array.isArray(dashboard.attendance)?dashboard.attendance:[],activity:Array.isArray(dashboard.activity)?dashboard.activity:[],team:Array.isArray(team.employees)?team.employees:[]};}
       else if(page==="Employees"||page==="Team Directory")result=await api("employees");
-      else if(page==="Attendance")result=await api("attendance?date="+encodeURIComponent(date));
+      else if(page==="Attendance")result=await api("attendance?date="+encodeURIComponent(date)+((user.role==="admin"||user.canOperateAttendance)?"&roster=1":""));
       else if(page==="My Attendance"){
         const [attendanceResult,reportResult]=await Promise.all([
           api<any>("attendance?date="+encodeURIComponent(date)),
