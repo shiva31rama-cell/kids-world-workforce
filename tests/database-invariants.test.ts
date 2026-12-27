@@ -10,7 +10,7 @@ function migratedDatabase(): DatabaseSync {
   const migrations = readdirSync(migrationDirectory)
     .filter((name) => /^\d{4}_.+\.sql$/.test(name))
     .sort();
-  assert.equal(migrations.length, 15, "The complete migration chain through 0015 must be present.");
+  assert.equal(migrations.length, 16, "The complete migration chain through 0016 must be present.");
   for (const migration of migrations) {
     db.exec(readFileSync(new URL("../migrations/" + migration, import.meta.url), "utf8"));
   }
@@ -108,6 +108,84 @@ test("media cleanup outbox survives employee-row deletion for retry after R2 fai
     assert.equal(pending?.storage_key, "face-samples/employee-already-purged/left.webp");
     assert.equal(pending?.attempts, 0);
     assert.equal(pending?.completed_at, null);
+  } finally {
+    db.close();
+  }
+});
+
+test("manual attendance stores no fabricated GPS and requires a reason", () => {
+  const db = migratedDatabase();
+  try {
+    addUser(db, "admin-manual", "admin");
+    db.prepare(`
+      INSERT INTO employees(id,employee_code,full_name,email,designation,joined_on,daily_wage_paise,status,created_at,updated_at,branch_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    `).run(
+      "manual-employee",
+      "KW-9002",
+      "Manual Employee",
+      "manual@example.test",
+      "Staff",
+      "2026-01-01",
+      100000,
+      "active",
+      "2026-12-27T08:00:00.000Z",
+      "2026-12-27T08:00:00.000Z",
+      "branch-1",
+    );
+
+    db.prepare(`
+      INSERT INTO attendance_days(
+        id,employee_id,branch_id,work_date,state,check_in_at,
+        check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,
+        check_in_method,check_in_manual_reason,created_at,updated_at
+      ) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,'manual',?,?,?)
+    `).run(
+      "manual-attendance",
+      "manual-employee",
+      "branch-1",
+      "2026-12-27",
+      "present",
+      "2026-12-27T09:00:00.000Z",
+      "Camera unavailable; paper register verified by operator.",
+      "2026-12-27T09:01:00.000Z",
+      "2026-12-27T09:01:00.000Z",
+    );
+
+    const manualIn = db.prepare("SELECT check_in_method,check_in_manual_reason,check_in_latitude,check_in_longitude FROM attendance_days WHERE id=?").get("manual-attendance");
+    assert.equal(manualIn?.check_in_method, "manual");
+    assert.equal(manualIn?.check_in_latitude, null);
+    assert.equal(manualIn?.check_in_longitude, null);
+    assert.match(String(manualIn?.check_in_manual_reason), /paper register/);
+
+    assert.throws(
+      () => db.prepare("UPDATE attendance_days SET check_in_latitude=17.0 WHERE id=?").run("manual-attendance"),
+      /CHECK constraint failed/,
+    );
+
+    db.prepare(`
+      UPDATE attendance_days
+      SET check_out_at=?,check_out_method='manual',check_out_manual_reason=?
+      WHERE id=? AND check_out_at IS NULL
+    `).run(
+      "2026-12-27T18:00:00.000Z",
+      "GPS was unavailable; closing time confirmed by branch operator.",
+      "manual-attendance",
+    );
+    const manualOut = db.prepare("SELECT check_out_method,check_out_manual_reason,check_out_latitude FROM attendance_days WHERE id=?").get("manual-attendance");
+    assert.equal(manualOut?.check_out_method, "manual");
+    assert.equal(manualOut?.check_out_latitude, null);
+    assert.match(String(manualOut?.check_out_manual_reason), /GPS was unavailable/);
+
+    assert.throws(
+      () => db.prepare(`
+        INSERT INTO attendance_days(
+          id,employee_id,branch_id,work_date,state,check_in_at,
+          check_in_method,check_in_manual_reason,created_at,updated_at
+        ) VALUES('bad-manual','manual-employee','branch-1','2026-12-28','present','2026-12-28T09:00:00.000Z','manual','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+      `).run(),
+      /CHECK constraint failed/,
+    );
   } finally {
     db.close();
   }
