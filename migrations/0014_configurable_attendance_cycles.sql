@@ -20,10 +20,10 @@ CREATE TABLE IF NOT EXISTS attendance_cycles (
   cycle_number INTEGER NOT NULL CHECK(cycle_number BETWEEN 1 AND 20),
   state TEXT NOT NULL CHECK(state IN ('present','late')),
   check_in_at TEXT NOT NULL,
-  check_in_latitude REAL NOT NULL,
-  check_in_longitude REAL NOT NULL,
-  check_in_accuracy REAL NOT NULL,
-  check_in_distance_meters REAL NOT NULL,
+  check_in_latitude REAL,
+  check_in_longitude REAL,
+  check_in_accuracy REAL,
+  check_in_distance_meters REAL,
   check_in_evidence_key TEXT,
   check_in_actor_user_id TEXT REFERENCES users(id),
   check_out_at TEXT,
@@ -76,7 +76,8 @@ SELECT
     ORDER BY ev.occurred_at DESC LIMIT 1),
   a.created_at,
   a.updated_at
-FROM attendance_days a;
+FROM attendance_days a
+WHERE a.check_in_at IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_cycles_one_open_per_employee_day
   ON attendance_cycles(employee_id, branch_id, work_date)
