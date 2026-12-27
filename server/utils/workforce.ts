@@ -14,6 +14,31 @@ export const ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY = `SELECT id,employee_code,full_
 FROM employees
 WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL`;
 
+/** Atomically consume a one-use face challenge only while its employee and attendance state are eligible. */
+export const CONSUME_FACE_ATTENDANCE_CHALLENGE_SQL = `UPDATE face_scan_challenges
+SET used_at=?
+WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? AND event_type=?
+  AND EXISTS (
+    SELECT 1 FROM employees e
+    WHERE e.id=face_scan_challenges.employee_id
+      AND e.branch_id=face_scan_challenges.branch_id
+      AND e.status='active' AND e.deleted_at IS NULL
+  )
+  AND (
+    (event_type='check_in' AND NOT EXISTS (
+      SELECT 1 FROM attendance_days d
+      WHERE d.employee_id=face_scan_challenges.employee_id
+        AND d.branch_id=face_scan_challenges.branch_id AND d.work_date=?
+    ))
+    OR
+    (event_type='check_out' AND EXISTS (
+      SELECT 1 FROM attendance_days d
+      WHERE d.employee_id=face_scan_challenges.employee_id
+        AND d.branch_id=face_scan_challenges.branch_id AND d.work_date=?
+        AND d.check_in_at IS NOT NULL AND d.check_out_at IS NULL
+    ))
+  )`;
+
 export function getEnv(event:any):AppEnv {
  const env=event?.req?.runtime?.cloudflare?.env ?? event?.context?.cloudflare?.env;
  if(!env) throw new ApiError(503,"Cloudflare runtime bindings are unavailable. Check the Nitro Cloudflare configuration.");
