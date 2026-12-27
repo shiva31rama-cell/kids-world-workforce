@@ -78,9 +78,8 @@ export async function api<T = any>(path: string, options: ApiRequestInit = {}): 
       try {
         payload = await response.json();
       } catch {
-        if (timedOut || controller.signal.aborted) {
-          throw new ApiError(408, timeoutMessage(method, true));
-        }
+        if (callerSignal?.aborted) throw new ApiError(499, "The request was cancelled.");
+        if (timedOut) throw new ApiError(408, timeoutMessage(method, true));
         throw new ApiError(
           502,
           "The server returned an unreadable response. Refresh the register before repeating the action.",
