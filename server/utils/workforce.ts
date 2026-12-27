@@ -98,7 +98,7 @@ function unb64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 export async function insertInitialAdmin(db:any,id:string,email:string,name:string,passwordHash:string,now:string):Promise<boolean>{
  // SQLite evaluates NOT EXISTS and performs this INSERT as one write statement.
  // This is safe against concurrent first-owner bootstrap requests.
- const result=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,passwordHash,now,now).run();
+ const result=await db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) SELECT ?,NULL,?,?,'admin','KW-ADMIN-001',?,1,0,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='admin')").bind(id,email,name,passwordHash,now,now).run();
  return result?.meta?.changes===1;
 }
 export async function hashPassword(password:string){
