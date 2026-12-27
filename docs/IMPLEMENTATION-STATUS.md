@@ -142,3 +142,5 @@ The branch `feature/workforce-requirements-implementation` contains these source
 - The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests, context-bound descriptor encryption, salary-advance request approvals, face-challenge idempotency and manual attendance fallback additionally require migrations 0011 through 0016. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
 - Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
 - Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.
+
+- Migration 0016 classifies a historical punch as `face` only when its same-branch/date/event attendance row explicitly has `metadata_json.method = 'face-match'` and complete GPS fields; otherwise it remains `legacy`. This avoids inventing biometric provenance from GPS coordinates alone.
