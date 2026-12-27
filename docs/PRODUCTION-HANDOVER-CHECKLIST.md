@@ -90,6 +90,10 @@ Verify with test accounts before importing live employees:
 - Restore the backed-up D1, R2 objects and encryption key to staging. Verify profile/document access, face-template decryption and historical reports after restore.
 - Document who is on call for Cloudflare account, deployment, backup and incident response.
 
+## 10. Same-day go-live window
+
+Use `docs/GO-LIVE-WINDOW.md` to run a 180-minute staged release rehearsal. If the backup, restore, physical branch, device, biometric or owner-acceptance gates cannot be completed inside the window, **do not replace the existing attendance register today**. Keep the app in staging/pilot until those gates pass. A deadline does not justify skipping a backup or applying migrations to an unverified database.
+
 ## 10. Release decision
 
 Production handover is approved only when:
