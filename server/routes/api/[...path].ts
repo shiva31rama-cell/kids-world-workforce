@@ -735,19 +735,46 @@ export default defineHandler(async(event:any)=>{
    const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":isFaceSample?"face-samples/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
    await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,branchId,purpose,...(isFaceSample?{viewType}:{}),uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
    if(purpose==="profile"){
-    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
-    await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=? AND branch_id=?").bind(key,now,employeeId,branchId).run();
-    if(previous?.profile_image_key&&previous.profile_image_key!==key){
-     const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
-     await db.batch([
-      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
-      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
-      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
-     ]);
-     for(const sample of oldSamples.results||[])if(sample.storage_key){try{await env.MEDIA.delete(String(sample.storage_key));}catch(error){console.error("Replaced profile face sample cleanup failed",sample.storage_key,error);}}
+    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(employeeId,branchId).first();
+    const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
+    const cleanupKeys=new Set<string>();
+    if(previous?.profile_image_key)cleanupKeys.add(String(previous.profile_image_key));
+    for(const sample of oldSamples.results||[])if(sample.storage_key)cleanupKeys.add(String(sample.storage_key));
+    const statements:any[]=[
+     db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(key,now,employeeId,branchId),
+     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(employeeId,employeeId,branchId,key),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(employeeId,employeeId,branchId,key),
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(employeeId,employeeId,branchId,key)
+    ];
+    for(const oldKey of cleanupKeys){
+     statements.push(db.prepare("INSERT OR IGNORE INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(randomId(),branchId,employeeId,oldKey,user.id,now,employeeId,branchId,key));
+    }
+    let results:any[];
+    try{
+     results=await db.batch(statements);
+    }catch(error){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached profile image cleanup failed",key,cleanupError);}
+     throw error;
+    }
+    if(results[0]?.meta?.changes!==1){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached profile image cleanup failed",key,cleanupError);}
+     throw new ApiError(409,"The employee changed branch or was moved to Trash during upload. The new profile image was not attached; refresh and retry.");
+    }
+    if(cleanupKeys.size)await processMediaCleanupJobs(db,env.MEDIA,branchId,25);
+   }
+   if(isDocument){
+    let result:any;
+    try{
+     result=await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now,employeeId,branchId).run();
+    }catch(error){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached employee document cleanup failed",key,cleanupError);}
+     throw error;
+    }
+    if(result.meta?.changes!==1){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached employee document cleanup failed",key,cleanupError);}
+     throw new ApiError(409,"The employee changed branch or was moved to Trash during upload. The document was not attached; refresh and retry.");
     }
    }
-   if(isDocument)await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now).run();
    await audit(db,user,isDocument?"Employee document uploaded":"Private image uploaded",isDocument?"employee_document":"file",key,{purpose,employeeId,bytes:file.size});
    return json({ok:true,key,purpose,sizeBytes:file.size},201);
   }
