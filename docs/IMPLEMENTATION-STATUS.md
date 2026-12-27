@@ -88,7 +88,9 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 ## Verification status
 
-- GitHub Actions runs 52085285492 and 52085289644 passed on code commit `87bb8705c1d3b48d6a21e5b9b6d64a5715fbbf69`: dependency installation, D1 migrations through 0016, TypeScript, all 42 unit tests, production build and ESLint.
+- Current hardening additions: 20s read / 35s write / 90s upload client deadlines with uncertain-write warnings; same-token retry only for idempotent face confirmation; maximum 12 concurrent descriptor decryptions; 25-row challenge pruning; 10-object R2 cleanup batches.
+
+- Earlier code checkpoint `87bb8705c1d3b48d6a21e5b9b6d64a5715fbbf69` passed 42 tests and full CI. Request deadlines, bounded cleanup/decryption, and their follow-up tests have since changed; see current branch CI before release.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
