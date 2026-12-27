@@ -288,6 +288,26 @@ test("GPS permission denial stops the shared monitor and clears its watch", asyn
 });
 
 
+test("Attendance cycles alternate check-in and check-out until branch limits are reached", async () => {
+  const { nextAttendanceAction } = await import("../server/utils/workforce.ts");
+  assert.equal(nextAttendanceAction(0, 0, false, 3, 3), "check_in");
+  assert.equal(nextAttendanceAction(1, 0, true, 3, 3), "check_out");
+  assert.equal(nextAttendanceAction(1, 1, false, 3, 3), "check_in");
+  assert.equal(nextAttendanceAction(2, 1, true, 3, 3), "check_out");
+  assert.equal(nextAttendanceAction(2, 2, false, 3, 3), "check_in");
+  assert.equal(nextAttendanceAction(3, 2, false, 3, 3), null);
+  assert.equal(nextAttendanceAction(2, 2, false, 3, 2), null);
+  assert.equal(nextAttendanceAction(2, 2, true, 3, 2), null);
+});
+
+test("Attendance cycle limit evaluation rejects malformed and out-of-range limits", async () => {
+  const { nextAttendanceAction } = await import("../server/utils/workforce.ts");
+  assert.equal(nextAttendanceAction(-1, 0, false, 3, 3), null);
+  assert.equal(nextAttendanceAction(0, 0, false, 0, 3), null);
+  assert.equal(nextAttendanceAction(0, 0, false, 3, 21), null);
+  assert.equal(nextAttendanceAction(1.5, 0, false, 3, 3), null);
+});
+
 test("Rupee amounts convert to exact integer paise without floating-point drift", () => {
   assert.equal(amountToPaise("1"), 100);
   assert.equal(amountToPaise("1.2"), 120);
