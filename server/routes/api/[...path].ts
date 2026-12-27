@@ -227,8 +227,19 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="auth/me"){
    const u=await getSessionUser(db,req);if(!u)throw new ApiError(401,"You are not signed in.");
    const e=u.employee_id?await db.prepare("SELECT employee_code,designation,phone,joined_on,profile_image_key,branch_id,(SELECT name FROM branches WHERE id=employees.branch_id) branch_name FROM employees WHERE id=?").bind(u.employee_id).first():null;
-   const canOperateAttendance=u.role==="admin"||Boolean(e?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,e.branch_id).first());
-   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId:e?.branch_id||null,branchName:e?.branch_name||null,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),canOperateAttendance:Boolean(canOperateAttendance)}});
+   let branchId=e?.branch_id?String(e.branch_id):null,branchName=e?.branch_name||null,canOperateAttendance=u.role==="admin"||u.role==="attendance_operator";
+   if(u.role==="attendance_operator"){
+    const selected=(req.headers.get("X-Branch-Id")||"branch-1").trim();
+    const access=await db.prepare("SELECT branch_1_access,branch_2_access FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL").bind(u.id).first();
+    const allowed=selected==="branch-1"?access?.branch_1_access===1:selected==="branch-2"?access?.branch_2_access===1:false;
+    if(!allowed)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+    const branch=await db.prepare("SELECT id,name FROM branches WHERE id=? AND is_active=1").bind(selected).first();
+    if(!branch)throw new ApiError(403,"The selected operator branch is not active.");
+    branchId=String(branch.id);branchName=String(branch.name);
+   }else if(u.role==="employee"){
+    canOperateAttendance=Boolean(e?.branch_id&&await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(u.id,e.branch_id).first());
+   }
+   return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId,branchName,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,loginId:u.login_id||e?.employee_code||null,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:(u.role==="admin"||u.role==="attendance_operator")&&!Number(u.totp_enabled||0),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}});
   }
   if(method==="POST"&&path==="auth/change-password"){assertSameOrigin(req);
    const u=await requireUser(db,req),b=await readJson<any>(req),row=await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first();
