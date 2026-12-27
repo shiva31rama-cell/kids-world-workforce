@@ -17,6 +17,8 @@ type SettingsForm = {
   partTimeShiftEnd: string;
   lateGraceMinutes: number;
   lateDeduction: number;
+  maxCheckInsPerDay: number;
+  maxCheckOutsPerDay: number;
 };
 
 export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
@@ -37,6 +39,8 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
     partTimeShiftEnd:data.partTimeShiftEnd||"14:00",
     lateGraceMinutes:Number(data.lateGraceMinutes??10),
     lateDeduction:Number(data.lateDeductionPaise||0)/100,
+    maxCheckInsPerDay:Number(data.maxCheckInsPerDay??3),
+    maxCheckOutsPerDay:Number(data.maxCheckOutsPerDay??3),
   });
   const days=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
   const update=<K extends keyof SettingsForm>(key:K,value:SettingsForm[K])=>setForm(current=>({...current,[key]:value}));
@@ -82,6 +86,8 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
         partTimeShiftEnd:form.partTimeShiftEnd,
         lateGraceMinutes:form.lateGraceMinutes,
         lateDeductionPaise:Math.round(form.lateDeduction*100),
+        maxCheckInsPerDay:form.maxCheckInsPerDay,
+        maxCheckOutsPerDay:form.maxCheckOutsPerDay,
         weeklyHolidays:weekly
       })});
       onSaved();
@@ -167,6 +173,19 @@ export function SettingsPanel({data,onSaved}:{data:any;onSaved:()=>void}) {
           <input type="number" min="0" max="1000000" step="0.01" inputMode="decimal" className={field+" mt-1"} value={form.lateDeduction} onChange={e=>update("lateDeduction",Number(e.target.value))}/>
           <span className="mt-1 block text-xs font-normal leading-5 text-slate-500">Applied only to late attendance days. Employee-specific overrides can be set in their profile. Administrator controlled.</span>
         </label>
+      </div>
+      <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/50 p-4">
+        <p className="text-sm font-bold text-slate-900">Daily attendance cycle limits</p>
+        <p className="mt-1 text-xs leading-5 text-slate-600">Set the maximum check-ins and check-outs per employee for this branch and business date. Events must alternate: check-in, check-out, check-in, check-out. Allowed range: 1–20 each.</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <label className="text-sm font-semibold">Maximum check-ins per day
+            <input name="maxCheckInsPerDay" type="number" min="1" max="20" step="1" className={field+" mt-1"} value={form.maxCheckInsPerDay} onChange={e=>update("maxCheckInsPerDay",Number(e.target.value))} required/>
+          </label>
+          <label className="text-sm font-semibold">Maximum check-outs per day
+            <input name="maxCheckOutsPerDay" type="number" min="1" max="20" step="1" className={field+" mt-1"} value={form.maxCheckOutsPerDay} onChange={e=>update("maxCheckOutsPerDay",Number(e.target.value))} required/>
+          </label>
+        </div>
+        <p className="mt-2 text-[11px] leading-5 text-slate-500">The application will not open a new cycle when the check-out limit is exhausted, so every started cycle can still be closed. Limits are saved separately for Branch 1 and Branch 2.</p>
       </div>
       <div className="mt-4">
         <p className="flex items-center gap-2 text-sm font-semibold"><CalendarDays size={16}/> Weekly off days</p>
