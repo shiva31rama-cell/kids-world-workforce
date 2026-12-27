@@ -83,7 +83,8 @@ async function attendanceRows(db:any,user:any,date:string,branchId:string,timeZo
  }
  return rows.map((row:any)=>{
   const cycles=byEmployeeCycles.get(String(row.employee_id))||[];
-  return {...row,cycles,cycleCount:cycles.length,checkInCount:cycles.length,checkOutCount:cycles.filter((cycle:any)=>Boolean(cycle.check_out_at)).length,hasOpenCycle:cycles.some((cycle:any)=>!cycle.check_out_at)};
+  const totalWorkedMinutes=cycles.reduce((total:number,cycle:any)=>{if(!cycle.check_out_at)return total;const minutes=(Date.parse(String(cycle.check_out_at))-Date.parse(String(cycle.check_in_at)))/60000;return Number.isFinite(minutes)&&minutes>0?total+Math.floor(minutes):total;},0);
+  return {...row,cycles,cycleCount:cycles.length,checkInCount:cycles.length,checkOutCount:cycles.filter((cycle:any)=>Boolean(cycle.check_out_at)).length,hasOpenCycle:cycles.some((cycle:any)=>!cycle.check_out_at),totalWorkedMinutes};
  });
 }
 async function verifyEvidence(env:any,key:string,employeeId:string,purpose:string){
