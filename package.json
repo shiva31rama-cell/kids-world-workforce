@@ -14,7 +14,10 @@
     "db:migrate:local": "pnpm exec wrangler d1 migrations apply kids-world-workforce --local",
     "db:migrate:remote": "pnpm exec wrangler d1 migrations apply kids-world-workforce --remote",
     "typecheck": "tsc -b",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "db:status:staging": "pnpm exec wrangler d1 migrations list kids-world-workforce-staging --remote --config wrangler.staging.jsonc --profile kids-world",
+    "db:migrate:staging": "pnpm exec wrangler d1 migrations apply kids-world-workforce-staging --remote --config wrangler.staging.jsonc --profile kids-world",
+    "deploy:staging": "pnpm build && pnpm exec wrangler deploy --config wrangler.staging.jsonc --profile kids-world"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",
