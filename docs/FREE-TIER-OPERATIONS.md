@@ -55,6 +55,15 @@ Official references:
 - Keep face scan challenges short-lived and delete/expire old challenge rows with a bounded cleanup process.
 - Inspect D1 row-read/write metrics in the Cloudflare dashboard. Rows scanned count toward reads even when only a few rows are returned.
 
+### Request deadlines and bounded background work
+
+- Browser API reads have a 20-second deadline, ordinary writes 35 seconds, and uploads 90 seconds. A timed-out write is an **unknown outcome**, not proof that the server did not commit. The UI message tells the operator to check the register before repeating.
+- Ordinary writes are not automatically retried. The face-confirm route may retry the same one-use confirmation token because the server stores a unique challenge idempotency key and can return the original event.
+- Per face-match request, descriptor decryption is limited to 12 concurrent operations. This bounds Promise fan-out, but the total work still grows with all enrolled employees and must be benchmarked on the actual Free Worker.
+- Expired/used face challenges are pruned in batches of at most 25 when a new match is issued; do not assume the table is cleared in one request.
+- R2 cleanup processes at most 10 queued objects in one request. Older backlog may take multiple Admin visits/maintenance passes to complete; check the pending count rather than reporting that cleanup is finished prematurely.
+- A browser deadline cannot terminate server-side work already accepted by Cloudflare. Always use idempotent server operations and refresh/read back state after an uncertain write.
+
 ### Worker CPU and memory
 
 - Face matching is server-side only for descriptor comparison and encrypted-template decryption; the camera model runs in the browser.
