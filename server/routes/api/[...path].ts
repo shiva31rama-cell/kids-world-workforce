@@ -455,13 +455,17 @@ export default defineHandler(async(event:any)=>{
    if(reason.length<12)throw new ApiError(400,"Enter a correction reason of at least 12 characters.");
    const existing=await db.prepare("SELECT a.id,a.employee_id,a.work_date,a.check_in_at,a.check_out_at,a.state,e.employee_code,e.full_name,e.employment_type,e.shift_start_override FROM attendance_days a JOIN employees e ON e.id=a.employee_id WHERE a.id=? AND e.branch_id=?").bind(attendanceId,branchId).first();
    if(!existing)throw new ApiError(404,"Attendance record was not found.");
+   const cycleRowsResult=await db.prepare("SELECT id,cycle_number,check_in_at,check_out_at FROM attendance_cycles WHERE employee_id=? AND branch_id=? AND work_date=? ORDER BY cycle_number").bind(existing.employee_id,branchId,existing.work_date).all();
+   const cycleRows=cycleRowsResult.results||[];
+   if(!cycleRows.length)throw new ApiError(409,"This attendance record has no cycle ledger. Run the attendance migration reconciliation before correcting it.");
    const hasIn=Object.prototype.hasOwnProperty.call(body,"checkInTime"),hasOut=Object.prototype.hasOwnProperty.call(body,"checkOutTime");
    if(!hasIn&&!hasOut)throw new ApiError(400,"Change the check-in or check-out time.");
    const s=await settings(db,branchId),nowDate=new Date(),now=nowDate.toISOString(),timezone=s?.timezone||"Asia/Kolkata",today=todayInZone(timezone,nowDate);
    const toTimestamp=(value:unknown)=>localDateTimeToIso(String(existing.work_date),String(value),timezone);
    const checkInAt=hasIn?toTimestamp(body.checkInTime):existing.check_in_at;
    const checkOutAt=hasOut?(body.checkOutTime===null||body.checkOutTime===""?null:toTimestamp(body.checkOutTime)):existing.check_out_at;
-   if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(checkInAt))throw new ApiError(400,"Check-out must be later than check-in.");
+   const lastCycle=cycleRows[cycleRows.length-1],firstCycle=cycleRows[0];
+   if(checkOutAt&&Date.parse(checkOutAt)<=Date.parse(String(lastCycle.check_in_at)))throw new ApiError(400,"Check-out must be later than the final cycle check-in.");
    if(existing.work_date>today)throw new ApiError(400,"Future attendance records cannot be corrected.");
    if(existing.work_date===today&&(Date.parse(checkInAt)>nowDate.getTime()||(checkOutAt&&Date.parse(checkOutAt)>nowDate.getTime())))throw new ApiError(400,"A corrected time cannot be in the future.");
    if(checkInAt===existing.check_in_at&&checkOutAt===existing.check_out_at)throw new ApiError(400,"No attendance time has changed.");
@@ -472,10 +476,13 @@ export default defineHandler(async(event:any)=>{
    const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
    const results=await db.batch([
     db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkInAt,state,checkOutAt,now,existing.id,branchId,existing.check_in_at,existing.check_out_at),
-     db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,branchId,existing.work_date,now,user.id,metadata,existing.id,branchId,now,checkInAt,checkOutAt),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,branchId,existing.id,branchId,now,checkInAt,checkOutAt)
+    db.prepare("UPDATE attendance_cycles SET check_in_at=?,state=?,updated_at=? WHERE id=? AND check_in_at=?").bind(checkInAt,state,now,firstCycle.id,firstCycle.check_in_at),
+    db.prepare("UPDATE attendance_cycles SET check_out_at=?,updated_at=? WHERE id=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkOutAt,now,lastCycle.id,lastCycle.check_out_at),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,branchId,existing.work_date,now,user.id,metadata,existing.id,branchId,now,checkInAt,checkOutAt),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,branchId,existing.id,branchId,now,checkInAt,checkOutAt)
    ]);
    if(results[0]?.meta?.changes!==1)throw new ApiError(409,"This attendance record changed during correction. Refresh and try again.");
+   if(results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)throw new ApiError(409,"An attendance cycle changed during correction. Refresh the register and try again.");
    return json({ok:true,attendanceId:existing.id,employeeCode:existing.employee_code,employeeName:existing.full_name,workDate:existing.work_date,before,after,correctedAt:now});
   }
   if(method==="POST"&&(path==="attendance/check-in"||path==="attendance/check-out")){
