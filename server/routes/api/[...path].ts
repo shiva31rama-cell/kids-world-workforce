@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName,nextAttendanceAction } from "../../utils/workforce";
+import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName,nextAttendanceAction,generateTotpSecret,encryptTotpSecret,decryptTotpSecret,verifyTotpCode } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -14,19 +14,32 @@ async function settings(db:any,branchId:string){
  return row;
 }
 async function resolveBranchContext(db:any,user:any,req:Request):Promise<string>{
- if(user.role!=="admin"){
+ const requested=(req.headers.get("X-Branch-Id")||"branch-1").trim();
+ if(user.role==="attendance_operator"){
+  const grant=await db.prepare("SELECT branch_1_access,branch_2_access FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL").bind(user.id).first();
+  const allowed=requested==="branch-1"?grant?.branch_1_access===1:requested==="branch-2"?grant?.branch_2_access===1:false;
+  if(!allowed)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+  const selected=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requested).first();
+  if(!selected)throw new ApiError(400,"Select an active authorized branch workspace.");
+  return String(selected.id);
+ }
+ if(user.role==="employee"){
   const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
   if(!employee?.branch_id)throw new ApiError(409,"Your employee profile has not been assigned to Branch 1 or Branch 2. Ask the administrator to assign a branch.");
   return String(employee.branch_id);
  }
- const requested=(req.headers.get("X-Branch-Id")||"branch-1").trim();
  const selected=await db.prepare("SELECT id FROM branches WHERE id=? AND is_active=1").bind(requested).first();
  if(!selected)throw new ApiError(400,"Select a valid active branch before opening this workspace.");
  return String(selected.id);
 }
 async function requireAttendanceOperator(db:any,user:any,branchId:string){
  if(user.role==="admin")return;
- if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an administrator or the branch's authorized attendance operator can use the scanner.");
+ if(user.role==="attendance_operator"){
+  const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL AND ((?='branch-1' AND branch_1_access=1) OR (?='branch-2' AND branch_2_access=1))").bind(user.id,branchId,branchId).first();
+  if(!grant)throw new ApiError(403,"This operator account is not authorized for the selected branch.");
+  return;
+ }
+ if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an administrator or authorized attendance operator can use the scanner.");
  const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
  if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
 }
