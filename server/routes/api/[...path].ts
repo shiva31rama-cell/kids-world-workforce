@@ -47,7 +47,7 @@ async function listEmployeeMediaKeys(bucket:any,employeeId:string,maxObjects=200
  return Array.from(keys);
 }
 /** Retry branch-scoped R2 deletions recorded transactionally before an employee is moved to Trash. */
-async function processMediaCleanupJobs(db:any,bucket:any,branchId:string,limit=25):Promise<number>{
+async function processMediaCleanupJobs(db:any,bucket:any,branchId:string,limit=10):Promise<number>{
  if(!bucket)return Number((await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL").bind(branchId).first())?.count||0);
  const jobs=await db.prepare("SELECT id,storage_key FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL ORDER BY created_at LIMIT ?").bind(branchId,limit).all();
  for(const job of jobs.results||[]){
@@ -584,14 +584,24 @@ export default defineHandler(async(event:any)=>{
    // Decrypt in parallel to avoid a serial D1/crypto round-trip for every person.
    // A damaged record is skipped; if every record fails, report a key/configuration error.
    let decryptFailures=0;
-   const decoded=await Promise.all(rows.map(async(row:any)=>{
-    try{
-     const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId:String(row.employee_id),modelVersion:String(row.model_version),viewType:row.view_type as "front"|"left"|"right"|"other"},Number(row.encryption_version||1));
-     return {row,face};
-    }catch(error){
-     decryptFailures+=1;
-     console.error("Employee face reference could not be decrypted",row.employee_id,error);
-     return null;
+   // Bound concurrent AES decryptions so a full branch roster does not create
+   // an unbounded crypto/memory spike on a Free-tier Worker.
+   const decoded:Array<{row:any;face:number[]}|null>=new Array(rows.length);
+   let nextDecryptIndex=0;
+   const decryptConcurrency=Math.min(12,rows.length);
+   await Promise.all(Array.from({length:decryptConcurrency},async()=>{
+    while(true){
+     const index=nextDecryptIndex++;
+     if(index>=rows.length)break;
+     const row=rows[index];
+     try{
+      const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId:String(row.employee_id),modelVersion:String(row.model_version),viewType:row.view_type as "front"|"left"|"right"|"other"},Number(row.encryption_version||1));
+      decoded[index]={row,face};
+     }catch(error){
+      decryptFailures+=1;
+      console.error("Employee face reference could not be decrypted",row.employee_id,error);
+      decoded[index]=null;
+     }
     }
    }));
    const usable=decoded.filter(Boolean) as Array<{row:any;face:number[]}>;
@@ -650,7 +660,7 @@ export default defineHandler(async(event:any)=>{
    if(!kind)return json({matched:false,reasonCode:"already_complete",reason:"This employee already has both check-in and check-out recorded for today. No new attendance was recorded.",employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},gps});
 
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE id IN (SELECT id FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL ORDER BY expires_at LIMIT 25)").bind(now.toISOString()).run();
    await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,branch_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employee.id,branchId,user.id,kind,best.bestSimilarity,expiresAt,now.toISOString()).run();
    return json({matched:true,employee:best.employee,eventType:kind,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
@@ -763,7 +773,7 @@ export default defineHandler(async(event:any)=>{
      try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached profile image cleanup failed",key,cleanupError);}
      throw new ApiError(409,"The employee changed branch or was moved to Trash during upload. The new profile image was not attached; refresh and retry.");
     }
-    if(cleanupKeys.size)await processMediaCleanupJobs(db,env.MEDIA,branchId,25);
+    if(cleanupKeys.size)await processMediaCleanupJobs(db,env.MEDIA,branchId,10);
    }
    if(isDocument){
     let result:any;
