@@ -471,13 +471,16 @@ export default defineHandler(async(event:any)=>{
    const employee=await db.prepare("SELECT id,employee_code,full_name,designation,joined_on,status FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first();
    if(!employee)throw new ApiError(404,"Choose an active employee assigned to this branch.");
    if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
-   const eventId=randomId(),recordId=randomId(),metadata=JSON.stringify({method:"manual",reason,operatorId:user.id,branchId});
+   const eventId=randomId(),recordId=randomId();
+   const manualMetadata=(extra:Record<string,unknown>={})=>JSON.stringify({method:"manual",reason,operatorId:user.id,branchId,...extra});
    if(eventType==="check_in"){
     const existing=await db.prepare("SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(employeeId,branchId,day).first();
     if(existing)throw new ApiError(409,"This employee already has an attendance record for today. Use the correction workflow if its time is wrong.");
-    const shiftStartRow=await db.prepare("SELECT employment_type,shift_start_override FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
+    const shiftStartRow=await db.prepare("SELECT employment_type,shift_start_override,late_deduction_override_paise FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
     const shiftStart=String(shiftStartRow?.shift_start_override||(shiftStartRow?.employment_type==="part_time"?branchSettings.part_time_shift_start:branchSettings.full_time_shift_start)||branchSettings.shift_start||"09:00");
     const state=statusForTime(new Date(occurredAt),shiftStart,Number(branchSettings.late_grace_minutes||0),timezone);
+    const capturedLateDeductionPaise=Math.round(Number(shiftStartRow?.late_deduction_override_paise??branchSettings.late_deduction_paise??0));
+    const metadata=manualMetadata({state,shiftStart,lateDeductionPaise:capturedLateDeductionPaise});
     try{
      const results=await db.batch([
       db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,check_in_evidence_key,check_out_at,check_out_latitude,check_out_longitude,check_out_accuracy,check_out_distance_meters,check_out_evidence_key,check_in_method,check_in_manual_reason,check_out_method,check_out_manual_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'manual',?,NULL,NULL,?,?)")
@@ -502,7 +505,7 @@ export default defineHandler(async(event:any)=>{
     db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=NULL,check_out_longitude=NULL,check_out_accuracy=NULL,check_out_distance_meters=NULL,check_out_evidence_key=NULL,check_out_method='manual',check_out_manual_reason=?,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL AND check_in_at<?")
      .bind(occurredAt,reason,nowIso,existing.id,branchId,occurredAt),
     db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_out',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=? AND check_out_method='manual')")
-     .bind(eventId,employeeId,branchId,day,occurredAt,user.id,metadata,existing.id,branchId,occurredAt),
+     .bind(eventId,employeeId,branchId,day,occurredAt,user.id,manualMetadata(),existing.id,branchId,occurredAt),
     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Manual attendance check-out recorded','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_events WHERE id=?)")
      .bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId,employeeCode:employee.employee_code,attendanceId:existing.id,workDate:day,occurredAt,reason,method:"manual"}),nowIso,branchId,eventId)
    ]);
