@@ -68,7 +68,7 @@ Official references:
 - Profile images are compressed in the browser before upload. Face references and supporting documents are private objects, not public URLs.
 - Keep uploads bounded by their per-purpose size limits. Do not upload live attendance frames.
 - Employee Trash writes cleanup jobs to D1 before attempting R2 deletion. Failed R2 deletes remain queued and retry in small batches when Admin opens Trash.
-- Do not enumerate and delete an unlimited number of objects inside one request. Permanent purge is allowed only after the employee is in Trash and the Admin confirms the action.
+- Permanent employee purge is allowed only after the employee is in Trash and the Admin confirms the action. The current inventory step is bounded to 200 objects per employee; larger inventories are rejected before D1 mutation for controlled manual review.
 - Review storage growth, Class A and Class B usage monthly. Define an approved retention period for identity documents, face references, request evidence and attendance data before onboarding real employees.
 
 ## Graceful degradation requirements
