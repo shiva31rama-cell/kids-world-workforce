@@ -11,6 +11,25 @@ UPDATE users
 SET login_id='KW-ADMIN-001'
 WHERE role='admin' AND login_id IS NULL;
 
+-- Re-number already registered employees into branch-coded login IDs.
+-- A temporary unique value avoids collisions while replacing legacy KW-#### codes.
+UPDATE employees
+SET employee_code='KW-MIGRATING-' || id
+WHERE branch_id IN ('branch-1','branch-2');
+
+WITH ranked AS (
+  SELECT id,branch_id,
+    ROW_NUMBER() OVER (PARTITION BY branch_id ORDER BY joined_on,created_at,id) AS sequence_number
+  FROM employees
+  WHERE branch_id IN ('branch-1','branch-2')
+)
+UPDATE employees
+SET employee_code=(
+  SELECT 'KW-' || CASE WHEN ranked.branch_id='branch-1' THEN 'B1' ELSE 'B2' END || '-' || printf('%03d',ranked.sequence_number)
+  FROM ranked WHERE ranked.id=employees.id
+)
+WHERE id IN (SELECT id FROM ranked);
+
 UPDATE users
 SET login_id=(SELECT e.employee_code FROM employees e WHERE e.id=users.employee_id)
 WHERE role='employee' AND employee_id IS NOT NULL AND login_id IS NULL;
