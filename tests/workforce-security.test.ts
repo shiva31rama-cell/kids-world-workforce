@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
+import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson, generateTotpSecret, encryptTotpSecret, decryptTotpSecret, verifyTotpCode } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
@@ -308,6 +308,29 @@ test("Attendance cycle limit evaluation rejects malformed and out-of-range limit
   assert.equal(nextAttendanceAction(1.5, 0, false, 3, 3), null);
   assert.equal(nextAttendanceAction(2, 1, false, 3, 3), null);
   assert.equal(nextAttendanceAction(2, 0, true, 3, 3), null);
+});
+
+test("TOTP setup keys are valid base32 secrets with sufficient entropy", () => {
+  const secret = generateTotpSecret();
+  assert.match(secret, /^[A-Z2-7]{32}$/);
+  assert.notEqual(generateTotpSecret(), secret);
+});
+
+test("TOTP verification accepts the RFC 6238 SHA-1 six-digit vector and rejects invalid codes", async () => {
+  const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  assert.equal(await verifyTotpCode(secret, "287082", 59000), true);
+  assert.equal(await verifyTotpCode(secret, "000000", 59000), false);
+  assert.equal(await verifyTotpCode(secret, "12345", 59000), false);
+});
+
+test("TOTP secrets are encrypted with user-bound AES-GCM context", async () => {
+  const key = Buffer.alloc(32, 42).toString("base64");
+  const secret = generateTotpSecret();
+  const encrypted = await encryptTotpSecret(secret, key, "admin-1");
+  assert.notEqual(encrypted.ciphertext, secret);
+  assert.equal(await decryptTotpSecret(encrypted.ciphertext, encrypted.iv, key, "admin-1"), secret);
+  await assert.rejects(decryptTotpSecret(encrypted.ciphertext, encrypted.iv, key, "admin-2"));
+  await assert.rejects(decryptTotpSecret(encrypted.ciphertext, encrypted.iv, Buffer.alloc(32, 43).toString("base64"), "admin-1"));
 });
 
 test("Rupee amounts convert to exact integer paise without floating-point drift", () => {
