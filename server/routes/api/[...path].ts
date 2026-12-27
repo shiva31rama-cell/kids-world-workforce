@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName,nextAttendanceAction } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -66,13 +66,25 @@ async function attendanceRows(db:any,user:any,date:string,branchId:string,timeZo
  ? "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE (e.branch_id=? OR EXISTS(SELECT 1 FROM employee_branch_history h WHERE h.employee_id=e.id AND (h.from_branch_id=? OR h.to_branch_id=?))) AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
  : "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
  const result=user.role==="admin"?await db.prepare(q).bind(date,branchId,branchId,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
- const rows=result.results||[];
- if(user.role!=="admin"||!rows.length)return rows;
- const ids=rows.map((row:any)=>row.employee_id);
- const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
- const byEmployee=new Map<string,any[]>();
- for(const entry of history.results||[]){const key=String(entry.employee_id);byEmployee.set(key,[...(byEmployee.get(key)||[]),entry]);}
- return rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date,timeZone)===branchId||row.attendance_branch_id===branchId);
+ let rows=result.results||[];
+ if(user.role==="admin"&&rows.length){
+  const ids=rows.map((row:any)=>row.employee_id);
+  const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
+  const byEmployee=new Map<string,any[]>();
+  for(const entry of history.results||[]){const key=String(entry.employee_id);byEmployee.set(key,[...(byEmployee.get(key)||[]),entry]);}
+  rows=rows.filter((row:any)=>branchForWorkDate(row,byEmployee.get(String(row.employee_id))||[],date,timeZone)===branchId||row.attendance_branch_id===branchId);
+ }
+ if(!rows.length)return rows;
+ const cycleRows=await db.prepare("SELECT id,employee_id,cycle_number,state,check_in_at,check_out_at,check_in_accuracy,check_in_distance_meters,check_out_accuracy,check_out_distance_meters FROM attendance_cycles WHERE branch_id=? AND work_date=? ORDER BY employee_id,cycle_number").bind(branchId,date).all();
+ const byEmployeeCycles=new Map<string,any[]>();
+ for(const cycle of cycleRows.results||[]){
+  const key=String(cycle.employee_id);
+  byEmployeeCycles.set(key,[...(byEmployeeCycles.get(key)||[]),cycle]);
+ }
+ return rows.map((row:any)=>{
+  const cycles=byEmployeeCycles.get(String(row.employee_id))||[];
+  return {...row,cycles,cycleCount:cycles.length,checkInCount:cycles.length,checkOutCount:cycles.filter((cycle:any)=>Boolean(cycle.check_out_at)).length,hasOpenCycle:cycles.some((cycle:any)=>!cycle.check_out_at)};
+ });
 }
 async function verifyEvidence(env:any,key:string,employeeId:string,purpose:string){
  if(!env.MEDIA)throw new ApiError(503,"R2 private image storage is not configured.");
