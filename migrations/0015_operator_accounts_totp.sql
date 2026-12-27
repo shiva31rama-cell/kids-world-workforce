@@ -38,6 +38,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_id
   ON users(login_id)
   WHERE login_id IS NOT NULL;
 
+-- Retire legacy employee-linked scanner permissions; the dedicated operator account is now required.
+UPDATE attendance_operator_access
+SET revoked_at=COALESCE(revoked_at,CURRENT_TIMESTAMP)
+WHERE revoked_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS attendance_operator_accounts (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   operator_code TEXT NOT NULL UNIQUE,
