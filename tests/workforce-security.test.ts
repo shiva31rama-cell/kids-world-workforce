@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
+import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, errorResponse, readJson } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
@@ -316,4 +316,22 @@ test("Branch attendance operators may view profile photos only in their own bran
   assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "face-sample"), false);
   assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-3", "branch-2", "branch-1", true, "profile"), false);
   assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", false, "profile"), false);
+});
+
+
+test("Cloudflare resource-limit failures return a recoverable 503 without leaking internals", async () => {
+  const response = errorResponse(new Error("script exceeded CPU time limit"));
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("Retry-After"), "30");
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /Refresh the register before retrying/);
+  assert.doesNotMatch(body.error, /CPU time limit/);
+});
+
+test("unexpected API failures tell operators to verify the register before retrying", async () => {
+  const response = errorResponse(new Error("internal database binding detail"));
+  assert.equal(response.status, 500);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /Check whether the record was saved before repeating/);
+  assert.doesNotMatch(body.error, /database binding detail/);
 });
