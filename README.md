@@ -12,15 +12,22 @@ Employee management and face-based attendance for two isolated branch workspaces
 - Admin-managed employee records: full name, email, phone, designation, joining date, fixed daily rate, initial password, Active/Inactive account status, profile photo and face-matching consent. Status changes enable/disable the linked login and revoke existing sessions.
 - Employee and holiday Trash: move records to Trash, restore employee records with their preserved Active/Inactive status, or permanently purge trashed records. Employee purge removes linked attendance rows/events, leave requests, supporting documents, profile images, evidence files, face templates, scan challenges and QR credentials; a minimal admin deletion audit is retained. The linked login row is anonymised and disabled only where needed to preserve historical foreign-key attribution.
 - Automatic employee IDs (`KW-0001`, `KW-0002`, ...). An employee ID is a record identifier, not an authentication credential.
-- Admin-only central face attendance. Employees can view their own profile, requests and reports; they cannot self-punch.
+- Admin or one branch-authorized attendance operator runs the central face scanner for the selected branch. Employees can view their own profile, requests and reports; ordinary employees cannot self-punch or access a branch-wide roster.
 - Front/rear camera switching, a pre-warmed and browser-cached face engine, 720px descriptor preprocessing, quality-gated 3–5-view face enrollment, a two-blink challenge, browser anti-spoof/liveness signals and per-stage diagnostics.
 - **Current attendance operation:** single-scan mode only. Each scan checks face quality, two blinks, browser liveness signals and workplace GPS, then shows the matched employee and profile photo for explicit operator confirmation. Continuous auto-punch is disabled in the UI until the match threshold is calibrated on real, consented samples from the actual devices.
 - The server identifies against active, enrolled employees in the selected branch and infers the next action from that employee's daily attendance. A one-use, short-lived challenge is bound to the employee, branch and operator. The operator must visually review the match and explicitly confirm; ambiguous, stale, expired, duplicate or failed matches are not punched.
 - Each single scan obtains a fresh high-accuracy GPS fix. The Worker independently checks its timestamp (within 60 seconds), configured accuracy and uncertainty-aware workplace geofence. The continuous-session GPS monitor remains in source but its auto-punch UI is locked pending biometric validation.
 - After a punch, the scanner reads the event and its audit row back from D1 and displays their record IDs as a save receipt. This verifies the database write; it does not certify that the person was physically present or defeat a modified browser.
 - Daily register, monthly employee reports, leave/absence requests, employee-submitted attendance corrections, profile/general requests and salary-advance requests with Admin approval, holidays, Trash/restore/permanent deletion and attendance cleanup.
+- **Audited manual fallback:** an Admin or currently authorized branch operator can record a current-business-date check-in/out when the camera/GPS workflow is unavailable. The operator must select the employee, enter the actual time and a reason; the actor is audited and the event is marked Manual with NULL GPS. It is not presented as a face/GPS-verified event and must be supported by the business's paper register.
 - QR badge attendance and employee self-punch are retired. The QR routes return HTTP 410 and the UI does not offer QR attendance.
 - Permanent employee deletion requires the exact employee ID plus an audit reason; permanent holiday deletion requires an explicit phrase and audit reason. Only records already in Trash can be permanently removed. This is irreversible and must be used in line with applicable employment/payroll record-retention rules.
+
+## Release and operations
+
+- [180-minute go-live rehearsal](docs/GO-LIVE-WINDOW.md) — backup/restore, migration rehearsal, branch/device tests, Free-tier checks and explicit no-go conditions.
+- [Cloudflare Free-tier operating plan](docs/FREE-TIER-OPERATIONS.md) — quotas, bounded work, request timeouts, graceful degradation and usage monitoring.
+- [Production handover checklist](docs/PRODUCTION-HANDOVER-CHECKLIST.md) — acceptance gates required before replacing the live register.
 
 ## Two-branch workspaces
 
