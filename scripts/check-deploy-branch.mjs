@@ -14,13 +14,13 @@ try {
 if (currentBranch !== allowedBranch) {
   console.error(
     [
-      "Deployment blocked: only the reviewed Kids World Workforce release branch may be deployed.",
+      "Release operation blocked: only the reviewed Kids World Workforce release branch may be deployed or used for remote D1 migrations.",
       `Current branch: ${currentBranch || "(detached HEAD)"}`,
       `Required branch: ${allowedBranch}`,
-      "Switch to release/kids-world-workforce after the release review. This guard does not apply database migrations.",
+      "Switch to release/kids-world-workforce only after review, backup and approval. Remote migrations are still a separate explicit operation; this guard does not create backups or run them automatically.",
     ].join("\n"),
   );
   process.exit(1);
 }
 
-console.log(`Deployment branch check passed: ${currentBranch}`);
+console.log(`Release branch check passed: ${currentBranch}`);

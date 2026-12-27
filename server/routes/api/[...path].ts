@@ -1,5 +1,5 @@
 import { defineHandler } from "nitro";
-import { ApiError,amountToPaise,assertSameOrigin,audit,branchForWorkDate,canAccessEmployeeFile,hasConfiguredWorkplaceLocation,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
+import { ApiError,amountToPaise,assertSameOrigin,audit,ADMIN_ATTENDANCE_CORRECTION_UPDATE_SQL,APPROVED_REQUEST_ATTENDANCE_CORRECTION_UPDATE_SQL,branchForWorkDate,canAccessEmployeeFile,countBranchHolidaysForEmployee,hasConfiguredWorkplaceLocation,canViewBranchAttendanceRoster,ACTIVITY_DELETION_LEDGER_INSERT_SQL,ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY,CONSUME_FACE_ATTENDANCE_CHALLENGE_SQL,createSession,dateList,errorResponse,getDb,getEnv,getSessionUser,haversineMeters,evaluateGeofence,hashPassword,insertInitialAdmin,json,parseWeekly,randomId,readJson,requireAdmin,requireUser,sha256Hex,statusForTime,text,todayInZone,validDate,validDateRange,validClockTime,localDateTimeToIso,validEmail,verifyPassword,weekdayName } from "../../utils/workforce";
 import { decryptFaceDescriptor,encryptFaceDescriptor,faceDescriptorSimilarity,FACE_MODEL_VERSION,FACE_DESCRIPTOR_LENGTH } from "../../utils/face";
 
 async function settings(db:any,branchId:string){
@@ -30,19 +30,39 @@ async function requireAttendanceOperator(db:any,user:any,branchId:string){
  const grant=await db.prepare("SELECT 1 AS allowed FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first();
  if(!grant)throw new ApiError(403,"This employee is not the authorized attendance operator for this branch. Ask the administrator for access.");
 }
-async function listEmployeeMediaKeys(bucket:any,employeeId:string):Promise<string[]>{
+async function listEmployeeMediaKeys(bucket:any,employeeId:string,maxObjects=200):Promise<string[]>{
  const prefixes=[`profiles/${employeeId}/`,`employee-documents/${employeeId}/`,`face-samples/${employeeId}/`,`requests/${employeeId}/`,`attendance/${employeeId}/`];
  const keys=new Set<string>();
  for(const prefix of prefixes){
   let cursor:string|undefined;
   do{
-   const page=await bucket.list({prefix,limit:1000,...(cursor?{cursor}:{})});
-   for(const object of page.objects||[])if(object.key)keys.add(String(object.key));
+   const page=await bucket.list({prefix,limit:Math.min(100, maxObjects+1-keys.size),...(cursor?{cursor}:{})});
+   for(const object of page.objects||[])if(object.key){
+    keys.add(String(object.key));
+    if(keys.size>maxObjects)throw new ApiError(413,"This employee has more than 200 private media objects. Permanent deletion is paused to keep the request bounded; contact the system administrator to review the media inventory.");
+   }
    cursor=page.truncated&&page.cursor?String(page.cursor):undefined;
   }while(cursor);
  }
  return Array.from(keys);
 }
+/** Retry branch-scoped R2 deletions recorded transactionally before an employee is moved to Trash. */
+async function processMediaCleanupJobs(db:any,bucket:any,branchId:string,limit=10):Promise<number>{
+ if(!bucket)return Number((await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL").bind(branchId).first())?.count||0);
+ const jobs=await db.prepare("SELECT id,storage_key FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL ORDER BY created_at LIMIT ?").bind(branchId,limit).all();
+ for(const job of jobs.results||[]){
+  try{
+   await bucket.delete(String(job.storage_key));
+   await db.prepare("UPDATE media_cleanup_jobs SET completed_at=?,attempts=attempts+1,last_error=NULL WHERE id=? AND completed_at IS NULL").bind(new Date().toISOString(),job.id).run();
+  }catch(error){
+   console.error("Private media cleanup is pending",job.id,error);
+   try{await db.prepare("UPDATE media_cleanup_jobs SET attempts=attempts+1,last_error='R2 deletion failed; retry required' WHERE id=? AND completed_at IS NULL").bind(job.id).run();}
+   catch(queueError){console.error("Media cleanup retry metadata could not be updated; the pending outbox row remains",job.id,queueError);}
+  }
+ }
+ return Number((await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE branch_id=? AND completed_at IS NULL").bind(branchId).first())?.count||0);
+}
+
 
 
 async function makeEmployeeCode(db:any){
@@ -61,13 +81,13 @@ function validateAdminAttendanceRange(start:string,end:string,timezone:string){
  if(!Number.isInteger(days)||days<1||days>366)throw new ApiError(400,"Select a date range of no more than 366 completed days.");
  return days;
 }
-async function attendanceRows(db:any,user:any,date:string,branchId:string,timeZone="Asia/Kolkata"){
- const q=user.role==="admin"
- ? "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE (e.branch_id=? OR EXISTS(SELECT 1 FROM employee_branch_history h WHERE h.employee_id=e.id AND (h.from_branch_id=? OR h.to_branch_id=?))) AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
- : "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
- const result=user.role==="admin"?await db.prepare(q).bind(date,branchId,branchId,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
+async function attendanceRows(db:any,user:any,date:string,branchId:string,timeZone="Asia/Kolkata",includeBranchRoster=user.role==="admin"){
+ const q=includeBranchRoster
+ ? "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key,a.check_in_method,a.check_in_manual_reason,a.check_out_method,a.check_out_manual_reason FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE (e.branch_id=? OR EXISTS(SELECT 1 FROM employee_branch_history h WHERE h.employee_id=e.id AND (h.from_branch_id=? OR h.to_branch_id=?))) AND e.status='active' AND e.deleted_at IS NULL ORDER BY e.full_name"
+ : "SELECT e.id employee_id,e.branch_id,a.id attendance_id,e.employee_code,e.full_name,e.designation,e.joined_on,e.profile_image_key,e.status employee_status,a.work_date,a.branch_id attendance_branch_id,a.state,a.check_in_at,a.check_out_at,a.check_in_latitude,a.check_in_longitude,a.check_in_accuracy,a.check_in_distance_meters,a.check_in_evidence_key,a.check_out_evidence_key,a.check_in_method,a.check_in_manual_reason,a.check_out_method,a.check_out_manual_reason FROM employees e LEFT JOIN attendance_days a ON a.employee_id=e.id AND a.work_date=? AND a.branch_id=? WHERE e.id=? AND e.branch_id=? AND e.status='active' AND e.deleted_at IS NULL";
+ const result=includeBranchRoster?await db.prepare(q).bind(date,branchId,branchId,branchId,branchId).all():await db.prepare(q).bind(date,branchId,user.employee_id,branchId).all();
  const rows=result.results||[];
- if(user.role!=="admin"||!rows.length)return rows;
+ if(!includeBranchRoster||!rows.length)return rows;
  const ids=rows.map((row:any)=>row.employee_id);
  const history=await db.prepare("SELECT employee_id,from_branch_id,to_branch_id,changed_at FROM employee_branch_history WHERE employee_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY changed_at").bind(...ids).all();
  const byEmployee=new Map<string,any[]>();
@@ -96,36 +116,6 @@ async function location(db:any,b:any,branchId?:string){
  }
  return {s,lat,lng,accuracy,distance};
 }
-async function markAttendance(db:any,env:any,user:any,b:any,kind:"check_in"|"check_out"){
- if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an employee can mark personal attendance.");
- const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
- if(!employee?.branch_id)throw new ApiError(409,"Your employee profile is not assigned to a branch.");
- const branchId=String(employee.branch_id),loc=await location(db,b,branchId),evidence=text(b.evidenceKey,500);
- await verifyEvidence(env,evidence,user.employee_id,"attendance");
- const now=new Date(),timestamp=now.toISOString(),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId();
- if(kind==="check_in"){
-  const state=statusForTime(now,loc.s.shift_start,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
-  try{
-   await db.batch([
-     db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,check_in_evidence_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(randomId(),user.employee_id,branchId,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,timestamp,timestamp),
-     db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_in',?,?,?,?,?,?,?,?)").bind(eventId,user.employee_id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,user.id,JSON.stringify({state,radiusMeters:loc.s.radius_meters})),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee checked in','attendance',?,?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({date:day,state,distanceMeters:Math.round(loc.distance)}),timestamp,branchId)
-   ]);
-  }catch{throw new ApiError(409,"A check-in already exists for today. Contact the administrator if it needs correction.");}
-  return {ok:true,event:kind,date:day,timestamp,state,distanceMeters:Math.round(loc.distance)};
- }
-  const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(user.employee_id,day,branchId).first();
- if(!existing?.check_in_at)throw new ApiError(409,"You must check in before checking out.");
- if(existing.check_out_at)throw new ApiError(409,"You have already checked out today.");
-  const updated=await db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,check_out_evidence_key=?,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,timestamp,existing.id,branchId).run();
- if(updated.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Refresh and try again.");
- await db.batch([
-   db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_out',?,?,?,?,?,?,?,?)").bind(eventId,user.employee_id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,user.id,JSON.stringify({radiusMeters:loc.s.radius_meters})),
-   db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee checked out','attendance',?,?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({date:day,distanceMeters:Math.round(loc.distance)}),timestamp,branchId)
- ]);
- return {ok:true,event:kind,date:day,timestamp,distanceMeters:Math.round(loc.distance)};
-}
-
 export default defineHandler(async(event:any)=>{
  const req=event.req as Request,url=new URL(req.url),method=req.method.toUpperCase(),path=url.pathname.replace(/^\/api\/?/,"").replace(/\/+$/,""),parts=path?path.split("/").map(decodeURIComponent):[];
  try{
@@ -410,11 +400,9 @@ export default defineHandler(async(event:any)=>{
     requireAdmin(user);
     const id=parts[1],now=new Date().toISOString(),employee=await db.prepare("SELECT status FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(id,branchId).first();
     if(!employee)throw new ApiError(404,"Employee was not found or is already in Trash.");
-    const faceSamples=await db.prepare("SELECT fs.storage_key FROM employee_face_samples fs JOIN employees e ON e.id=fs.employee_id WHERE fs.employee_id=? AND e.branch_id=?").bind(id,branchId).all();
+        const faceSamples=await db.prepare("SELECT fs.storage_key FROM employee_face_samples fs JOIN employees e ON e.id=fs.employee_id WHERE fs.employee_id=? AND e.branch_id=?").bind(id,branchId).all();
     if((faceSamples.results||[]).length&&!env.MEDIA)throw new ApiError(503,"Private image storage is unavailable. The employee was not moved to Trash.");
-    try{
-     for(const sample of faceSamples.results||[])if(sample.storage_key)await env.MEDIA.delete(String(sample.storage_key));
-    }catch(error){console.error("Could not remove employee face-angle images before Trash",id,error);throw new ApiError(503,"Some face-angle images could not be removed. The employee was not moved to Trash; retry after storage is available.");}
+    const cleanupJobs=(faceSamples.results||[]).filter((sample:any)=>sample.storage_key).map((sample:any)=>db.prepare("INSERT OR IGNORE INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(randomId(),branchId,id,String(sample.storage_key),user.id,now));
     const results=await db.batch([
      db.prepare("UPDATE employees SET deleted_at=?,deleted_by=?,updated_at=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(now,user.id,now,id,branchId),
      db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(now,id,id,branchId),
@@ -424,17 +412,75 @@ export default defineHandler(async(event:any)=>{
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(id,id,branchId),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesRemoved:Number((faceSamples.results||[]).length),qrRevoked:true,historyRetained:true}),now,branchId,id,branchId)
+     ...cleanupJobs,
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee moved to Trash','employee',?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({previousStatus:employee.status,faceTemplateRemoved:true,faceAngleSamplesQueuedForCleanup:cleanupJobs.length,qrRevoked:true,historyRetained:true}),now,branchId,id,branchId)
     ]);
     if(results[0]?.meta?.changes!==1)throw new ApiError(409,"Employee changed while being moved to Trash. Refresh and try again.");
-    return json({ok:true,trashed:true,preservedStatus:employee.status});
+    const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId);
+    return json({ok:true,trashed:true,preservedStatus:employee.status,mediaCleanupPending});
    }
   if(method==="GET"&&path==="attendance"){
    const s=await settings(db,branchId),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
-   const rows=await attendanceRows(db,user,day,branchId,s?.timezone||"Asia/Kolkata"),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM branch_holidays WHERE branch_id=? AND holiday_date=? AND deleted_at IS NULL").bind(branchId,day).first();
+   const wantsBranchRoster=url.searchParams.get("roster")==="1";
+   const activeOperatorGrant=user.role==="employee"&&Boolean(await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first());
+   const operatorAccess=canViewBranchAttendanceRoster(user.role,wantsBranchRoster,activeOperatorGrant);
+   const rows=await attendanceRows(db,user,day,branchId,s?.timezone||"Asia/Kolkata",operatorAccess),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM branch_holidays WHERE branch_id=? AND holiday_date=? AND deleted_at IS NULL").bind(branchId,day).first();
    const requests=await db.prepare("SELECT employee_id,request_type FROM absence_requests WHERE branch_id=? AND status='approved' AND start_date<=? AND end_date>=?").bind(branchId,day,day).all(),leaveIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="leave").map((x:any)=>x.employee_id)),excusedIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="absence").map((x:any)=>x.employee_id));
    const isHoliday=Boolean(special||weekly.includes(weekdayName(day))),today=todayInZone(s?.timezone||"Asia/Kolkata");
-   return json({date:day,holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):isHoliday?"Holiday":leaveIds.has(r.employee_id)?"On leave":excusedIds.has(r.employee_id)?"Excused absence":day>today?"Future":day===today?"In progress":"Absent"}))});
+   return json({date:day,timezone:s?.timezone||"Asia/Kolkata",holiday:isHoliday?{name:special?.name||"Weekly holiday"}:null,attendance:rows.map((r:any)=>({...r,status:day<r.joined_on?"Not employed":r.check_out_at?(r.state==="late"?"Late · Checked out":"Checked out"):r.check_in_at?(r.state==="late"?"Late":"Present"):isHoliday?"Holiday":leaveIds.has(r.employee_id)?"On leave":excusedIds.has(r.employee_id)?"Excused absence":day>today?"Future":day===today?"In progress":"Absent"}))});
+  }
+  if(method==="POST"&&path==="attendance/manual"){
+   await requireAttendanceOperator(db,user,branchId);
+   const body=await readJson<any>(req),employeeId=text(body.employeeId,80),eventType=text(body.eventType,16),time=text(body.time,5),reason=text(body.reason,500).trim();
+   if(!employeeId||!["check_in","check_out"].includes(eventType)||!validClockTime(time))throw new ApiError(400,"Choose an employee, check-in or check-out, and a valid 24-hour time.");
+   if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the manual attendance audit.");
+   const branchSettings=await settings(db,branchId),timezone=String(branchSettings.timezone||"Asia/Kolkata"),now=new Date(),nowIso=now.toISOString(),day=todayInZone(timezone,now);
+   if(body.workDate!==undefined&&String(body.workDate)!==day)throw new ApiError(400,"Manual fallback is for the current business date only. Use the audited correction workflow for earlier dates.");
+   const occurredAt=localDateTimeToIso(day,time,timezone);
+   if(Date.parse(occurredAt)>now.getTime())throw new ApiError(400,"Manual attendance time cannot be in the future.");
+   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,joined_on,status FROM employees WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL").bind(employeeId,branchId).first();
+   if(!employee)throw new ApiError(404,"Choose an active employee assigned to this branch.");
+   if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
+   const eventId=randomId(),recordId=randomId();
+   const manualMetadata=(extra:Record<string,unknown>={})=>JSON.stringify({method:"manual",reason,operatorId:user.id,branchId,...extra});
+   if(eventType==="check_in"){
+    const existing=await db.prepare("SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(employeeId,branchId,day).first();
+    if(existing)throw new ApiError(409,"This employee already has an attendance record for today. Use the correction workflow if its time is wrong.");
+    const shiftStartRow=await db.prepare("SELECT employment_type,shift_start_override,late_deduction_override_paise FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
+    const shiftStart=String(shiftStartRow?.shift_start_override||(shiftStartRow?.employment_type==="part_time"?branchSettings.part_time_shift_start:branchSettings.full_time_shift_start)||branchSettings.shift_start||"09:00");
+    const state=statusForTime(new Date(occurredAt),shiftStart,Number(branchSettings.late_grace_minutes||0),timezone);
+    const capturedLateDeductionPaise=Math.round(Number(shiftStartRow?.late_deduction_override_paise??branchSettings.late_deduction_paise??0));
+    const metadata=manualMetadata({state,shiftStart,lateDeductionPaise:capturedLateDeductionPaise});
+    try{
+     const results=await db.batch([
+      db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,check_in_evidence_key,check_out_at,check_out_latitude,check_out_longitude,check_out_accuracy,check_out_distance_meters,check_out_evidence_key,check_in_method,check_in_manual_reason,check_out_method,check_out_manual_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'manual',?,NULL,NULL,?,?)")
+       .bind(recordId,employeeId,branchId,day,state,occurredAt,reason,nowIso,nowIso),
+      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_in',?,?,?)")
+       .bind(eventId,employeeId,branchId,day,occurredAt,user.id,metadata),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Manual attendance check-in recorded','attendance',?,?,?,?)")
+       .bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId,employeeCode:employee.employee_code,attendanceId:recordId,workDate:day,occurredAt,reason,method:"manual"}),nowIso,branchId)
+     ]);
+     if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)throw new ApiError(409,"The manual check-in could not be saved completely. Refresh the register and try again.");
+    }catch(error){
+     if(String(error).includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has an attendance record for today.");
+     throw error;
+    }
+    return json({ok:true,manual:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp:occurredAt,state,employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation},message:"Manual check-in saved with an audit reason. GPS was not recorded."},201);
+   }
+   const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND branch_id=? AND work_date=?").bind(employeeId,branchId,day).first();
+   if(!existing?.check_in_at)throw new ApiError(409,"This employee has no check-in today. Record a check-in first.");
+   if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
+   if(Date.parse(occurredAt)<=Date.parse(String(existing.check_in_at)))throw new ApiError(400,"Manual check-out time must be later than the recorded check-in.");
+   const results=await db.batch([
+    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=NULL,check_out_longitude=NULL,check_out_accuracy=NULL,check_out_distance_meters=NULL,check_out_evidence_key=NULL,check_out_method='manual',check_out_manual_reason=?,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL AND check_in_at<?")
+     .bind(occurredAt,reason,nowIso,existing.id,branchId,occurredAt),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_out',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=? AND check_out_method='manual')")
+     .bind(eventId,employeeId,branchId,day,occurredAt,user.id,manualMetadata(),existing.id,branchId,occurredAt),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Manual attendance check-out recorded','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_events WHERE id=?)")
+     .bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId,employeeCode:employee.employee_code,attendanceId:existing.id,workDate:day,occurredAt,reason,method:"manual"}),nowIso,branchId,eventId)
+   ]);
+   if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)throw new ApiError(409,"The manual check-out could not be saved completely. Refresh the register and try again.");
+   return json({ok:true,manual:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp:occurredAt,employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation},message:"Manual check-out saved with an audit reason. GPS was not recorded."},201);
   }
   if(parts[0]==="attendance"&&parts.length===3&&parts[2]==="correct"&&method==="POST"){
    requireAdmin(user);
@@ -458,7 +504,7 @@ export default defineHandler(async(event:any)=>{
    const after={checkInAt,checkOutAt,state};
    const metadata=JSON.stringify({method:"admin-correction",reason,before,after});
    const results=await db.batch([
-    db.prepare("UPDATE attendance_days SET check_in_at=?,state=?,check_out_at=?,updated_at=? WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')").bind(checkInAt,state,checkOutAt,now,existing.id,branchId,existing.check_in_at,existing.check_out_at),
+    db.prepare(ADMIN_ATTENDANCE_CORRECTION_UPDATE_SQL).bind(checkInAt,state,checkOutAt,checkOutAt,checkOutAt,checkOutAt,checkOutAt,checkOutAt,checkOutAt,checkOutAt,reason,now,existing.id,branchId,existing.check_in_at,existing.check_out_at),
      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json) SELECT ?,?,?,?, 'correction',?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),existing.employee_id,branchId,existing.work_date,now,user.id,metadata,existing.id,branchId,now,checkInAt,checkOutAt),
      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Attendance record corrected','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND updated_at=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') )").bind(randomId(),user.id,user.full_name,existing.id,metadata,now,branchId,existing.id,branchId,now,checkInAt,checkOutAt)
    ]);
@@ -508,14 +554,24 @@ export default defineHandler(async(event:any)=>{
    // Decrypt in parallel to avoid a serial D1/crypto round-trip for every person.
    // A damaged record is skipped; if every record fails, report a key/configuration error.
    let decryptFailures=0;
-   const decoded=await Promise.all(rows.map(async(row:any)=>{
-    try{
-     const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId:String(row.employee_id),modelVersion:String(row.model_version),viewType:row.view_type as "front"|"left"|"right"|"other"},Number(row.encryption_version||1));
-     return {row,face};
-    }catch(error){
-     decryptFailures+=1;
-     console.error("Employee face reference could not be decrypted",row.employee_id,error);
-     return null;
+   // Bound concurrent AES decryptions so a full branch roster does not create
+   // an unbounded crypto/memory spike on a Free-tier Worker.
+   const decoded:Array<{row:any;face:number[]}|null>=new Array(rows.length);
+   let nextDecryptIndex=0;
+   const decryptConcurrency=Math.min(12,rows.length);
+   await Promise.all(Array.from({length:decryptConcurrency},async()=>{
+    while(true){
+     const index=nextDecryptIndex++;
+     if(index>=rows.length)break;
+     const row=rows[index];
+     try{
+      const face=await decryptFaceDescriptor(row.descriptor_ciphertext,row.descriptor_iv,env.FACE_TEMPLATE_ENCRYPTION_KEY,{employeeId:String(row.employee_id),modelVersion:String(row.model_version),viewType:row.view_type as "front"|"left"|"right"|"other"},Number(row.encryption_version||1));
+      decoded[index]={row,face};
+     }catch(error){
+      decryptFailures+=1;
+      console.error("Employee face reference could not be decrypted",row.employee_id,error);
+      decoded[index]=null;
+     }
     }
    }));
    const usable=decoded.filter(Boolean) as Array<{row:any;face:number[]}>;
@@ -574,7 +630,7 @@ export default defineHandler(async(event:any)=>{
    if(!kind)return json({matched:false,reasonCode:"already_complete",reason:"This employee already has both check-in and check-out recorded for today. No new attendance was recorded.",employee:{id:best.employee.id,employeeCode:best.employee.employeeCode,fullName:best.employee.fullName},gps});
 
    const now=new Date(),expiresAt=new Date(now.getTime()+60000).toISOString(),ticket=randomId()+randomId(),ticketHash=await sha256Hex(ticket),challengeId=randomId();
-   await db.prepare("DELETE FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL").bind(now.toISOString()).run();
+   await db.prepare("DELETE FROM face_scan_challenges WHERE id IN (SELECT id FROM face_scan_challenges WHERE expires_at<? OR used_at IS NOT NULL ORDER BY expires_at LIMIT 25)").bind(now.toISOString()).run();
    await db.prepare("INSERT INTO face_scan_challenges(id,token_hash,employee_id,branch_id,actor_user_id,event_type,similarity,expires_at,used_at,created_at) VALUES(?,?,?,?,?,?,?,?,NULL,?)").bind(challengeId,ticketHash,best.employee.id,branchId,user.id,kind,best.bestSimilarity,expiresAt,now.toISOString()).run();
    return json({matched:true,employee:best.employee,eventType:kind,similarity:best.bestSimilarity,secondSimilarity:second?.bestSimilarity??null,matchMargin:margin,sampleCount:best.sampleCount,confirmationToken:ticket,expiresAt,requiresOperatorConfirmation:true,gps});
   }
@@ -589,13 +645,13 @@ export default defineHandler(async(event:any)=>{
     // A confirmation response can be lost after D1 has committed the event.
     // Replay the exact event for this one-use challenge rather than creating a
     // second punch or forcing the operator to guess whether it was saved.
-    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ad.id attendance_id,ad.state,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date AND ad.branch_id=ae.branch_id JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND json_extract(ae.metadata_json,'$.challengeId')=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
+    const prior=await db.prepare("SELECT ae.id event_id,ae.employee_id,ae.work_date,ae.event_type,ae.occurred_at,ae.latitude,ae.longitude,ae.accuracy_meters,ae.distance_meters,ad.id attendance_id,ad.state,e.employee_code,e.full_name,e.designation FROM attendance_events ae JOIN attendance_days ad ON ad.employee_id=ae.employee_id AND ad.work_date=ae.work_date AND ad.branch_id=ae.branch_id JOIN employees e ON e.id=ae.employee_id AND e.branch_id=ae.branch_id WHERE ae.branch_id=? AND ae.actor_user_id=? AND ae.face_challenge_id=? LIMIT 1").bind(branchId,user.id,challenge.id).first();
     if(!prior)throw new ApiError(409,"This face match was already used, but its attendance event could not be verified. Check the register before retrying.");
     const branchSettings=await db.prepare("SELECT radius_meters,max_accuracy_meters FROM branch_settings WHERE branch_id=?").bind(branchId).first();
     return json({ok:true,event:prior.event_type,attendanceId:prior.attendance_id,eventId:prior.event_id,date:prior.work_date,timestamp:prior.occurred_at,state:prior.state,distanceMeters:Math.round(Number(prior.distance_meters||0)),accuracyMeters:Number(prior.accuracy_meters||0),gps:{latitude:Number(prior.latitude),longitude:Number(prior.longitude),accuracyMeters:Number(prior.accuracy_meters||0),distanceMeters:Math.round(Number(prior.distance_meters||0)),radiusMeters:Number(branchSettings?.radius_meters||100),maxAccuracyMeters:Number(branchSettings?.max_accuracy_meters||35),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:prior.employee_id,employeeCode:prior.employee_code,fullName:prior.full_name,designation:prior.designation}});
    }
    if(Date.parse(String(challenge.expires_at))<=now.getTime())throw new ApiError(409,"This face match expired. Scan the employee again.");
-   const employee=await db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on,branch_id,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,staff_category,staff_subcategory FROM employees WHERE id=? AND branch_id=?").bind(challenge.employee_id,branchId).first();
+   const employee=await db.prepare(ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY).bind(challenge.employee_id,branchId).first();
    if(!employee||employee.status!=="active"||String(challenge.branch_id)!==branchId)throw new ApiError(404,"The matched employee is no longer active in this branch.");
    const loc=await location(db,body,branchId),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId(),recordId=randomId();
    if(day<employee.joined_on)throw new ApiError(409,"Attendance cannot be recorded before the employee's joining date.");
@@ -603,17 +659,17 @@ export default defineHandler(async(event:any)=>{
    const existingBefore=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(employee.id,day,branchId).first();
    if(challenge.event_type==="check_in"&&existingBefore?.check_in_at)throw new ApiError(409,"This employee already has a check-in today.");
    if(challenge.event_type==="check_out"&&(!existingBefore?.check_in_at||existingBefore?.check_out_at))throw new ApiError(409,!existingBefore?.check_in_at?"The employee has no check-in for today.":"This employee has already checked out today.");
-   const consumed=await db.prepare("UPDATE face_scan_challenges SET used_at=? WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>?").bind(timestamp,challenge.id,branchId,user.id,timestamp).run();
-   if(consumed.meta?.changes!==1)throw new ApiError(409,"This face match was already confirmed. Scan the employee again.");
    if(challenge.event_type==="check_in"){
     const configuredShiftStart=employee.shift_start_override||(employee.employment_type==="part_time"?loc.s.part_time_shift_start:loc.s.full_time_shift_start)||loc.s.shift_start;
     const state=statusForTime(now,configuredShiftStart,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
     try{
-     await db.batch([
-      db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").bind(recordId,employee.id,branchId,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp),
-      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_in',?,?,?,?,?,NULL,?,?)").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters,employmentType:employee.employment_type||"full_time",shiftStart:configuredShiftStart,lateDeductionPaise:Number(employee.late_deduction_override_paise??loc.s.late_deduction_paise??0)})),
-      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Operator confirmed face-matched check-in','attendance',?,?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp,branchId)
+     const results=await db.batch([
+      db.prepare(CONSUME_FACE_ATTENDANCE_CHALLENGE_SQL).bind(timestamp,challenge.id,branchId,user.id,timestamp,challenge.event_type,day,day),
+      db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM face_scan_challenges WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at=? AND event_type='check_in')").bind(recordId,employee.id,branchId,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,timestamp,challenge.id,branchId,user.id,timestamp),
+      db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json,face_challenge_id) SELECT ?,?,?,?,'check_in',?,?,?,?,?,NULL,?,?,? WHERE EXISTS(SELECT 1 FROM face_scan_challenges WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at=? AND event_type='check_in')").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({state,method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters,employmentType:employee.employment_type||"full_time",shiftStart:configuredShiftStart,lateDeductionPaise:Number(employee.late_deduction_override_paise??loc.s.late_deduction_paise??0)}),challenge.id,challenge.id,branchId,user.id,timestamp),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Operator confirmed face-matched check-in','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_events WHERE id=? AND face_challenge_id=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:recordId,method:"face-match",similarity:challenge.similarity}),timestamp,branchId,eventId,challenge.id)
      ]);
+     if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1||results[3]?.meta?.changes!==1)throw new ApiError(409,"This face match could not be consumed safely. Scan the employee again.");
     }catch(error){const message=String(error);if(message.includes("UNIQUE constraint failed: attendance_days.employee_id, attendance_days.work_date"))throw new ApiError(409,"This employee already has a check-in today.");throw error;}
     return json({ok:true,event:"check_in",attendanceId:recordId,eventId,date:day,timestamp,state,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
    }
@@ -621,11 +677,12 @@ export default defineHandler(async(event:any)=>{
    if(!existing?.check_in_at)throw new ApiError(409,"The employee has no check-in for today.");
    if(existing.check_out_at)throw new ApiError(409,"This employee has already checked out today.");
    const updated=await db.batch([
-    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id,branchId),
-    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) SELECT ?,?,?,?,'check_out',?,?,?,?,?,NULL,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=?)").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters}),existing.id,branchId,timestamp),
-    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Operator confirmed face-matched check-out','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp,branchId,existing.id,branchId,timestamp)
+    db.prepare(CONSUME_FACE_ATTENDANCE_CHALLENGE_SQL).bind(timestamp,challenge.id,branchId,user.id,timestamp,challenge.event_type,day,day),
+    db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,check_out_method='face',check_out_manual_reason=NULL,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL AND EXISTS(SELECT 1 FROM face_scan_challenges WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at=? AND event_type='check_out')").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,timestamp,existing.id,branchId,challenge.id,branchId,user.id,timestamp),
+    db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json,face_challenge_id) SELECT ?,?,?,?,'check_out',?,?,?,?,?,NULL,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND branch_id=? AND check_out_at=?) AND EXISTS(SELECT 1 FROM face_scan_challenges WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at=? AND event_type='check_out')").bind(eventId,employee.id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,user.id,JSON.stringify({method:"face-match",similarity:challenge.similarity,challengeId:challenge.id,radiusMeters:loc.s.radius_meters}),challenge.id,existing.id,branchId,timestamp,challenge.id,branchId,user.id,timestamp),
+    db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?, 'Operator confirmed face-matched check-out','attendance',?,?,?,? WHERE EXISTS(SELECT 1 FROM attendance_events WHERE id=? AND face_challenge_id=?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({employeeId:employee.id,employeeCode:employee.employee_code,attendanceId:existing.id,method:"face-match",similarity:challenge.similarity}),timestamp,branchId,eventId,challenge.id)
    ]);
-   if(updated[0]?.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Scan again.");
+   if(updated[0]?.meta?.changes!==1||updated[1]?.meta?.changes!==1||updated[2]?.meta?.changes!==1||updated[3]?.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Scan again.");
    return json({ok:true,event:"check_out",attendanceId:existing.id,eventId,date:day,timestamp,distanceMeters:Math.round(loc.distance),accuracyMeters:loc.accuracy,gps:{latitude:loc.lat,longitude:loc.lng,accuracyMeters:loc.accuracy,distanceMeters:Math.round(loc.distance),radiusMeters:Number(loc.s.radius_meters),maxAccuracyMeters:Number(loc.s.max_accuracy_meters),withinGeofence:true},faceMatchScore:Number(challenge.similarity),employee:{id:employee.id,employeeCode:employee.employee_code,fullName:employee.full_name,designation:employee.designation}});
   }
   if(method==="POST"&&path==="operator/scan"){
@@ -661,19 +718,46 @@ export default defineHandler(async(event:any)=>{
    const ext=pdf?"pdf":jpeg?"jpg":png?"png":"webp",prefix=purpose==="profile"?"profiles/":purpose==="employee-document"?"employee-documents/":isFaceSample?"face-samples/":"requests/",key=prefix+employeeId+"/"+randomId()+"."+ext,now=new Date().toISOString();
    await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type},customMetadata:{employeeId,branchId,purpose,...(isFaceSample?{viewType}:{}),uploadedBy:user.id,uploadedAt:now,originalName:text(file.name,180)}});
    if(purpose==="profile"){
-    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
-    await db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=? AND branch_id=?").bind(key,now,employeeId,branchId).run();
-    if(previous?.profile_image_key&&previous.profile_image_key!==key){
-     const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
-     await db.batch([
-      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(employeeId),
-      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(employeeId),
-      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(employeeId)
-     ]);
-     for(const sample of oldSamples.results||[])if(sample.storage_key){try{await env.MEDIA.delete(String(sample.storage_key));}catch(error){console.error("Replaced profile face sample cleanup failed",sample.storage_key,error);}}
+    const previous=await db.prepare("SELECT profile_image_key FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(employeeId,branchId).first();
+    const oldSamples=await db.prepare("SELECT storage_key FROM employee_face_samples WHERE employee_id=?").bind(employeeId).all();
+    const cleanupKeys=new Set<string>();
+    if(previous?.profile_image_key)cleanupKeys.add(String(previous.profile_image_key));
+    for(const sample of oldSamples.results||[])if(sample.storage_key)cleanupKeys.add(String(sample.storage_key));
+    const statements:any[]=[
+     db.prepare("UPDATE employees SET profile_image_key=?,updated_at=? WHERE id=? AND branch_id=? AND deleted_at IS NULL").bind(key,now,employeeId,branchId),
+     db.prepare("DELETE FROM employee_face_samples WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(employeeId,employeeId,branchId,key),
+     db.prepare("DELETE FROM employee_face_templates WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(employeeId,employeeId,branchId,key),
+     db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=? AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(employeeId,employeeId,branchId,key)
+    ];
+    for(const oldKey of cleanupKeys){
+     statements.push(db.prepare("INSERT OR IGNORE INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND profile_image_key=?)").bind(randomId(),branchId,employeeId,oldKey,user.id,now,employeeId,branchId,key));
+    }
+    let results:any[];
+    try{
+     results=await db.batch(statements);
+    }catch(error){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached profile image cleanup failed",key,cleanupError);}
+     throw error;
+    }
+    if(results[0]?.meta?.changes!==1){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached profile image cleanup failed",key,cleanupError);}
+     throw new ApiError(409,"The employee changed branch or was moved to Trash during upload. The new profile image was not attached; refresh and retry.");
+    }
+    if(cleanupKeys.size)await processMediaCleanupJobs(db,env.MEDIA,branchId,10);
+   }
+   if(isDocument){
+    let result:any;
+    try{
+     result=await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND deleted_at IS NULL)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now,employeeId,branchId).run();
+    }catch(error){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached employee document cleanup failed",key,cleanupError);}
+     throw error;
+    }
+    if(result.meta?.changes!==1){
+     try{await env.MEDIA.delete(key);}catch(cleanupError){console.error("Unattached employee document cleanup failed",key,cleanupError);}
+     throw new ApiError(409,"The employee changed branch or was moved to Trash during upload. The document was not attached; refresh and retry.");
     }
    }
-   if(isDocument)await db.prepare("INSERT INTO employee_documents(id,employee_id,storage_key,original_name,mime_type,size_bytes,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(randomId(),employeeId,key,text(file.name,180),file.type,file.size,user.id,now).run();
    await audit(db,user,isDocument?"Employee document uploaded":"Private image uploaded",isDocument?"employee_document":"file",key,{purpose,employeeId,bytes:file.size});
    return json({ok:true,key,purpose,sizeBytes:file.size},201);
   }
@@ -681,9 +765,9 @@ export default defineHandler(async(event:any)=>{
    if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
    const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
    if(m.employeeId===undefined||m.employeeId===null)throw new ApiError(403,"This file has no valid employee owner.");
-    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
    const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(m.employeeId).first();
-   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
+   const branchOperatorProfileAccess=user.role==="employee"&&m.purpose==="profile"&&mediaEmployee?.branch_id===branchId&&Boolean(await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first());
+   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId,branchOperatorProfileAccess,String(m.purpose||"")))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or a file type your role cannot access.");
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
   
@@ -762,7 +846,7 @@ export default defineHandler(async(event:any)=>{
     if(nextOut&&Date.parse(nextOut)<=Date.parse(nextIn))throw new ApiError(400,"The corrected check-out time must be later than check-in.");
     const shiftStart=String(request.shift_start_override||(request.employment_type==="part_time"?s.part_time_shift_start:s.full_time_shift_start)||s.shift_start||"09:00");
     const nextState=statusForTime(new Date(nextIn),shiftStart,Number(s.late_grace_minutes||0),timeZone);
-    statements.push(db.prepare("UPDATE attendance_days SET check_in_at=?,check_out_at=?,state=?,updated_at=? WHERE id=? AND employee_id=? AND branch_id=? AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending')").bind(nextIn,nextOut,nextState,now,existing.id,request.employee_id,branchId,id));
+    statements.push(db.prepare(APPROVED_REQUEST_ATTENDANCE_CORRECTION_UPDATE_SQL).bind(nextIn,nextOut,nextState,nextOut,nextOut,nextOut,nextOut,nextOut,nextOut,nextOut,request.reason,now,existing.id,request.employee_id,branchId,id));
     decisionStatementIndex=statements.length;
     statements.push(db.prepare("UPDATE employee_workflow_requests SET status='approved',review_note=?,reviewed_by=?,reviewed_at=?,review_nonce=?,updated_at=? WHERE id=? AND branch_id=? AND status='pending' AND EXISTS(SELECT 1 FROM attendance_days WHERE id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'') AND updated_at=?)").bind(reviewNote,user.id,now,nonce,now,id,branchId,existing.id,nextIn,nextOut,now));
     statements.push(db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,actor_user_id,metadata_json,workflow_request_id) SELECT ?,?,?,?,'correction',?,?,?,? WHERE EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='approved' AND review_nonce=?)").bind(randomId(),request.employee_id,branchId,request.work_date,now,user.id,JSON.stringify({requestId:id,reason:request.reason,before:{checkInAt:existing.check_in_at,checkOutAt:existing.check_out_at},after:{checkInAt:nextIn,checkOutAt:nextOut}}),id,id,nonce));
@@ -876,7 +960,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      return {date:d,status,checkInAt:record?.check_in_at||null,checkOutAt:record?.check_out_at||null};
     });
     const eligibleDays=Math.max(0,w-l-excused),attendancePercentage=eligibleDays===0?null:Math.round(p/eligibleDays*100);
-    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:Math.max(0,employeeBranchDates.length-w),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,days};
+    return {employeeId:e.id,employeeCode:e.employee_code,employeeName:e.full_name,employeeEmail:e.email,employeePhone:e.phone,profileImageUrl:e.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,designation:e.designation,staffCategory:e.staff_category||"service",staffSubcategory:e.staff_subcategory||"",employmentType:e.employment_type||"full_time",joinedOn:e.joined_on,presentDays:p,lateDays:late.size,leaveDays:l,excusedAbsenceDays:excused,absentDays:Math.max(0,w-p-l-excused),holidayDays:countBranchHolidaysForEmployee(employeeBranchDates,working),workingDays:w,eligibleWorkingDays:eligibleDays,attendancePercentage,dailyWagePaise,earnedWagesPaise,overtimeMinutes,overtimePaise,lateDeductionRatePaise,lateDeductionPaise,advancePaise,adjustmentAdditionsPaise,adjustmentDeductionsPaise,netPayPaise,days};
    });
     return json({month,startDate:start,endDate:end,branchId,elapsedThrough:elapsed.length?elapsed[elapsed.length-1]:null,totalCalendarDays:last,workingDays:working.length,holidayDays:elapsed.length-working.length,totals:{earnedWagesPaise:rows.reduce((n:any,r:any)=>n+r.earnedWagesPaise,0),overtimePaise:rows.reduce((n:any,r:any)=>n+r.overtimePaise,0),lateDeductionPaise:rows.reduce((n:any,r:any)=>n+r.lateDeductionPaise,0),advancePaise:rows.reduce((n:any,r:any)=>n+r.advancePaise,0),netPayPaise:rows.reduce((n:any,r:any)=>n+r.netPayPaise,0)},reports:rows});
   }
@@ -1027,12 +1111,16 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     if(!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable. No database records were permanently deleted; retry after R2 storage is restored.");
     try{
      // Enumerate employee-scoped prefixes as well as D1 references so older
-     // profile photos replaced during editing cannot remain orphaned in R2.
+     // replaced photos and orphaned media are also captured by the outbox.
      for(const key of await listEmployeeMediaKeys(env.MEDIA,id))mediaKeys.add(key);
-     for(const key of mediaKeys)await env.MEDIA.delete(key);
-    }catch{
-     throw new ApiError(503,"Private file cleanup could not be completed. The employee remains in Trash; retry permanent deletion to finish cleanup.");
+     if(mediaKeys.size>200)throw new ApiError(413,"This employee has more than 200 private media objects. Permanent deletion is paused to keep the request bounded; review the media inventory before retrying.");
+    }catch(error){
+     if(error instanceof ApiError)throw error;
+     throw new ApiError(503,"Private media inventory could not be completed. The employee remains in Trash; retry after R2 storage is available.");
     }
+    const cleanupJobs=Array.from(mediaKeys).map(key=>db.prepare(
+      "INSERT OR IGNORE INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at) VALUES(?,?,?,?,?,?)"
+    ).bind(randomId(),branchId,id,key,user.id,now));
 
     const accountId=account?.id||null;
     const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
@@ -1042,13 +1130,14 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
+     ...cleanupJobs,
      db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
     ];
     if(accountId){
      const deadEmail="removed-"+randomId()+"@invalid.local";
-     const deadPassword=await hashPassword(randomId()+randomId()+randomId());
+     const deadPassword="disabled-account$"+randomId();
      statements.push(
       db.prepare("DELETE FROM face_scan_challenges WHERE actor_user_id=?").bind(accountId),
       db.prepare("DELETE FROM attendance_operator_access WHERE user_id=?").bind(accountId),
@@ -1062,12 +1151,22 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     statements.push(
      db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
      db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now,branchId)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsQueued:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now,branchId)
     );
     const results=await db.batch(statements);
     const employeeDelete=results[results.length-2];
     if(employeeDelete?.meta?.changes!==1)throw new ApiError(409,"The employee record changed during deletion. Refresh Trash and retry.");
-    return json({ok:true,permanentlyDeleted:true,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,accountAnonymised:Boolean(accountId),message:"Employee and linked operational data were permanently removed. A minimal deletion audit was retained."});
+    // D1 and R2 cannot share a transaction. The durable cleanup jobs are committed
+    // with the employee purge first; R2 deletion runs afterward and stays retryable.
+    const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId,25);
+    return json({
+      ok:true,permanentlyDeleted:true,
+      mediaObjectsQueued:mediaKeys.size,
+      mediaCleanupPending,accountAnonymised:Boolean(accountId),
+      message:mediaCleanupPending
+        ? "Employee and linked database records were permanently removed. Some private media deletion jobs remain queued for automatic retry."
+        : "Employee and linked operational data were permanently removed. Private media cleanup completed and the minimal deletion audit was retained."
+    });
    }
 
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
@@ -1087,11 +1186,12 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
 
    if(method==="GET"&&path==="trash"){
     requireAdmin(user);
-    const [employees,holidays]=await Promise.all([
+    const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId);
+     const [employees,holidays]=await Promise.all([
       db.prepare("SELECT e.id,e.employee_code,e.full_name,e.email,e.designation,e.status,e.deleted_at,(SELECT COUNT(*) FROM attendance_days a WHERE a.employee_id=e.id) attendance_days_count,(SELECT COUNT(*) FROM attendance_events v WHERE v.employee_id=e.id) attendance_events_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count,(SELECT COUNT(*) FROM absence_requests r WHERE r.employee_id=e.id) request_count FROM employees e WHERE e.branch_id=? AND e.deleted_at IS NOT NULL ORDER BY e.deleted_at DESC").bind(branchId).all(),
       db.prepare("SELECT id,holiday_date,name,deleted_at FROM branch_holidays WHERE branch_id=? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC").bind(branchId).all()
     ]);
-    return json({employees:employees.results||[],holidays:holidays.results||[]});
+    return json({employees:employees.results||[],holidays:holidays.results||[],mediaCleanupPending});
    }
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="restore"&&method==="POST"){
     requireAdmin(user);
@@ -1129,13 +1229,19 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
    requireAdmin(user);const id=parts[1],body=await readJson<any>(req),confirmation=text(body.confirmation,40),reason=text(body.reason,500).trim();
    if(confirmation!=="DELETE ACTIVITY")throw new ApiError(400,"Type DELETE ACTIVITY to confirm permanent removal.");
    if(reason.length<12)throw new ApiError(400,"Enter a permanent-deletion reason of at least 12 characters.");
-   const now=new Date().toISOString(),deletionAuditId=randomId();
-   const r=await db.batch([
-     db.prepare("DELETE FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL").bind(id,branchId),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,?,? WHERE changes()=1").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason}),now,branchId)
-   ]);
-   if(r[0]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
-   return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId});
+   const now=new Date().toISOString(),deletionAuditId=randomId(),ledgerId=randomId();
+    const r=await db.batch([
+      db.prepare(ACTIVITY_DELETION_LEDGER_INSERT_SQL).bind(ledgerId,user.id,user.full_name,reason,now,id,branchId),
+      db.prepare("DELETE FROM audit_events WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL AND EXISTS(SELECT 1 FROM activity_deletion_ledger WHERE id=? AND branch_id=?)").bind(id,branchId,ledgerId,branchId),
+      db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Activity log permanently deleted','activity_permanent_deletion',?,?,?,? WHERE EXISTS(SELECT 1 FROM activity_deletion_ledger WHERE id=? AND branch_id=?)").bind(deletionAuditId,user.id,user.full_name,id,JSON.stringify({reason,ledgerId}),now,branchId,ledgerId,branchId)
+    ]);
+    if(r[0]?.meta?.changes!==1||r[1]?.meta?.changes!==1)throw new ApiError(404,"Activity record was not found in Trash.");
+    return json({ok:true,permanentlyDeleted:true,auditId:deletionAuditId,ledgerId});
+  }
+  if(method==="GET"&&path==="activity/deletion-history"){
+   requireAdmin(user);
+   const r=await db.prepare("SELECT id,target_event_id,target_action,target_entity_type,target_created_at,deleted_by_name,reason,deleted_at FROM activity_deletion_ledger WHERE branch_id=? ORDER BY deleted_at DESC LIMIT 100").bind(branchId).all();
+   return json({records:r.results||[]});
   }
   if(method==="GET"&&path==="activity"){requireAdmin(user);const r=await db.prepare("SELECT id,actor_name,action,entity_type,entity_id,details_json,created_at FROM audit_events WHERE branch_id=? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 250").bind(branchId).all();return json({activity:r.results||[]});}
   return json({error:"API route was not found."},404);

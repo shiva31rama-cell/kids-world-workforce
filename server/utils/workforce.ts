@@ -2,6 +2,43 @@ export type AuthUser = { id:string; employee_id:string|null; email:string; full_
 export type AppEnv = { DB?:any; MEDIA?:any; BOOTSTRAP_SECRET?:string; FACE_TEMPLATE_ENCRYPTION_KEY?:string };
 export class ApiError extends Error { status:number; constructor(status:number,message:string){super(message);this.status=status;} }
 
+/** Parameterized insert used when an Admin permanently removes a trashed activity event. */
+export const ACTIVITY_DELETION_LEDGER_INSERT_SQL = `INSERT INTO activity_deletion_ledger(
+ id,branch_id,target_event_id,target_action,target_entity_type,target_created_at,
+ deleted_by,deleted_by_name,reason,deleted_at
+)
+SELECT ?,branch_id,id,action,entity_type,created_at,?,?,?,?
+FROM audit_events
+WHERE id=? AND branch_id=? AND deleted_at IS NOT NULL`;
+export const ACTIVE_FACE_CONFIRM_EMPLOYEE_QUERY = `SELECT id,employee_code,full_name,designation,status,joined_on,branch_id,employment_type,shift_start_override,shift_end_override,late_deduction_override_paise,staff_category,staff_subcategory
+FROM employees
+WHERE id=? AND branch_id=? AND status='active' AND deleted_at IS NULL`;
+
+/** Atomically consume a one-use face challenge only while its employee and attendance state are eligible. */
+export const CONSUME_FACE_ATTENDANCE_CHALLENGE_SQL = `UPDATE face_scan_challenges
+SET used_at=?
+WHERE id=? AND branch_id=? AND actor_user_id=? AND used_at IS NULL AND expires_at>? AND event_type=?
+  AND EXISTS (
+    SELECT 1 FROM employees e
+    WHERE e.id=face_scan_challenges.employee_id
+      AND e.branch_id=face_scan_challenges.branch_id
+      AND e.status='active' AND e.deleted_at IS NULL
+  )
+  AND (
+    (event_type='check_in' AND NOT EXISTS (
+      SELECT 1 FROM attendance_days d
+      WHERE d.employee_id=face_scan_challenges.employee_id
+        AND d.branch_id=face_scan_challenges.branch_id AND d.work_date=?
+    ))
+    OR
+    (event_type='check_out' AND EXISTS (
+      SELECT 1 FROM attendance_days d
+      WHERE d.employee_id=face_scan_challenges.employee_id
+        AND d.branch_id=face_scan_challenges.branch_id AND d.work_date=?
+        AND d.check_in_at IS NOT NULL AND d.check_out_at IS NULL
+    ))
+  )`;
+
 export function getEnv(event:any):AppEnv {
  const env=event?.req?.runtime?.cloudflare?.env ?? event?.context?.cloudflare?.env;
  if(!env) throw new ApiError(503,"Cloudflare runtime bindings are unavailable. Check the Nitro Cloudflare configuration.");
@@ -13,7 +50,19 @@ export function json(data:unknown,status=200,extra:Record<string,string>={}) {
  Object.entries(extra).forEach(([k,v])=>headers.set(k,v));
  return new Response(JSON.stringify(data),{status,headers});
 }
-export function errorResponse(error:unknown){if(error instanceof ApiError)return json({error:error.message},error.status);console.error("Kids World API error",error);return json({error:"An unexpected server error occurred."},500);}
+export function errorResponse(error:unknown){
+ if(error instanceof ApiError)return json({error:error.message},error.status);
+ console.error("Kids World API error",error);
+ const detail=error instanceof Error?error.message:String(error||"");
+ if(/CPU time limit|too many subrequests|resource limit|database or disk is full|SQLITE_FULL|D1.*query limit|query limit exceeded/i.test(detail)){
+  return json({
+   error:"The service temporarily reached a processing or storage limit. Refresh the register before retrying, and use the manual attendance register for an urgent attendance event."
+  },503,{"Retry-After":"30"});
+ }
+ return json({
+  error:"An unexpected service error occurred. Check whether the record was saved before repeating the action; contact the administrator if the issue continues."
+ },500);
+}
 export function assertSameOrigin(req:Request){const origin=req.headers.get("Origin");if(!origin||origin!==new URL(req.url).origin)throw new ApiError(403,"Request origin could not be verified.");}
 export async function readJson<T=any>(req:Request):Promise<T>{
  const maxBytes=100000;
@@ -100,9 +149,26 @@ export function branchForWorkDate(employee:{branch_id?:string|null},history:Arra
 export function hasConfiguredWorkplaceLocation(settings:{latitude?:unknown;longitude?:unknown}|null|undefined):boolean{
  return typeof settings?.latitude==="number"&&Number.isFinite(settings.latitude)&&typeof settings?.longitude==="number"&&Number.isFinite(settings.longitude);
 }
-export function canAccessEmployeeFile(role:"admin"|"employee",requestingEmployeeId:string|null|undefined,targetEmployeeId:string|null|undefined,targetBranchId:string|null|undefined,activeBranchId:string):boolean{
+export function canViewBranchAttendanceRoster(
+ role:"admin"|"employee",
+ explicitlyRequested:boolean,
+ hasActiveBranchOperatorGrant:boolean,
+):boolean{
+ return role==="admin"||(role==="employee"&&explicitlyRequested&&hasActiveBranchOperatorGrant);
+}
+
+export function canAccessEmployeeFile(
+ role:"admin"|"employee",
+ requestingEmployeeId:string|null|undefined,
+ targetEmployeeId:string|null|undefined,
+ targetBranchId:string|null|undefined,
+ activeBranchId:string,
+ branchOperatorProfileAccess=false,
+ purpose="",
+):boolean{
  if(!targetEmployeeId||!targetBranchId||!activeBranchId||targetBranchId!==activeBranchId)return false;
- return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId);
+ return role==="admin"||Boolean(requestingEmployeeId&&requestingEmployeeId===targetEmployeeId)
+  ||(role==="employee"&&branchOperatorProfileAccess&&purpose==="profile");
 }
 export function haversineMeters(a:number,b:number,c:number,d:number){const r=(x:number)=>x*Math.PI/180;const dl=r(c-a),dn=r(d-b);const z=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 6371000*2*Math.atan2(Math.sqrt(z),Math.sqrt(1-z));}
 export type GeofenceDecision={allowed:true}|{allowed:false;reason:"poor_accuracy"|"outside"|"uncertain"|"invalid"};
@@ -152,3 +218,35 @@ export function localDateTimeToIso(date:string,time:string,timeZone="Asia/Kolkat
  throw new ApiError(400,"That local time does not exist in the selected business timezone.");
 }
 
+
+/** Count non-working days only across the dates this employee belonged to the selected branch. */
+export function countBranchHolidaysForEmployee(assignedDates: readonly string[], branchWorkingDates: readonly string[]): number {
+ const working = new Set(branchWorkingDates);
+ return assignedDates.filter((date) => !working.has(date)).length;
+}
+
+/** Add/clear corrected checkout without inventing GPS evidence. A newly added checkout is marked manual. */
+export const ADMIN_ATTENDANCE_CORRECTION_UPDATE_SQL = `UPDATE attendance_days
+SET check_in_at=?,state=?,check_out_at=?,
+ check_out_latitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_latitude END,
+ check_out_longitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_longitude END,
+ check_out_accuracy=CASE WHEN ? IS NULL THEN NULL ELSE check_out_accuracy END,
+ check_out_distance_meters=CASE WHEN ? IS NULL THEN NULL ELSE check_out_distance_meters END,
+ check_out_evidence_key=CASE WHEN ? IS NULL THEN NULL ELSE check_out_evidence_key END,
+ check_out_method=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN 'manual' ELSE check_out_method END,
+ check_out_manual_reason=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN ? ELSE check_out_manual_reason END,
+ updated_at=?
+WHERE id=? AND branch_id=? AND check_in_at=? AND COALESCE(check_out_at,'')=COALESCE(?,'')`;
+
+export const APPROVED_REQUEST_ATTENDANCE_CORRECTION_UPDATE_SQL = `UPDATE attendance_days
+SET check_in_at=?,check_out_at=?,state=?,
+ check_out_latitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_latitude END,
+ check_out_longitude=CASE WHEN ? IS NULL THEN NULL ELSE check_out_longitude END,
+ check_out_accuracy=CASE WHEN ? IS NULL THEN NULL ELSE check_out_accuracy END,
+ check_out_distance_meters=CASE WHEN ? IS NULL THEN NULL ELSE check_out_distance_meters END,
+ check_out_evidence_key=CASE WHEN ? IS NULL THEN NULL ELSE check_out_evidence_key END,
+ check_out_method=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN 'manual' ELSE check_out_method END,
+ check_out_manual_reason=CASE WHEN ? IS NULL THEN NULL WHEN check_out_at IS NULL THEN ? ELSE check_out_manual_reason END,
+ updated_at=?
+WHERE id=? AND employee_id=? AND branch_id=?
+ AND EXISTS(SELECT 1 FROM employee_workflow_requests WHERE id=? AND status='pending')`;

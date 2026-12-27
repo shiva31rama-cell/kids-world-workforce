@@ -286,7 +286,7 @@ export function AttendanceScanner({
         const status = firstError && typeof firstError === "object" && "status" in firstError
           ? Number((firstError as { status?: unknown }).status)
           : null;
-        const retryable = status === null || status === 408 || status === 429 || status >= 500;
+        const retryable = status === null || status === 0 || status === 408 || status === 429 || status >= 500;
         if (!retryable) throw firstError;
         updateQueueItem(job.id, { status: "processing", message: "Connection interrupted. Safely retrying the same attendance confirmation…" });
         await new Promise((resolve) => window.setTimeout(resolve, 500));

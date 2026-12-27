@@ -123,7 +123,7 @@ export default function Index() {
   const [showLocationSetup,setShowLocationSetup]=useState(false);
   const [date,setDate]=useState(todayKey()),[month,setMonth]=useState(monthKey()),[reportPeriod,setReportPeriod]=useState<ReportPeriod>("monthly"),[reportAnchorDate,setReportAnchorDate]=useState(todayKey()),[reportCategoryFilter,setReportCategoryFilter]=useState("all"),[reload,setReload]=useState(0);
   const [branches,setBranches]=useState<Row[]>([]),[activeBranchId,setActiveBranchId]=useState(()=>typeof window!=="undefined"?(window.localStorage.getItem("kw.activeBranchId")||"branch-1"):"branch-1");
-  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeCategoryFilter,setEmployeeCategoryFilter]=useState("all"),[activityView,setActivityView]=useState<"active"|"trash">("active"),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
+  const [employeeSearch,setEmployeeSearch]=useState(""),[employeeCategoryFilter,setEmployeeCategoryFilter]=useState("all"),[activityView,setActivityView]=useState<"active"|"trash">("active"),[employeeModal,setEmployeeModal]=useState(false),[editing,setEditing]=useState<Row|null>(null),[selectedEmployee,setSelectedEmployee]=useState<Row|null>(null),[selectedReportEmployee,setSelectedReportEmployee]=useState<Row|null>(null),[attendanceTarget,setAttendanceTarget]=useState<Row|null>(null),[correctionTarget,setCorrectionTarget]=useState<Row|null>(null),[correctionCheckIn,setCorrectionCheckIn]=useState(""),[correctionCheckOut,setCorrectionCheckOut]=useState(""),[correctionReason,setCorrectionReason]=useState(""),[correcting,setCorrecting]=useState(false),[manualAttendanceTarget,setManualAttendanceTarget]=useState<Row|null>(null),[manualAttendanceEventType,setManualAttendanceEventType]=useState<"check_in"|"check_out">("check_in"),[manualAttendanceTime,setManualAttendanceTime]=useState(""),[manualAttendanceReason,setManualAttendanceReason]=useState(""),[manualAttendanceSaving,setManualAttendanceSaving]=useState(false),[saving,setSaving]=useState(false),[formError,setFormError]=useState("");
   const [employeeMedia,setEmployeeMedia]=useState<{samples:Row[];documents:Row[]}>({samples:[],documents:[]}),[employeeMediaLoading,setEmployeeMediaLoading]=useState(false),[showFaceSamples,setShowFaceSamples]=useState(false);
   const [employeeForm,setEmployeeForm]=useState({employeeCode:"",fullName:"",email:"",phone:"",address:"",designation:"Store Associate",joinedOn:todayKey(),dailyWage:"0",status:"active",initialPassword:"",branchId:"branch-1",staffCategory:"service",staffSubcategory:"",employmentType:"full_time",shiftStartOverride:"",shiftEndOverride:"",lateDeductionOverride:""});
   const [profileFile,setProfileFile]=useState<File|null>(null),[profilePreviewUrl,setProfilePreviewUrl]=useState(""),[compressingProfile,setCompressingProfile]=useState(false),[documentFiles,setDocumentFiles]=useState<File[]>([]),[faceSampleFiles,setFaceSampleFiles]=useState<File[]>([]),[faceSamplePreviewUrls,setFaceSamplePreviewUrls]=useState<string[]>([]),[faceConsentConfirmed,setFaceConsentConfirmed]=useState(false);
@@ -151,7 +151,7 @@ export default function Index() {
       let result:any=null;
       if(page==="Overview"&&user.role==="admin"){const [dashboard,team]=await Promise.all([api<any>("dashboard"),api<any>("employees")]);const metrics=dashboard.metrics||{};result={...dashboard,metrics:{totalEmployees:Number(metrics.totalEmployees||0),present:Number(metrics.present||0),checkedOut:Number(metrics.checkedOut||0),onLeave:Number(metrics.onLeave||0),notCheckedIn:Number(metrics.notCheckedIn||0),pendingRequests:Number(metrics.pendingRequests||0)},attendance:Array.isArray(dashboard.attendance)?dashboard.attendance:[],activity:Array.isArray(dashboard.activity)?dashboard.activity:[],team:Array.isArray(team.employees)?team.employees:[]};}
       else if(page==="Employees"||page==="Team Directory")result=await api("employees");
-      else if(page==="Attendance")result=await api("attendance?date="+encodeURIComponent(date));
+      else if(page==="Attendance")result=await api("attendance?date="+encodeURIComponent(date)+((user.role==="admin"||user.canOperateAttendance)?"&roster=1":""));
       else if(page==="My Attendance"){
         const [attendanceResult,reportResult]=await Promise.all([
           api<any>("attendance?date="+encodeURIComponent(date)),
@@ -169,12 +169,12 @@ export default function Index() {
           result=await api("reports/monthly?startDate="+encodeURIComponent(range.startDate)+"&endDate="+encodeURIComponent(range.endDate));
         }else result=await api("reports/monthly?month="+encodeURIComponent(month));
       }
-      else if(page==="Activity"){const [activeActivity,trashedActivity]=await Promise.all([api<any>("activity"),api<any>("activity/trash")]);result={activity:activeActivity.activity||[],activityTrash:trashedActivity.activity||[]};}
+      else if(page==="Activity"){const [activeActivity,trashedActivity,deletionHistory]=await Promise.all([api<any>("activity"),api<any>("activity/trash"),api<any>("activity/deletion-history")]);result={activity:activeActivity.activity||[],activityTrash:trashedActivity.activity||[],activityDeletionHistory:deletionHistory.records||[]};}
       if(active)setPayload(result);
     }catch(e){if(active)setPageError(e instanceof Error?e.message:"Unable to load this page.");}finally{if(active)setLoading(false);}};
     run();
-    let timer:any=null;if(page==="Overview"&&user.role==="admin")timer=setInterval(()=>run(),45000);
-    return()=>{active=false;if(timer)clearInterval(timer);};
+    let timer:any=null;let visibilityHandler:(()=>void)|null=null;if(page==="Overview"&&user.role==="admin"){visibilityHandler=()=>{if(document.visibilityState==="visible")void run();};timer=setInterval(visibilityHandler,180000);document.addEventListener("visibilitychange",visibilityHandler);}
+    return()=>{active=false;if(timer)clearInterval(timer);if(visibilityHandler)document.removeEventListener("visibilitychange",visibilityHandler);};
   },[user,page,date,month,reload,activeBranchId,reportPeriod,reportAnchorDate]);
   useEffect(()=>{
     if(user?.role==="admin"&&page==="Overview"&&payload&&payload.configured===false)setShowLocationSetup(true);
@@ -324,7 +324,7 @@ export default function Index() {
     if(!window.confirm("Final confirmation: permanently delete "+employee.full_name+" ("+employee.employee_code+") and all linked records? This cannot be undone."))return;
     try{
       const result=await api<any>("employees/"+employee.id+"/permanent",{method:"DELETE",body:jsonBody({confirmation:typedCode,reason:reason.trim()})});
-      showNotice("Employee permanently deleted. "+result.relatedRecordsDeleted+" linked database record(s) and "+result.mediaObjectsDeleted+" private file(s) were removed. The deletion audit was retained.");
+      showNotice("Employee permanently deleted. "+result.mediaObjectsQueued+" private media object(s) were identified for cleanup. "+(result.mediaCleanupPending?"Some cleanup jobs remain queued for retry.":"No cleanup jobs remain pending.")+" The deletion audit was retained.");
       refresh();
     }catch(e){setPageError(e instanceof Error?e.message:"Employee could not be permanently deleted.");}
   };
@@ -354,22 +354,41 @@ export default function Index() {
     }catch(e){setPageError(e instanceof Error?e.message:"Attendance could not be corrected.");}
     finally{setCorrecting(false);}
   };
+  const openManualAttendance=(row:Row)=>{
+    if(date!==todayKey()){setPageError("Manual fallback can only be recorded for the current business date.");return;}
+    if(row.check_in_at&&row.check_out_at){showNotice("This employee has completed both attendance events today.");return;}
+    const kind: "check_in"|"check_out"=row.check_in_at?"check_out":"check_in";
+    const timezone=String(payload?.timezone||"Asia/Kolkata");
+    const clock=new Date().toLocaleTimeString("en-GB",{timeZone:timezone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+    setManualAttendanceTarget(row);setManualAttendanceEventType(kind);setManualAttendanceTime(clock);setManualAttendanceReason("");setPageError("");
+  };
+  const submitManualAttendance=async(e:React.FormEvent)=>{
+    e.preventDefault();if(!manualAttendanceTarget)return;
+    if(manualAttendanceReason.trim().length<12){setPageError("Enter a reason of at least 12 characters for manual attendance.");return;}
+    setManualAttendanceSaving(true);setPageError("");
+    try{
+      const result=await api<any>("attendance/manual",{method:"POST",body:jsonBody({employeeId:manualAttendanceTarget.employee_id,eventType:manualAttendanceEventType,time:manualAttendanceTime,workDate:date,reason:manualAttendanceReason.trim()})});
+      setManualAttendanceTarget(null);setManualAttendanceReason("");showNotice(result.message||"Manual attendance saved and audited.");refresh();
+    }catch(e){setPageError(e instanceof Error?e.message:"Manual attendance could not be saved.");}
+    finally{setManualAttendanceSaving(false);}
+  };
   if(booting)return <div className="grid min-h-screen place-items-center bg-slate-50 text-sm font-semibold text-slate-500">Connecting to Kids World secure workspace…</div>;
   if(!user)return <Gate setup={setup} backendError={backendError} onLogin={login} onBootstrap={bootstrap}/>;
   if(user.mustChangePassword)return <ChangePassword onSave={changePassword} onLogout={logout}/>;
 
   const admin=user.role==="admin";
+  const canManageAttendance=admin||Boolean(user.canOperateAttendance);
   const navigation=admin?[
     ["Overview",LayoutDashboard],["Employees",Users],["Team Directory",Users],["Scanner",ScanLine],["Attendance",Clock3],["Requests",CalendarDays],["Holidays",CalendarDays],["Reports",FileBarChart],["Settings",Settings],["Trash",Trash2],["Attendance cleanup",Database],["Activity",Activity]
   ] as const:[
-    ...(user.canOperateAttendance?[["Scanner",ScanLine] as const]:[]),
+    ...(user.canOperateAttendance?[["Attendance",Clock3] as const,["Scanner",ScanLine] as const]:[]),
     ["My Attendance",Clock3],["My Requests",CalendarDays],["Monthly Report",FileBarChart],["My Profile",UserRound]
   ] as const;
   const heading=page==="Overview"?"Business overview":page==="Employees"?"Employee management":page==="Team Directory"?"Team directory":page==="Attendance"?"Attendance records":page==="Scanner"?"Central attendance scanner":page==="My Attendance"?"My attendance":page==="Requests"?"Leave and absence requests":page==="My Requests"?"My requests":page==="Holidays"?"Holiday calendar":page==="Reports"?"Monthly attendance report":page==="Monthly Report"?"My attendance history":page==="Settings"?"Business settings":page==="Trash"?"Trash and restore":page==="Attendance cleanup"?"Attendance cleanup":"Activity log";
 
   const reportRows=(payload?.reports||[]).filter((row:Row)=>reportCategoryFilter==="all"||row.staffCategory===reportCategoryFilter);
   const exportReport=()=>{if(!reportRows.length){showNotice("There are no report rows to export.");return;}const rows=reportRows.map((r:Row)=>({Employee:r.employeeName,EmployeeID:r.employeeCode,Designation:r.designation,Category:r.staffCategory,Subcategory:r.staffSubcategory,EmploymentType:r.employmentType,Present:r.presentDays,Late:r.lateDays,Leave:r.leaveDays,Excused:r.excusedAbsenceDays,Absent:r.absentDays,WorkingDays:r.workingDays,Attendance:r.attendancePercentage===null?"N/A":r.attendancePercentage+"%",DailyWageINR:Number(r.dailyWagePaise||0)/100,EarnedWagesINR:Number(r.earnedWagesPaise||0)/100,OvertimeMinutes:r.overtimeMinutes,OvertimeINR:Number(r.overtimePaise||0)/100,LateDeductionINR:Number(r.lateDeductionPaise||0)/100,AdvanceINR:Number(r.advancePaise||0)/100,AdjustmentsAddedINR:Number(r.adjustmentAdditionsPaise||0)/100,AdjustmentsDeductedINR:Number(r.adjustmentDeductionsPaise||0)/100,NetPayINR:Number(r.netPayPaise||0)/100}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Workforce payroll");const range=reportRange(reportPeriod,month,reportAnchorDate);XLSX.writeFile(wb,"kids-world-"+reportPeriod+"-report-"+range.startDate+"-to-"+range.endDate+".xlsx");};
-  const exportDaily=()=>{const rows=(payload?.attendance||[]).map((r:Row)=>({Employee:r.full_name,EmployeeID:r.employee_code,Date:date,Status:r.status,CheckIn:r.check_in_at||"",CheckOut:r.check_out_at||"",Latitude:r.check_in_latitude??"",Longitude:r.check_in_longitude??"",GPSAccuracy:r.check_in_accuracy??""}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Daily attendance");XLSX.writeFile(wb,"kids-world-daily-"+date+".xlsx");};
+  const exportDaily=()=>{const rows=(payload?.attendance||[]).map((r:Row)=>({Employee:r.full_name,EmployeeID:r.employee_code,Date:date,Status:r.status,CheckIn:r.check_in_at||"",CheckOut:r.check_out_at||"",Latitude:r.check_in_latitude??"",Longitude:r.check_in_longitude??"",GPSAccuracy:r.check_in_accuracy??"",CheckInMethod:r.check_in_method||"legacy",CheckOutMethod:r.check_out_method||"",ManualCheckInReason:r.check_in_manual_reason||"",ManualCheckOutReason:r.check_out_manual_reason||""}));const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Daily attendance");XLSX.writeFile(wb,"kids-world-daily-"+date+".xlsx");};
   const activityRows=activityView==="trash"?(payload?.activityTrash||[]):(payload?.activity||[]);
   const exportActivityBackup=()=>{const rows=activityRows;if(!rows.length){showNotice("No activity records to export.");return;}const blob=new Blob([JSON.stringify(rows,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="kids-world-activity-backup-"+todayKey()+".json";a.click();URL.revokeObjectURL(url);};
 
@@ -511,7 +530,7 @@ export default function Index() {
             </div>
             <p className="mt-3 text-[11px] leading-5 text-slate-500">Daily rate ₹{(Number(payload.employeeSummary.dailyWagePaise||0)/100).toFixed(2)} · Present {payload.employeeSummary.presentDays} days · Late {payload.employeeSummary.lateDays} days · Approved leave {payload.employeeSummary.leaveDays} days.</p>
           </div>}
-          <div className={card}><div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="font-bold text-slate-900">{admin?"Daily attendance register":"Your attendance record"}</h2><p className="mt-1 text-xs text-slate-500">All timestamps use the Asia/Kolkata business timezone.</p></div><div className="flex w-full flex-wrap items-end gap-2 sm:w-auto"><label className="min-w-0 flex-1 text-xs font-semibold text-slate-500 sm:flex-none">Date<input className={field+" mt-1"} type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>{admin&&<button className={outline+" h-11 shrink-0"} onClick={exportDaily}><ArrowDownToLine size={15}/> Excel</button>}</div></div>{admin&&<div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          <div className={card}><div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="font-bold text-slate-900">{canManageAttendance?"Daily attendance register":"Your attendance record"}</h2><p className="mt-1 text-xs text-slate-500">All timestamps use the Asia/Kolkata business timezone.</p></div><div className="flex w-full flex-wrap items-end gap-2 sm:w-auto"><label className="min-w-0 flex-1 text-xs font-semibold text-slate-500 sm:flex-none">Date<input className={field+" mt-1"} type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>{admin&&<button className={outline+" h-11 shrink-0"} onClick={exportDaily}><ArrowDownToLine size={15}/> Excel</button>}</div></div>{admin&&<div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
             {[
               ["Attended",(payload?.attendance||[]).filter((r:Row)=>["Present","Late","Checked out","Late · Checked out"].includes(r.status)).length],
               ["Late",(payload?.attendance||[]).filter((r:Row)=>String(r.status).startsWith("Late")).length],
@@ -528,14 +547,14 @@ export default function Index() {
                 <div className="min-w-0 flex-1"><p className="break-words text-sm font-bold text-slate-900">{r.full_name}</p><p className="mt-0.5 text-xs text-slate-500">{r.employee_code}</p><div className="mt-2"><StatusPill value={r.status}/></div></div>
               </div>
               <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs">
-                <div><p className="text-slate-400">Check in</p><p className="mt-1 font-semibold text-slate-800">{labelTime(r.check_in_at)}</p></div>
-                <div><p className="text-slate-400">Check out</p><p className="mt-1 font-semibold text-slate-800">{labelTime(r.check_out_at)}</p></div>
+                <div><p className="text-slate-400">Check in</p><p className="mt-1 font-semibold text-slate-800">{labelTime(r.check_in_at)}</p>{r.check_in_method==="manual"&&<span className="mt-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">Manual · no GPS</span>}</div>
+                <div><p className="text-slate-400">Check out</p><p className="mt-1 font-semibold text-slate-800">{labelTime(r.check_out_at)}</p>{r.check_out_method==="manual"&&<span className="mt-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">Manual · no GPS</span>}</div>
                 <div><p className="text-slate-400">GPS distance</p><p className="mt-1 font-semibold text-slate-800">{r.check_in_distance_meters==null?"—":Math.round(r.check_in_distance_meters)+" m"}</p></div>
               </div>
-              {admin&&<div className="mt-3 border-t border-slate-100 pt-3">{r.attendance_id?<button type="button" className={outline+" min-h-10 w-full"} onClick={()=>openCorrection(r)}>Correct attendance</button>:<p className="text-xs text-slate-400">No attendance event to correct.</p>}</div>}
+              {canManageAttendance&&<div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">{admin&&r.attendance_id&&<button type="button" className={outline+" min-h-10 flex-1"} onClick={()=>openCorrection(r)}>Correct attendance</button>}{date===todayKey()&&!r.check_out_at&&<button type="button" className={outline+" min-h-10 flex-1"} onClick={()=>openManualAttendance(r)}>{r.check_in_at?"Manual check-out":"Manual check-in"}</button>}</div>}
             </article>)}
           </div>
-          <div className="mt-4 hidden overflow-x-auto md:block"><table className="data-table"><thead><tr><th>Employee</th><th>Check in</th><th>Check out</th><th>GPS distance</th><th>Status</th>{admin&&<th>Action</th>}</tr></thead><tbody>{(payload?.attendance||[]).map((r:Row)=><tr key={r.employee_id}><td><div className="flex items-center gap-3">{r.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(r.profile_image_key)} alt="" loading="lazy" className="h-9 w-9 rounded-lg object-cover"/>:<span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-xs font-bold text-blue-700">{String(r.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}<span><span className="block font-semibold">{r.full_name}</span><span className="text-xs text-slate-400">{r.employee_code}</span></span></div></td><td>{labelTime(r.check_in_at)}</td><td>{labelTime(r.check_out_at)}</td><td>{r.check_in_distance_meters==null?"—":Math.round(r.check_in_distance_meters)+" m"}</td><td><StatusPill value={r.status}/></td>{admin&&<td>{r.attendance_id?<button type="button" className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={()=>openCorrection(r)}>Correct</button>:<span className="text-xs text-slate-400">—</span>}</td>}</tr>)}</tbody></table></div>
+          <div className="mt-4 hidden overflow-x-auto md:block"><table className="data-table"><thead><tr><th>Employee</th><th>Check in</th><th>Check out</th><th>GPS distance</th><th>Status</th>{canManageAttendance&&<th>Action</th>}</tr></thead><tbody>{(payload?.attendance||[]).map((r:Row)=><tr key={r.employee_id}><td><div className="flex items-center gap-3">{r.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(r.profile_image_key)} alt="" loading="lazy" className="h-9 w-9 rounded-lg object-cover"/>:<span className="grid h-9 w-9 place-items-center rounded-lg bg-blue-50 text-xs font-bold text-blue-700">{String(r.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}<span><span className="block font-semibold">{r.full_name}</span><span className="text-xs text-slate-400">{r.employee_code}</span></span></div></td><td><div>{labelTime(r.check_in_at)}</div>{r.check_in_method==="manual"&&<span className="mt-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">Manual · no GPS</span>}</td><td><div>{labelTime(r.check_out_at)}</div>{r.check_out_method==="manual"&&<span className="mt-1 inline-block rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">Manual · no GPS</span>}</td><td>{r.check_in_distance_meters==null?"—":Math.round(r.check_in_distance_meters)+" m"}</td><td><StatusPill value={r.status}/></td>{canManageAttendance&&<td><div className="flex flex-wrap gap-1">{admin&&r.attendance_id&&<button type="button" className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={()=>openCorrection(r)}>Correct</button>}{date===todayKey()&&!r.check_out_at&&<button type="button" className="rounded-lg border border-amber-200 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-50" onClick={()=>openManualAttendance(r)}>{r.check_in_at?"Manual out":"Manual in"}</button>}</div></td>}</tr>)}</tbody></table></div>
           {!(payload?.attendance||[]).length&&<p className="py-8 text-center text-sm text-slate-400">No employees to show for this date.</p>}
         </div>
         </section>}
@@ -572,6 +591,7 @@ export default function Index() {
             <p className="mt-1 text-sm leading-6 text-slate-600">Restore keeps the employee's last Active/Inactive status. Permanent deletion removes the employee's attendance history, requests, photos, documents and biometric data. A minimal admin deletion audit remains.</p>
             <p className="mt-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-900">Permanent deletion cannot be undone. Before removing an employee, check any employment, payroll or statutory record-retention obligations that apply to this business.</p>
           </div>
+           {Number(payload.mediaCleanupPending||0)>0&&<div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">{payload.mediaCleanupPending} private face-image cleanup item(s) are still pending in R2. Refresh Trash to retry after storage connectivity is restored.</div>}
           <div className={card}>
             <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deleted employees</h3><p className="mt-1 text-xs text-slate-500">Restore records or permanently erase the employee and linked operational data.</p></div><span className="rounded-lg bg-slate-100 px-3 py-1 text-sm font-bold">{(payload.employees||[]).length}</span></div>
             <div className="mt-4 divide-y divide-slate-100">
@@ -688,11 +708,47 @@ export default function Index() {
             </div>)}
             {!activityRows.length&&<p className="py-8 text-center text-sm text-slate-400">{activityView==="trash"?"Trash is empty.":"No active audit events yet."}</p>}
           </div>
+          <div className="mt-6 border-t border-slate-200 pt-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div><h3 className="font-bold text-slate-900">Permanent deletion history</h3><p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">A separate restricted ledger records the removed activity, deletion time, administrator and reason. Entries cannot be changed or deleted through the application.</p></div>
+              <span className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">{(payload.activityDeletionHistory||[]).length} records</span>
+            </div>
+            <div className="mt-3 divide-y divide-slate-100">
+              {(payload.activityDeletionHistory||[]).map((record:Row)=><article key={record.id} className="rounded-xl py-3">
+                <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words text-sm font-semibold text-slate-800">{record.target_action}</p><span className="text-xs text-slate-500">Removed {labelDate(String(record.deleted_at||"").slice(0,10))} {labelTime(record.deleted_at)}</span></div>
+                <p className="mt-1 break-words text-xs text-slate-500">{record.target_entity_type} · Original date: {labelDate(String(record.target_created_at||"").slice(0,10))}</p>
+                <p className="mt-1 break-words text-xs text-slate-600">Removed by {record.deleted_by_name}. Reason: {record.reason}</p>
+              </article>)}
+              {!(payload.activityDeletionHistory||[]).length&&<p className="py-5 text-center text-xs text-slate-400">No permanent activity deletions recorded.</p>}
+            </div>
+          </div>
         </section>}
         {page==="My Profile"&&user.role==="employee"&&<section className="space-y-5"><div className={card}><div className="flex min-w-0 flex-wrap items-center gap-4 sm:gap-5"><div className="h-20 w-20 flex-none overflow-hidden rounded-2xl bg-blue-100 sm:h-24 sm:w-24">{user.profileImageUrl?<img src={user.profileImageUrl} alt="Your employee profile" className="h-full w-full object-cover"/>:<div className="grid h-full w-full place-items-center text-2xl font-extrabold text-blue-800">{user.fullName.split(" ").map(x=>x[0]).slice(0,2).join("")}</div>}</div><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Employee profile</p><h2 className="mt-1 break-words text-xl font-extrabold text-slate-900 sm:text-2xl">{user.fullName}</h2><p className="mt-1 text-sm text-slate-500">{user.designation||"Employee"} · {user.employeeCode||"Employee ID unavailable"}</p></div></div><div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Email address</p><p className="mt-1 break-all text-sm font-semibold text-slate-800">{user.email}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Phone number</p><p className="mt-1 text-sm font-semibold text-slate-800">{user.phone||"Not provided"}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Joining date</p><p className="mt-1 text-sm font-semibold text-slate-800">{user.joinedOn?labelDate(user.joinedOn):"Not available"}</p></div><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Account type</p><p className="mt-1 text-sm font-semibold capitalize text-slate-800">{user.role}</p></div></div><p className="mt-5 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-500">Your profile details are maintained by the administrator. Contact the administrator if your name, contact number, designation or joining date needs correction.</p></div></section>}
         <footer className="mt-8 border-t border-slate-200 pt-5 text-xs leading-5 text-slate-400">Kids World Workforce · Face attendance · Encrypted reference templates · Asia/Kolkata timezone.</footer>
       </div>
     </main>
+    {manualAttendanceTarget&&<div className="fixed inset-0 z-[85] flex items-start justify-center overflow-y-auto bg-slate-950/60 p-3 sm:items-center sm:p-4">
+      <form onSubmit={submitManualAttendance} className="my-3 w-full max-w-lg rounded-3xl bg-white p-5 shadow-2xl sm:p-6" role="dialog" aria-modal="true" aria-labelledby="manual-attendance-title">
+        <div className="flex items-start justify-between gap-3">
+          <div><p className="text-xs font-bold uppercase tracking-widest text-amber-700">Audited fallback · {manualAttendanceEventType==="check_in"?"Check-in":"Check-out"}</p><h2 id="manual-attendance-title" className="mt-1 text-xl font-extrabold text-slate-900">{manualAttendanceTarget.full_name}</h2><p className="mt-1 text-sm text-slate-500">{manualAttendanceTarget.employee_code} · {labelDate(date)}</p></div>
+          <button type="button" aria-label="Close manual attendance" className="rounded-lg p-2 hover:bg-slate-100" onClick={()=>setManualAttendanceTarget(null)} disabled={manualAttendanceSaving}><X size={19}/></button>
+        </div>
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+          Use this only when the camera or GPS workflow is unavailable and the operator has checked the employee against the branch's manual register. This entry will be marked Manual; GPS coordinates will remain empty, not fabricated.
+        </div>
+        <label className="mt-4 block text-sm font-semibold text-slate-700">Actual {manualAttendanceEventType==="check_in"?"check-in":"check-out"} time
+          <input type="time" className={field+" mt-1"} value={manualAttendanceTime} onChange={e=>setManualAttendanceTime(e.target.value)} required/>
+        </label>
+        <label className="mt-4 block text-sm font-semibold text-slate-700">Reason for manual entry
+          <textarea className={field+" mt-1 min-h-24"} value={manualAttendanceReason} onChange={e=>setManualAttendanceReason(e.target.value)} minLength={12} maxLength={500} required placeholder="Example: Branch camera unavailable; identity and time verified against the signed paper register."/>
+        </label>
+        <p className="mt-2 text-xs text-slate-500">The signed-in administrator or branch attendance operator is recorded as the actor. The event cannot be submitted by the employee.</p>
+        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button type="button" className={outline} onClick={()=>setManualAttendanceTarget(null)} disabled={manualAttendanceSaving}>Cancel</button>
+          <button type="submit" className={button} disabled={manualAttendanceSaving}>{manualAttendanceSaving?"Saving manual record…":"Save manual attendance"}</button>
+        </div>
+      </form>
+    </div>}
     {correctionTarget&&<div className="fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-slate-950/55 p-3 sm:items-center sm:p-4" onMouseDown={e=>{if(e.target===e.currentTarget&&!correcting)setCorrectionTarget(null);}}><form onSubmit={submitCorrection} className="my-2 max-h-[calc(100dvh-1rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-3xl bg-white p-4 shadow-2xl sm:my-6 sm:max-h-[calc(100dvh-3rem)] sm:p-6">
       <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-widest text-blue-700">Attendance correction</p><h2 className="mt-1 text-xl font-extrabold text-slate-900">{correctionTarget.full_name}</h2><p className="mt-1 text-sm text-slate-500">{correctionTarget.employee_code} · {labelDate(correctionTarget.work_date||date)}</p></div><button type="button" aria-label="Close correction" className="rounded-lg p-2 hover:bg-slate-100" onClick={()=>setCorrectionTarget(null)} disabled={correcting}><X size={19}/></button></div>
       <p className="mt-3 text-xs text-slate-500">Correct a wrong punch. The original times, new times and reason are kept in the audit history.</p>

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, readJson } from "../server/utils/workforce.ts";
+import { ApiError, amountToPaise, branchForWorkDate, canAccessEmployeeFile, countBranchHolidaysForEmployee, hasConfiguredWorkplaceLocation, localDateTimeToIso, evaluateGeofence, errorResponse, canViewBranchAttendanceRoster, readJson } from "../server/utils/workforce.ts";
 import { decryptFaceDescriptor, encryptFaceDescriptor, faceDescriptorSimilarity, FACE_DESCRIPTOR_LENGTH } from "../server/utils/face.ts";
 
 test("Admin file access is limited to the active branch", () => {
@@ -31,6 +32,14 @@ test("Branch history returns the branch active on the requested work date", () =
 test("Branch lookup safely handles employees without migration history", () => {
   assert.equal(branchForWorkDate({ branch_id: "branch-2" }, [], "2026-12-23"), "branch-2");
   assert.equal(branchForWorkDate({ branch_id: null }, [], "2026-12-23"), null);
+});
+
+test("Employee holiday days count only dates assigned to that employee in the selected branch", () => {
+  const assignedToBranch = ["2026-12-01", "2026-12-02", "2026-12-07", "2026-12-08"];
+  const branchWorkingDays = ["2026-12-01", "2026-12-07"];
+  assert.equal(countBranchHolidaysForEmployee(assignedToBranch, branchWorkingDays), 2);
+  assert.equal(countBranchHolidaysForEmployee([], branchWorkingDays), 0);
+  assert.equal(countBranchHolidaysForEmployee(assignedToBranch, assignedToBranch), 0);
 });
 
 test("Workplace GPS is configured only when both finite coordinates exist", () => {
@@ -300,4 +309,50 @@ test("Rupee amount parser rejects zero, excess decimals, malformed and over-limi
     assert.throws(() => amountToPaise(value), ApiError, `Expected ${value} to be rejected`);
   }
   assert.throws(() => amountToPaise("2.00", 100), /within the allowed limit/);
+});
+
+test("Branch attendance operators may view profile photos only in their own branch", () => {
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "profile"), true);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "employee-document"), false);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "face-sample"), false);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-3", "branch-2", "branch-1", true, "profile"), false);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", false, "profile"), false);
+});
+
+
+test("Cloudflare resource-limit failures return a recoverable 503 without leaking internals", async () => {
+  const response = errorResponse(new Error("script exceeded CPU time limit"));
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("Retry-After"), "30");
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /Refresh the register before retrying/);
+  assert.doesNotMatch(body.error, /CPU time limit/);
+});
+
+test("unexpected API failures tell operators to verify the register before retrying", async () => {
+  const response = errorResponse(new Error("internal database binding detail"));
+  assert.equal(response.status, 500);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /Check whether the record was saved before repeating/);
+  assert.doesNotMatch(body.error, /database binding detail/);
+});
+
+test("only Admin or an explicitly requesting branch operator can load the branch roster", () => {
+  assert.equal(canViewBranchAttendanceRoster("admin", false, false), true);
+  assert.equal(canViewBranchAttendanceRoster("employee", true, true), true);
+  assert.equal(canViewBranchAttendanceRoster("employee", false, true), false);
+  assert.equal(canViewBranchAttendanceRoster("employee", true, false), false);
+});
+
+
+test("employee self-punch routes remain explicitly blocked and have no legacy writer", () => {
+  const routeSource = readFileSync(
+    new URL("../server/routes/api/[...path].ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    routeSource,
+    /if\(method==="POST"&&\(path==="attendance\/check-in"\|\|path==="attendance\/check-out"\)\)\s*\{\s*throw new ApiError\(403,/,
+  );
+  assert.doesNotMatch(routeSource, /markAttendance\(/);
 });

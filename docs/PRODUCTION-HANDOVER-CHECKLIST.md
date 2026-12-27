@@ -21,11 +21,11 @@ Store backups separately from the live Cloudflare account where practical. Restr
 
 ## 3. Secrets and Cloudflare bindings
 
-Verify the Worker has the `DB` D1 binding and `MEDIA` R2 binding configured for the intended production resources.
+Verify the Worker has the `DB` D1 binding and `MEDIA` R2 binding configured for the intended production resources. The current `wrangler.jsonc` contains production bindings only; create separate staging D1/R2 resources and an `env.staging` configuration before attempting a restore rehearsal. Do not reuse production IDs or bucket names for staging.
 
 - `FACE_TEMPLATE_ENCRYPTION_KEY`: base64 encoding of exactly 32 random bytes. Keep it secret and backed up.
 - `BOOTSTRAP_SECRET`: use only for first-owner provisioning; remove it after the owner account has been created.
-- Do not store secrets in GitHub source, issue comments, screenshots, chat or the app's client bundle.
+- Do not store secrets in GitHub source, issue comments, screenshots, chat or the app's client bundle. Cloudflare Worker secrets cannot replace an offline key backup; the owner must already possess the original `FACE_TEMPLATE_ENCRYPTION_KEY` in an approved secret manager. If the original value is lost, do not rotate it casually because existing face descriptors will no longer decrypt.
 - Confirm R2 is private. Public object listing or public access to employee photographs/documents is not acceptable.
 
 ## 4. Database rollout
@@ -37,7 +37,7 @@ pnpm install --frozen-lockfile
 pnpm db:migrate:remote
 ```
 
-The migration history is additive through `0012_face_descriptor_aad.sql`. Do not use D1 reset/recreate commands, delete the migration history or apply migrations against an unverified database binding. The latest migrations add employee workflow requests and context-bound face-descriptor encryption metadata. Existing encryption-version-1 descriptors remain readable; newly enrolled descriptors use version 2.
+The migration history is additive through `0016_manual_attendance_fallback.sql` on `feature/production-hardening`. The package script `pnpm db:migrate:remote` is branch-guarded and runs only from `release/kids-world-workforce`; use `pnpm db:migrate:local` for local development. The guard does not replace backup, staging rehearsal or explicit approval. Do not use D1 reset/recreate commands, delete the migration history or apply migrations against an unverified database binding. Migrations `0011`–`0013` add employee workflow requests, context-bound face-descriptor encryption metadata and salary-advance approvals. Migration `0014` adds a retryable private-media cleanup outbox and append-only activity-deletion ledger. Migration `0015` binds one-use face confirmation to a unique attendance-event idempotency key. Migration `0016` rebuilds attendance days to support audited manual check-in/out without invented GPS coordinates. Historical rows are labelled Face only when the corresponding attendance event explicitly records `method: face-match` and the required GPS fields exist; ambiguous older rows remain Legacy, even when they contain GPS coordinates. Existing encryption-version-1 descriptors remain readable; newly enrolled descriptors use version 2.
 
 After migration, verify the D1 migration history and the expected tables/columns before deploying the Worker. The repository CI applies migrations only to its isolated local test database; it has not changed the production database.
 
@@ -79,6 +79,7 @@ Verify with test accounts before importing live employees:
 - Verify the daily wage, effective-date history, late deduction, advances, overtime and manual adjustments against the business's approved rules.
 - This module records and reports workforce wage figures; it is not a statutory Indian payroll, tax, provident-fund, ESI or payslip compliance engine.
 - Test employee Trash, restore and permanent deletion only against a backed-up staging copy. Verify linked R2 media cleanup and the retained deletion audit.
+- Simulate R2 deletion failure after the D1 employee purge and confirm the cleanup outbox remains retryable. Verify an employee with more than 200 media objects is rejected before database mutation.
 - Verify activity-log restore/permanent-delete behavior and confirm that recent-activity export is not being mistaken for a database backup.
 
 ## 9. Devices, network and recovery
@@ -88,6 +89,10 @@ Verify with test accounts before importing live employees:
 - Simulate a network interruption during confirmation. The operator must check the attendance register/receipt before retrying; never assume a timed-out request failed to save.
 - Restore the backed-up D1, R2 objects and encryption key to staging. Verify profile/document access, face-template decryption and historical reports after restore.
 - Document who is on call for Cloudflare account, deployment, backup and incident response.
+
+## 10. Same-day go-live window
+
+Use `docs/GO-LIVE-WINDOW.md` to run a 180-minute staged release rehearsal. If the backup, restore, physical branch, device, biometric or owner-acceptance gates cannot be completed inside the window, **do not replace the existing attendance register today**. Keep the app in staging/pilot until those gates pass. A deadline does not justify skipping a backup or applying migrations to an unverified database.
 
 ## 10. Release decision
 

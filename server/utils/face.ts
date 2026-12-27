@@ -22,16 +22,44 @@ function readDescriptor(value: unknown): number[] {
   return descriptor;
 }
 
+// Cloudflare Worker isolates are reused across requests. Cache only non-extractable
+// CryptoKeys. Keep a one-way fingerprint rather than retaining the base64 secret string.
+let importedKeyFingerprint: string | null = null;
+let importedKeyPromise: Promise<CryptoKey> | null = null;
+
 async function encryptionKey(secret: string | undefined): Promise<CryptoKey> {
   if (!secret) throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY is not configured.");
-  let raw: Uint8Array;
-  try {
-    raw = decodeBase64(secret);
-  } catch {
-    throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must be base64-encoded.");
+  const fingerprintBytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(secret),
+  );
+  const fingerprint = encodeBase64(new Uint8Array(fingerprintBytes));
+
+  if (importedKeyFingerprint !== fingerprint || !importedKeyPromise) {
+    const keyPromise = (async () => {
+      let raw: Uint8Array;
+      try {
+        raw = decodeBase64(secret);
+      } catch {
+        throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must be base64-encoded.");
+      }
+      if (raw.length !== 32) throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must decode to exactly 32 bytes.");
+      return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    })();
+    importedKeyFingerprint = fingerprint;
+    importedKeyPromise = keyPromise;
   }
-  if (raw.length !== 32) throw new Error("FACE_TEMPLATE_ENCRYPTION_KEY must decode to exactly 32 bytes.");
-  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+
+  const keyPromise = importedKeyPromise;
+  try {
+    return await keyPromise;
+  } catch (error) {
+    if (importedKeyPromise === keyPromise) {
+      importedKeyPromise = null;
+      importedKeyFingerprint = null;
+    }
+    throw error;
+  }
 }
 
 export type FaceDescriptorContext = {
