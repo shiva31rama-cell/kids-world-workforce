@@ -306,6 +306,8 @@ test("Attendance cycle limit evaluation rejects malformed and out-of-range limit
   assert.equal(nextAttendanceAction(0, 0, false, 0, 3), null);
   assert.equal(nextAttendanceAction(0, 0, false, 3, 21), null);
   assert.equal(nextAttendanceAction(1.5, 0, false, 3, 3), null);
+  assert.equal(nextAttendanceAction(2, 1, false, 3, 3), null);
+  assert.equal(nextAttendanceAction(2, 0, true, 3, 3), null);
 });
 
 test("Rupee amounts convert to exact integer paise without floating-point drift", () => {
