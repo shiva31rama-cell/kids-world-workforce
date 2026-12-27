@@ -90,10 +90,12 @@ This is an application-level request workflow, not a statutory HR grievance syst
 
 - Current hardening additions: 20s read / 35s write / 90s upload client deadlines with uncertain-write warnings; same-token retry only for idempotent face confirmation; maximum 12 concurrent descriptor decryptions; 25-row challenge pruning; 10-object R2 cleanup batches. The standard `db:migrate:remote` package script also requires the reviewed release branch.
 
-- GitHub Actions runs 52089100713 and 52089101891 passed on branch head `e23d5653c09a42610309e11537fb316c86b77413`: D1 migrations through 0016, TypeScript, all 49 unit tests, production build and lint.
+- GitHub Actions runs 52089696140 and 52089694022 passed on branch head `3cd1405baa4b78ea7a7c00f25fe8abec96458c73`: D1 migrations through 0016, TypeScript, all 52 unit tests, production build and lint.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - This repository currently has unit/database tests but no authenticated Worker-to-D1/R2 integration suite and no browser end-to-end test suite. Real Cloudflare staging restore, real-device testing, performance/biometric calibration and a documented pilot are still required. Use `docs/GO-LIVE-WINDOW.md` for the staged 180-minute rehearsal.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
+
+- The legacy employee self-punch writer is removed; employee `attendance/check-in` and `attendance/check-out` POST routes continue to return HTTP 403. The deployment and remote D1 migration package scripts are guarded to `release/kids-world-workforce`.
 
 ## Required before a real employee pilot
 
