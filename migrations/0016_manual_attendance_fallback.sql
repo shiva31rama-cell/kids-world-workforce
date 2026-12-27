@@ -69,11 +69,27 @@ SELECT
   check_in_evidence_key,check_out_at,check_out_latitude,check_out_longitude,
   check_out_accuracy,check_out_distance_meters,check_out_evidence_key,
   CASE WHEN check_in_latitude IS NOT NULL AND check_in_longitude IS NOT NULL
-    AND check_in_accuracy IS NOT NULL AND check_in_distance_meters IS NOT NULL THEN 'face' ELSE 'legacy' END,
+    AND check_in_accuracy IS NOT NULL AND check_in_distance_meters IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM attendance_events ae
+      WHERE ae.employee_id=attendance_days.employee_id
+        AND ae.branch_id=attendance_days.branch_id
+        AND ae.work_date=attendance_days.work_date
+        AND ae.event_type='check_in'
+        AND json_extract(ae.metadata_json,'$.method')='face-match'
+    ) THEN 'face' ELSE 'legacy' END,
   NULL,
   CASE WHEN check_out_at IS NULL THEN NULL
     WHEN check_out_latitude IS NOT NULL AND check_out_longitude IS NOT NULL
-      AND check_out_accuracy IS NOT NULL AND check_out_distance_meters IS NOT NULL THEN 'face'
+      AND check_out_accuracy IS NOT NULL AND check_out_distance_meters IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM attendance_events ae
+        WHERE ae.employee_id=attendance_days.employee_id
+          AND ae.branch_id=attendance_days.branch_id
+          AND ae.work_date=attendance_days.work_date
+          AND ae.event_type='check_out'
+          AND json_extract(ae.metadata_json,'$.method')='face-match'
+      ) THEN 'face'
     ELSE 'legacy' END,
   NULL,
   created_at,updated_at
