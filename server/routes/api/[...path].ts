@@ -451,7 +451,8 @@ export default defineHandler(async(event:any)=>{
    }
   if(method==="GET"&&path==="attendance"){
    const s=await settings(db,branchId),day=url.searchParams.get("date")||todayInZone(s?.timezone||"Asia/Kolkata");if(!validDate(day))throw new ApiError(400,"Select a valid date.");
-   const operatorAccess=user.role==="admin"||Boolean(await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first());
+   const wantsBranchRoster=url.searchParams.get("roster")==="1";
+   const operatorAccess=user.role==="admin"||(wantsBranchRoster&&user.role==="employee"&&Boolean(await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first()));
    const rows=await attendanceRows(db,user,day,branchId,s?.timezone||"Asia/Kolkata",operatorAccess),weekly=parseWeekly(s?.weekly_holidays_json),special=await db.prepare("SELECT name FROM branch_holidays WHERE branch_id=? AND holiday_date=? AND deleted_at IS NULL").bind(branchId,day).first();
    const requests=await db.prepare("SELECT employee_id,request_type FROM absence_requests WHERE branch_id=? AND status='approved' AND start_date<=? AND end_date>=?").bind(branchId,day,day).all(),leaveIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="leave").map((x:any)=>x.employee_id)),excusedIds=new Set((requests.results||[]).filter((x:any)=>x.request_type==="absence").map((x:any)=>x.employee_id));
    const isHoliday=Boolean(special||weekly.includes(weekdayName(day))),today=todayInZone(s?.timezone||"Asia/Kolkata");
