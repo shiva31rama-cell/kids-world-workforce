@@ -149,6 +149,14 @@ export function branchForWorkDate(employee:{branch_id?:string|null},history:Arra
 export function hasConfiguredWorkplaceLocation(settings:{latitude?:unknown;longitude?:unknown}|null|undefined):boolean{
  return typeof settings?.latitude==="number"&&Number.isFinite(settings.latitude)&&typeof settings?.longitude==="number"&&Number.isFinite(settings.longitude);
 }
+export function canViewBranchAttendanceRoster(
+ role:"admin"|"employee",
+ explicitlyRequested:boolean,
+ hasActiveBranchOperatorGrant:boolean,
+):boolean{
+ return role==="admin"||(role==="employee"&&explicitlyRequested&&hasActiveBranchOperatorGrant);
+}
+
 export function canAccessEmployeeFile(
  role:"admin"|"employee",
  requestingEmployeeId:string|null|undefined,
