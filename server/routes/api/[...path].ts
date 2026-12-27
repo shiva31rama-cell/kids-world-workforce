@@ -291,6 +291,57 @@ export default defineHandler(async(event:any)=>{
    ]);
    return json({branches:branches.results||[],unassignedEmployees:unassigned.results||[]});
   }
+  if(method==="GET"&&path==="operators"){
+   requireAdmin(user);
+   const operator=await db.prepare("SELECT oa.user_id,oa.operator_code,u.login_id,u.full_name,u.is_active,oa.branch_1_access,oa.branch_2_access,oa.created_at FROM attendance_operator_accounts oa JOIN users u ON u.id=oa.user_id WHERE oa.revoked_at IS NULL AND u.is_active=1 LIMIT 1").first();
+   return json({operator:operator?{userId:operator.user_id,operatorCode:operator.operator_code,loginId:operator.login_id,fullName:operator.full_name,branch1Access:Boolean(operator.branch_1_access),branch2Access:Boolean(operator.branch_2_access),createdAt:operator.created_at}:null});
+  }
+  if(method==="POST"&&path==="operators"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),name=text(body.fullName,120),branch1=body.branch1Access===true,branch2=body.branch2Access===true;
+   if(name.length<2)throw new ApiError(400,"Enter the attendance operator's full name.");
+   if(!branch1&&!branch2)throw new ApiError(400,"Authorize the attendance operator for at least one branch.");
+   const active=await db.prepare("SELECT user_id FROM attendance_operator_accounts WHERE revoked_at IS NULL LIMIT 1").first();
+   if(active)throw new ApiError(409,"An active dedicated attendance operator already exists. Update or revoke that account first.");
+   const last=await db.prepare("SELECT MAX(CAST(SUBSTR(operator_code,8) AS INTEGER)) last_code FROM attendance_operator_accounts WHERE operator_code GLOB 'KW-ATT-[0-9]*'").first();
+   const operatorCode="KW-ATT-"+String(Number(last?.last_code||0)+1).padStart(3,"0"),uid=randomId(),now=new Date().toISOString();
+   const email=operatorCode.toLowerCase()+"@accounts.kidsworld.invalid";
+   const secretBytes=crypto.getRandomValues(new Uint8Array(24)),temporaryPassword=Array.from(secretBytes).map((value:number)=>value.toString(16).padStart(2,"0")).join("");
+   const passwordHash=await hashPassword(temporaryPassword);
+   try{
+    await db.batch([
+     db.prepare("INSERT INTO users(id,employee_id,email,full_name,role,login_id,password_hash,is_active,must_change_password,created_at,updated_at) VALUES(?,NULL,?,?,'employee',?,?,1,1,?,?)").bind(uid,email,name,operatorCode,passwordHash,now,now),
+     db.prepare("INSERT INTO attendance_operator_accounts(user_id,operator_code,branch_1_access,branch_2_access,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(uid,operatorCode,branch1?1:0,branch2?1:0,user.id,now),
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,'Attendance operator account created','attendance_operator',?,?,?)").bind(randomId(),user.id,user.full_name,uid,JSON.stringify({operatorCode,branch1Access:branch1,branch2Access:branch2}),now)
+    ]);
+   }catch(error){
+    if(String(error).includes("idx_one_active_standalone_attendance_operator")||String(error).includes("UNIQUE constraint"))throw new ApiError(409,"An active attendance operator already exists or the generated login ID is already used.");
+    throw error;
+   }
+   return json({ok:true,operator:{userId:uid,operatorCode,loginId:operatorCode,fullName:name,branch1Access:branch1,branch2Access:branch2},temporaryPassword,initialPasswordMustBeChanged:true},201);
+  }
+  if(parts[0]==="operators"&&parts.length===2&&method==="PATCH"){
+   requireAdmin(user);
+   const body=await readJson<any>(req),operatorId=parts[1],branch1=body.branch1Access===true,branch2=body.branch2Access===true;
+   if(!branch1&&!branch2)throw new ApiError(400,"Keep at least one branch authorized for the attendance operator.");
+   const now=new Date().toISOString();
+   const result=await db.prepare("UPDATE attendance_operator_accounts SET branch_1_access=?,branch_2_access=? WHERE user_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM users WHERE id=? AND is_active=1)").bind(branch1?1:0,branch2?1:0,operatorId,operatorId).run();
+   if(result.meta?.changes!==1)throw new ApiError(404,"Active attendance operator was not found.");
+   await audit(db,user,"Attendance operator branch access updated","attendance_operator",operatorId,{branch1Access:branch1,branch2Access:branch2});
+   return json({ok:true,branch1Access:branch1,branch2Access:branch2});
+  }
+  if(parts[0]==="operators"&&parts.length===2&&method==="DELETE"){
+   requireAdmin(user);
+   const operatorId=parts[1],now=new Date().toISOString();
+   const result=await db.batch([
+    db.prepare("UPDATE attendance_operator_accounts SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now,operatorId),
+    db.prepare("UPDATE users SET is_active=0,updated_at=? WHERE id=? AND EXISTS(SELECT 1 FROM attendance_operator_accounts WHERE user_id=? AND revoked_at=?)").bind(now,operatorId,operatorId,now),
+    db.prepare("DELETE FROM sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM attendance_operator_accounts WHERE user_id=? AND revoked_at=?)").bind(operatorId,operatorId,now)
+   ]);
+   if(result[0]?.meta?.changes!==1)throw new ApiError(404,"Active attendance operator was not found.");
+   await audit(db,user,"Attendance operator account revoked","attendance_operator",operatorId);
+   return json({ok:true,revoked:true});
+  }
   const branchId=await resolveBranchContext(db,user,req);
   (user as any).branch_id=branchId;
 
