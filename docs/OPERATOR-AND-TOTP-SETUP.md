@@ -45,6 +45,6 @@ This runbook applies only after migrations 0014 and 0015 and the matching Worker
 
 ## Current limitations
 
-- Migrations 0014/0015 and the corresponding feature-branch code have not yet been CI-verified or deployed to staging.
+- The merged feature code passed the pull-request CI checks, but the new staging deployment path has not yet been run. The staging Worker and database still require backup, TOTP key configuration, migrations through 0015, deployment and real-device acceptance testing.
 - Face matching and liveness thresholds remain provisional. Keep operator visual confirmation enabled; do not treat a face match as certified anti-spoofing or as the sole basis for payroll or discipline.
 - The browser scanner must remain in the foreground. Background camera/GPS operation requires a separate native Android application.
