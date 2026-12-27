@@ -14,7 +14,7 @@ This file describes the current source in `feature/production-hardening`. A sour
 | Face enrolment | Admin enrolls the front profile photo plus 2–4 additional left/right/other views. Each image is quality-checked in the browser; the additional reference images are uploaded to private R2, while the front and each view descriptor are encrypted separately with AES-GCM in D1. Consent is recorded. Attendance requires a complete front/left/right set. |
 | Face attendance | Front/rear camera selection, Human 3.3.6 model warmup, 720px preprocessing, face framing/size/brightness/blur checks, two blinks, two Human liveness signals and multi-view descriptor matching. MiniFASNet-V2 is a pinned shadow-only diagnostic; it never gates identity or attendance. The current scanner UI permits single-scan operation only: the server returns a short-lived one-use challenge and the operator must review the employee name/photo and explicitly confirm. Continuous auto-punch is disabled until a real-device biometric pilot calibrates false-accept/false-reject rates. A database receipt is read back after saving. |
 | Location | Single scans collect a fresh high-accuracy browser GPS fix. The Worker checks its timestamp, configured accuracy and uncertainty-aware Haversine geofence. Continuous-session GPS monitor remains in source but the UI is locked. Missing/poor GPS prevents attendance. |
-| Attendance | One check-in and one check-out per employee per Asia/Kolkata date; after a successful write, scanner reads the event and matching Admin audit row back from D1 and displays record/event IDs |
+| Attendance | One check-in and one check-out per employee per branch business date; face confirmations use a one-use challenge consumed in the same D1 batch as the punch, with a unique challenge idempotency key and retry receipt. An authorized Admin/branch operator also has an audited manual check-in/out fallback for the current business date; manual records explicitly store no GPS coordinates and require a reason. |
 | QR/self-punch | Retired; employee self-punch returns 403, QR endpoints return 410, QR badge UI removed |
 | Employee portal | Own profile, attendance, requests and monthly report |
 | Requests | Leave/absence, attendance-time corrections, phone/address changes, general workplace support and salary advance requests. Advance requests are branch-scoped, amount-validated, pending/approved/rejected/cancelled, and create an employee_advances payroll entry only after Admin approval with the actual payment date. |
@@ -25,6 +25,8 @@ This file describes the current source in `feature/production-hardening`. A sour
 | Activity | Branch-scoped audit list, recent export, trash/restore and guarded permanent deletion. Export is not a full database backup. |
 
 ## Important limitations
+
+- Manual attendance is a controlled exception path, not equivalent to biometric/GPS verification. It is restricted to Admin or the branch-granted attendance operator, requires a reason, records the actor and is visibly labelled Manual · no GPS. Keep the signed paper register or other business evidence as the source of truth for exceptional entries.
 
 - Browser-side liveness signals are not a security boundary. A modified client or direct API caller with an authorized Admin session may bypass them.
 - The face model's matching thresholds and image-quality heuristics have not been calibrated on a representative employee/device population. The descriptor space remains `human-3.3.6-faceres-720-v1`; front, left and right descriptors remain 1024 values and are stored separately. The server scores the mean of the two strongest distinct-view similarities, but the threshold and top-candidate margin remain provisional.
@@ -43,7 +45,7 @@ This file describes the current source in `feature/production-hardening`. A sour
 - Activity export covers the recent API result window (currently up to 250 events), not a full database backup.
 - Admins can directly correct check-in/check-out times with a reason and audit trail. Employees can now request time corrections through the approval workflow; branch-transfer and payroll-reconciliation correction flows remain incomplete.
 - CI now runs D1 migration application, TypeScript project checks, focused unit tests (including request-body caps, timezone/geofence rules and biometric crypto), production build and lint. Route-level integration, browser end-to-end and real-device suites are still incomplete.
-- The product currently supports exactly two fixed branch workspaces. It does not yet support arbitrary workplace counts, certified offline mode, overnight shifts, breaks, split shifts or statutory/full payroll processing.
+- The product currently supports exactly two fixed branch workspaces. It does not yet support arbitrary workplace counts, certified offline mode, background mobile scanning, overnight shifts, breaks, split shifts or statutory/full payroll processing.
 
 ## Biometric model integration status
 
@@ -81,11 +83,11 @@ This is an application-level request workflow, not a statutory HR grievance syst
 - Requests are tied to the authenticated employee and server-selected branch. The employee can see and cancel only their own pending requests.
 - Admin can review requests only in the selected branch. Approval asks for the actual payment date, writes a single active `employee_advances` payroll record and links it to the request in a D1 batch. Repeated approval cannot create a second advance.
 - Rejection and approval store reviewer, review timestamp, note and an audit event. A request approval is not itself proof that the money was physically paid; the Admin must enter the actual payment date after disbursement.
-- Focused unit tests cover rupee-to-paise conversion, precision and invalid/over-limit values. The D1 CI migration job applies migrations through 0014 to its isolated test database.
+- Focused unit tests cover rupee-to-paise conversion, precision and invalid/over-limit values. The D1 CI migration job applies migrations through 0016 to its isolated test database.
 
 ## Verification status
 
-- GitHub Actions runs 51373564319 and 51373552957 passed on commit `5d6a7380a02a6ab0b9dfe1e9c8e7161bd74e6193`: dependency installation, D1 migrations through 0014, TypeScript, all 31 unit tests, production build and ESLint.
+- GitHub Actions runs 52082988612 and 52082986680 passed on commit `246579192061d21060439d6717020dfca726830c`: dependency installation, D1 migrations through 0016, TypeScript, all 36 unit tests, production build and ESLint. Later API/UI optimisation changes are being verified on the current branch head.
 - These checks do not prove face accuracy, anti-spoof resistance, GPS quality, camera compatibility, report correctness or production deployment.
 - Real-device testing, API integration tests, database recovery tests and a documented pilot are still required.
 - Do not use current biometric matching as the sole basis for payroll, discipline or access decisions.
@@ -134,6 +136,6 @@ The branch `feature/workforce-requirements-implementation` contains these source
 - The 100-employee / 10-minute goal has not been benchmarked on the target Android phones. No speed guarantee is claimed.
 - Payroll is a basic attendance-linked wage statement. Admin can record overtime and advances; employees can request advances, which only become payroll deductions after Admin approval and actual payment-date entry. The system does not yet maintain an advance-repayment schedule, statutory deductions, payslip settlement or a full payroll ledger.
 - Payroll entry correction/void UI, advance-repayment schedules and generalized per-module delete/restore coverage remain incomplete. Employee, holiday and activity retention paths do not imply every entity has a permanent-delete screen.
-- The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests, context-bound descriptor encryption and salary-advance request approvals additionally require 0011, 0012 and 0013. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
+- The branch selection and operator grant UI/API depend on migrations 0009 and 0010; employee workflow requests, context-bound descriptor encryption, salary-advance request approvals, face-challenge idempotency and manual attendance fallback additionally require migrations 0011 through 0016. Apply all outstanding migrations in order only after a verified D1/R2/key backup.
 - Existing legacy employees remain unassigned until an Admin selects the correct branch. Do not assume Branch 1 for every employee.
 - Local D1 migration execution and static CI checks do not prove production migration safety or correctness of payroll/attendance calculations. Production D1/R2 restore and end-to-end API/browser/phone tests remain outstanding.
