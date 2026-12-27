@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kids-world-workforce-staging",
+  "main": ".output/server/index.mjs",
+  "compatibility_date": "2026-12-03",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "account_id": "73edfd5554cc369fa61ad62377b67f66",
+  "workers_dev": true,
+  "assets": {
+    "directory": ".output/public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kids-world-workforce-staging",
+      "database_id": "069d3715-373d-4cf1-8ca1-6b8c1ff534bf",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "kids-world-workforce-staging-media"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
