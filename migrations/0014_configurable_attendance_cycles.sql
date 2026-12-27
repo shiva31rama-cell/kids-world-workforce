@@ -5,6 +5,9 @@ ALTER TABLE branch_settings
   ADD COLUMN max_check_ins_per_day INTEGER NOT NULL DEFAULT 3
   CHECK(max_check_ins_per_day BETWEEN 1 AND 20);
 
+ALTER TABLE attendance_data_deletion_logs
+  ADD COLUMN attendance_cycles_deleted INTEGER NOT NULL DEFAULT 0;
+
 ALTER TABLE branch_settings
   ADD COLUMN max_check_outs_per_day INTEGER NOT NULL DEFAULT 3
   CHECK(max_check_outs_per_day BETWEEN 1 AND 20);
