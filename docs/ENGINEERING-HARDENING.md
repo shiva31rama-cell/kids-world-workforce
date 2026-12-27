@@ -20,6 +20,8 @@
 - Continuous biometric auto-punch is disabled in the scanner UI until the model is calibrated; every current single-scan event requires operator confirmation.
 - Branch history and private-file authorization use shared, unit-tested helpers.
 
+- Profile photo changes and employee-document uploads use conditional D1 writes after the R2 upload. A transfer/Trash race cannot report a successful attachment; old profile/face media is queued in D1 before cleanup, and unattached uploads are deleted or logged for cleanup.
+
 ## Security boundaries
 
 - A browser-generated face descriptor can be modified or replayed by a hostile client. Browser-side blink and anti-spoof checks are defence-in-depth, not trusted camera attestation. High-assurance identity proof requires trusted capture hardware or a managed native app and a separately evaluated biometric service.
