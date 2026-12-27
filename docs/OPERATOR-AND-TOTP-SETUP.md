@@ -38,8 +38,7 @@ This runbook applies only after migrations 0014 and 0015 and the matching Worker
 
 ## Recovery and backup
 
-- There is no email-based self-service password reset because employees/operators do not rely on personal mailboxes. The Admin must issue a new random temporary password through a secure, audited recovery workflow. Do not use predictable passwords.
-- Admin TOTP recovery must be an owner-controlled, audited account recovery operation. Do not manually edit encrypted TOTP columns or replace the encryption key as a recovery shortcut.
+- There is no email-based self-service password reset because employees/operators do not rely on personal mailboxes. The current application does not yet provide a complete Admin UI workflow for resetting an existing employee/operator password or recovering an already-enrolled Admin/Operator TOTP account. Do not assume that recovery workflow is implemented. Until it is built and tested, account recovery requires a separately approved support procedure; do not edit password hashes, encrypted TOTP columns or replace encryption keys manually.
 - Before destructive migrations, restore tests or key rotation, verify a restorable D1 export, R2 object backup, `FACE_TEMPLATE_ENCRYPTION_KEY` backup and `AUTH_TOTP_ENCRYPTION_KEY` backup.
 - Run restore drills against staging. Never use the production dataset to experiment with recovery.
 
