@@ -750,9 +750,9 @@ export default defineHandler(async(event:any)=>{
    if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
    const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
    if(m.employeeId===undefined||m.employeeId===null)throw new ApiError(403,"This file has no valid employee owner.");
-    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
    const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(m.employeeId).first();
-   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
+   const branchOperatorProfileAccess=user.role==="employee"&&m.purpose==="profile"&&m.branchId===branchId&&mediaEmployee?.branch_id===branchId&&Boolean(await db.prepare("SELECT 1 FROM attendance_operator_access WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(user.id,branchId).first());
+   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId,branchOperatorProfileAccess,String(m.purpose||"")))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or a file type your role cannot access.");
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
   
