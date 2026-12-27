@@ -1096,12 +1096,14 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     if(!env.MEDIA)throw new ApiError(503,"Private file storage is unavailable. No database records were permanently deleted; retry after R2 storage is restored.");
     try{
      // Enumerate employee-scoped prefixes as well as D1 references so older
-     // profile photos replaced during editing cannot remain orphaned in R2.
+     // replaced photos and orphaned media are also captured by the outbox.
      for(const key of await listEmployeeMediaKeys(env.MEDIA,id))mediaKeys.add(key);
-     for(const key of mediaKeys)await env.MEDIA.delete(key);
     }catch{
-     throw new ApiError(503,"Private file cleanup could not be completed. The employee remains in Trash; retry permanent deletion to finish cleanup.");
+     throw new ApiError(503,"Private media inventory could not be completed. The employee remains in Trash; retry after R2 storage is available.");
     }
+    const cleanupJobs=Array.from(mediaKeys).map(key=>db.prepare(
+      "INSERT OR IGNORE INTO media_cleanup_jobs(id,branch_id,employee_id,storage_key,created_by,created_at) VALUES(?,?,?,?,?,?)"
+    ).bind(randomId(),branchId,id,key,user.id,now));
 
     const accountId=account?.id||null;
     const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
@@ -1111,7 +1113,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      db.prepare("DELETE FROM employee_face_templates WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
-     db.prepare("DELETE FROM media_cleanup_jobs WHERE employee_id=? AND branch_id=?").bind(id,branchId),
+     ...cleanupJobs,
      db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
@@ -1137,7 +1139,18 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     const results=await db.batch(statements);
     const employeeDelete=results[results.length-2];
     if(employeeDelete?.meta?.changes!==1)throw new ApiError(409,"The employee record changed during deletion. Refresh Trash and retry.");
-    return json({ok:true,permanentlyDeleted:true,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,accountAnonymised:Boolean(accountId),message:"Employee and linked operational data were permanently removed. A minimal deletion audit was retained."});
+    // D1 and R2 cannot share a transaction. The durable cleanup jobs are committed
+    // with the employee purge first; R2 deletion runs afterward and stays retryable.
+    const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId,25);
+    const mediaDeletedRow=await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE employee_id=? AND branch_id=? AND completed_at IS NOT NULL").bind(id,branchId).first();
+    return json({
+      ok:true,permanentlyDeleted:true,relatedRecordsDeleted,
+      mediaObjectsQueued:mediaKeys.size,mediaObjectsDeleted:Number(mediaDeletedRow?.count||0),
+      mediaCleanupPending,accountAnonymised:Boolean(accountId),
+      message:mediaCleanupPending
+        ? "Employee and linked database records were permanently removed. Some private media deletion jobs remain queued for automatic retry."
+        : "Employee and linked operational data were permanently removed. Private media cleanup completed and the minimal deletion audit was retained."
+    });
    }
 
    if(parts[0]==="holidays"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
