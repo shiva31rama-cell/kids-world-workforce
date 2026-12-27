@@ -688,7 +688,7 @@ export default defineHandler(async(event:any)=>{
     let candidate=grouped.get(row.employee_id);
     if(!candidate){
      candidate={
-      employee:{id:row.employee_id,employeeCode:row.employee_code,fullName:row.full_name,designation:row.designation,profileImageUrl:row.profile_image_key?"/api/files?key="+encodeURIComponent(row.profile_image_key):null},
+      employee:{id:row.employee_id,employeeCode:row.employee_code,fullName:row.full_name,designation:row.designation,profileImageUrl:row.profile_image_key?"/api/files?key="+encodeURIComponent(row.profile_image_key)+"&branchId="+encodeURIComponent(branchId):null},
       bestSimilarity:0,sampleCount:0,views:new Set<string>(),viewScores:{} as Record<string,number>
      };
      grouped.set(row.employee_id,candidate);
