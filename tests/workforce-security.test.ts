@@ -309,3 +309,11 @@ test("Rupee amount parser rejects zero, excess decimals, malformed and over-limi
   }
   assert.throws(() => amountToPaise("2.00", 100), /within the allowed limit/);
 });
+
+test("Branch attendance operators may view profile photos only in their own branch", () => {
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "profile"), true);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "employee-document"), false);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", true, "face-sample"), false);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-3", "branch-2", "branch-1", true, "profile"), false);
+  assert.equal(canAccessEmployeeFile("employee", "operator-1", "employee-2", "branch-1", "branch-1", false, "profile"), false);
+});
