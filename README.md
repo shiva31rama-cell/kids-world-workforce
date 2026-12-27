@@ -110,6 +110,8 @@ Do not deploy until the active branch, bindings, secrets, migration history, suc
 
 ## Cloudflare resources
 
+- [Cloudflare Free-tier operating plan](docs/FREE-TIER-OPERATIONS.md) — published limits, request/CPU budgets, D1/R2 monitoring, graceful degradation and performance practices.
+
 - Worker: `kids-world-workforce`
 - D1: `kids-world-workforce`, binding `DB`
 - R2: `kids-world-workforce-media`, binding `MEDIA`
