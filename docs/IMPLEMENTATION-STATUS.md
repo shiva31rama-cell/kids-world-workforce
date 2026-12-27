@@ -20,7 +20,7 @@ This file describes the current source in `feature/production-hardening`. A sour
 | Requests | Leave/absence, attendance-time corrections, phone/address changes, general workplace support and salary advance requests. Advance requests are branch-scoped, amount-validated, pending/approved/rejected/cancelled, and create an employee_advances payroll entry only after Admin approval with the actual payment date. |
 | Holidays | Weekly off days and special holidays |
 | Reports | Daily status and monthly employee-level summaries; rate excludes approved leave and approved excused absence |
-| Trash | Soft-delete/restore employees and holidays; guarded permanent purge of trashed records; activity-log trash, restore and guarded permanent deletion. Employee purge removes linked private R2 media and dependent attendance/face/request records while retaining a minimal deletion audit. Verify with a restore test before production. |
+| Trash | Soft-delete/restore employees and holidays; guarded permanent purge of trashed records; activity-log trash, restore and guarded permanent deletion. Employee purge removes dependent attendance/face/request records while retaining a minimal deletion audit. All discovered private R2 keys are first committed to the D1 cleanup outbox with the purge; R2 deletion runs after the database commit and retries on failure. Inventory above 200 objects is rejected before mutation. Verify failed-R2 retry and staging restore before production. |
 | Attendance cleanup | Admin-only, date-range preview and deletion of D1 attendance rows/events for completed dates; separate deletion audit log |
 | Activity | Branch-scoped audit list, recent export, trash/restore and guarded permanent deletion. Export is not a full database backup. |
 
