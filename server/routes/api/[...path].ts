@@ -241,6 +241,31 @@ export default defineHandler(async(event:any)=>{
    }
    return json({user:{id:u.id,employeeId:u.employee_id,employeeCode:e?.employee_code||null,branchId,branchName,designation:e?.designation||null,phone:e?.phone||null,joinedOn:e?.joined_on||null,profileImageUrl:e?.profile_image_key?"/api/files?key="+encodeURIComponent(e.profile_image_key):null,email:u.email,loginId:u.login_id||e?.employee_code||null,fullName:u.full_name,role:u.role,mustChangePassword:Boolean(u.must_change_password),mustEnrollTotp:(u.role==="admin"||u.role==="attendance_operator")&&!Number(u.totp_enabled||0),totpEnabled:Boolean(u.totp_enabled),canOperateAttendance:Boolean(canOperateAttendance)}});
   }
+  if(method==="POST"&&path==="auth/totp/setup"){assertSameOrigin(req);
+   const user=await requireUser(db,req);
+   if(user.role!=="admin"&&user.role!=="attendance_operator")throw new ApiError(403,"Authenticator enrollment is required only for Admin and Attendance Operator accounts.");
+   if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Set AUTH_TOTP_ENCRYPTION_KEY in Cloudflare before enrolling an authenticator.");
+   const secret=generateTotpSecret(),encrypted=await encryptTotpSecret(secret,env.AUTH_TOTP_ENCRYPTION_KEY,user.id),now=new Date().toISOString();
+   await db.prepare("UPDATE users SET totp_secret_ciphertext=?,totp_secret_iv=?,totp_enabled=0,totp_verified_at=NULL,updated_at=? WHERE id=?").bind(encrypted.ciphertext,encrypted.iv,now,user.id).run();
+   const label=encodeURIComponent("Kids World Workforce:"+String(user.login_id||user.email));
+   const issuer=encodeURIComponent("Kids World Workforce");
+   const otpauthUri="otpauth://totp/"+label+"?secret="+secret+"&issuer="+issuer+"&algorithm=SHA1&digits=6&period=30";
+   await audit(db,user,"Authenticator enrollment started","account_security",user.id);
+   return json({ok:true,secret,otpauthUri,issuer:"Kids World Workforce",account:String(user.login_id||user.email),periodSeconds:30,digits:6});
+  }
+  if(method==="POST"&&path==="auth/totp/confirm"){assertSameOrigin(req);
+   const user=await requireUser(db,req),body=await readJson<any>(req),code=text(body.code,6);
+   if(user.role!=="admin"&&user.role!=="attendance_operator")throw new ApiError(403,"This account does not require an authenticator.");
+   if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"AUTH_TOTP_ENCRYPTION_KEY is not configured.");
+   const row=await db.prepare("SELECT totp_secret_ciphertext,totp_secret_iv FROM users WHERE id=?").bind(user.id).first();
+   if(!row?.totp_secret_ciphertext||!row?.totp_secret_iv)throw new ApiError(409,"Start authenticator enrollment before confirming a code.");
+   const secret=await decryptTotpSecret(String(row.totp_secret_ciphertext),String(row.totp_secret_iv),env.AUTH_TOTP_ENCRYPTION_KEY,user.id);
+   if(!await verifyTotpCode(secret,code))throw new ApiError(400,"The authenticator code is invalid or expired. Check your device clock and try the current six-digit code.");
+   const now=new Date().toISOString();
+   await db.prepare("UPDATE users SET totp_enabled=1,totp_verified_at=?,updated_at=? WHERE id=?").bind(now,now,user.id).run();
+   await audit(db,user,"Authenticator enabled","account_security",user.id);
+   return json({ok:true,totpEnabled:true,verifiedAt:now});
+  }
   if(method==="POST"&&path==="auth/change-password"){assertSameOrigin(req);
    const u=await requireUser(db,req),b=await readJson<any>(req),row=await db.prepare("SELECT password_hash FROM users WHERE id=?").bind(u.id).first();
    if(!await verifyPassword(String(b.currentPassword||""),row?.password_hash||""))throw new ApiError(401,"Current password is incorrect.");
@@ -251,6 +276,12 @@ export default defineHandler(async(event:any)=>{
   }
   if(["POST","PATCH","PUT","DELETE"].includes(method))assertSameOrigin(req);
   const user=await requireUser(db,req);
+  const mfaEnrollmentRoute=path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout";
+  if((user.role==="admin"||user.role==="attendance_operator")&&!Number(user.totp_enabled||0)&&!mfaEnrollmentRoute)throw new ApiError(428,"Authenticator setup is mandatory for this account. Complete authenticator enrollment before continuing.");
+  if(user.role==="attendance_operator"){
+   const allowed=path==="operator/face-match"||path==="operator/face-confirm"||path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout"||path==="files"||(method==="GET"&&path.startsWith("attendance/receipt/"));
+   if(!allowed)throw new ApiError(403,"Attendance Operator accounts have scanner-only access.");
+  }
   if(user.must_change_password&&path!=="auth/change-password")throw new ApiError(428,"Change your initial password before using the application.");
   if(method==="GET"&&path==="branches"){
    requireAdmin(user);
