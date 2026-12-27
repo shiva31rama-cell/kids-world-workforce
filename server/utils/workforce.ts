@@ -50,7 +50,19 @@ export function json(data:unknown,status=200,extra:Record<string,string>={}) {
  Object.entries(extra).forEach(([k,v])=>headers.set(k,v));
  return new Response(JSON.stringify(data),{status,headers});
 }
-export function errorResponse(error:unknown){if(error instanceof ApiError)return json({error:error.message},error.status);console.error("Kids World API error",error);return json({error:"An unexpected server error occurred."},500);}
+export function errorResponse(error:unknown){
+ if(error instanceof ApiError)return json({error:error.message},error.status);
+ console.error("Kids World API error",error);
+ const detail=error instanceof Error?error.message:String(error||"");
+ if(/CPU time limit|too many subrequests|resource limit|database or disk is full|SQLITE_FULL|D1.*query limit|query limit exceeded/i.test(detail)){
+  return json({
+   error:"The service temporarily reached a processing or storage limit. Refresh the register before retrying, and use the manual attendance register for an urgent attendance event."
+  },503,{"Retry-After":"30"});
+ }
+ return json({
+  error:"An unexpected service error occurred. Check whether the record was saved before repeating the action; contact the administrator if the issue continues."
+ },500);
+}
 export function assertSameOrigin(req:Request){const origin=req.headers.get("Origin");if(!origin||origin!==new URL(req.url).origin)throw new ApiError(403,"Request origin could not be verified.");}
 export async function readJson<T=any>(req:Request):Promise<T>{
  const maxBytes=100000;
