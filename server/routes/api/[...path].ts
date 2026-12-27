@@ -1125,7 +1125,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     ];
     if(accountId){
      const deadEmail="removed-"+randomId()+"@invalid.local";
-     const deadPassword=await hashPassword(randomId()+randomId()+randomId());
+     const deadPassword="disabled-account$"+randomId();
      statements.push(
       db.prepare("DELETE FROM face_scan_challenges WHERE actor_user_id=?").bind(accountId),
       db.prepare("DELETE FROM attendance_operator_access WHERE user_id=?").bind(accountId),
@@ -1139,7 +1139,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     statements.push(
      db.prepare("UPDATE audit_events SET entity_id=NULL,details_json='{}' WHERE (entity_type='employee' OR entity_type='employee_face_template' OR entity_type='file' OR entity_type='employee_document') AND (entity_id=? OR details_json LIKE '%' || ? || '%')").bind(id,id),
      db.prepare("DELETE FROM employees WHERE id=? AND deleted_at IS NOT NULL").bind(id),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsDeleted:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now,branchId)
+     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) SELECT ?,?,?,'Employee permanently deleted','employee_permanent_deletion',?,?,?,? WHERE changes()=1").bind(randomId(),user.id,user.full_name,id,JSON.stringify({reason,relatedRecordsDeleted,mediaObjectsQueued:mediaKeys.size,employeeAccountAnonymised:Boolean(accountId)}),now,branchId)
     );
     const results=await db.batch(statements);
     const employeeDelete=results[results.length-2];
