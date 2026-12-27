@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldCheck, Users, ScanLine, UserRound } from "lucide-react";
 import { Brand, Notice, field, button, outline, card } from "@/components/workforce/primitives";
 import { api, jsonBody } from "@/lib/api";
