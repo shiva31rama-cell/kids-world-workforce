@@ -402,6 +402,7 @@ export default defineHandler(async(event:any)=>{
     if(!e.branch_id){
      updateStatements.push(
       db.prepare("UPDATE attendance_days SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
+       db.prepare("UPDATE attendance_cycles SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
       db.prepare("UPDATE attendance_events SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
       db.prepare("UPDATE absence_requests SET branch_id=? WHERE employee_id=? AND branch_id IS NULL AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,now),
       db.prepare("UPDATE audit_events SET branch_id=? WHERE branch_id IS NULL AND ((entity_type='employee' AND entity_id=?) OR entity_id IN (SELECT id FROM attendance_events WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM attendance_days WHERE employee_id=? AND branch_id=?) OR entity_id IN (SELECT id FROM absence_requests WHERE employee_id=? AND branch_id=?)) AND EXISTS(SELECT 1 FROM employees WHERE id=? AND branch_id=? AND updated_at=?)").bind(nextBranchId,id,id,nextBranchId,id,nextBranchId,id,nextBranchId,id,nextBranchId,now)
@@ -1015,13 +1016,14 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
    if(confirmation!=="DELETE ATTENDANCE")throw new ApiError(400,"Type DELETE ATTENDANCE exactly to confirm.");
    const id=randomId(),now=new Date().toISOString();
    await db.batch([
-     db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,reason,deleted_at,branch_id) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?),?,?,?)").bind(id,user.id,user.full_name,start,end,branchId,start,end,branchId,start,end,reason,now,branchId),
+     db.prepare("INSERT INTO attendance_data_deletion_logs(id,actor_user_id,actor_name,start_date,end_date,attendance_days_deleted,attendance_events_deleted,attendance_cycles_deleted,reason,deleted_at,branch_id) VALUES(?,?,?,?,?,(SELECT COUNT(*) FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?),(SELECT COUNT(*) FROM attendance_cycles WHERE branch_id=? AND work_date BETWEEN ? AND ?),?,?,?)").bind(id,user.id,user.full_name,start,end,branchId,start,end,branchId,start,end,branchId,start,end,reason,now,branchId),
+     db.prepare("DELETE FROM attendance_cycles WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
      db.prepare("DELETE FROM attendance_events WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
      db.prepare("DELETE FROM attendance_days WHERE branch_id=? AND work_date BETWEEN ? AND ?").bind(branchId,start,end),
     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Attendance data permanently deleted','attendance_data_deletion',?,?,?,?)").bind(randomId(),user.id,user.full_name,id,JSON.stringify({startDate:start,endDate:end,reason}),now,branchId)
    ]);
-    const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted FROM attendance_data_deletion_logs WHERE id=? AND branch_id=?").bind(id,branchId).first();
-   return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),message:"Attendance records were deleted. The deletion audit record was retained."});
+    const result=await db.prepare("SELECT attendance_days_deleted,attendance_events_deleted,attendance_cycles_deleted FROM attendance_data_deletion_logs WHERE id=? AND branch_id=?").bind(id,branchId).first();
+   return json({ok:true,deletionId:id,startDate:start,endDate:end,attendanceDaysDeleted:Number(result?.attendance_days_deleted||0),attendanceEventsDeleted:Number(result?.attendance_events_deleted||0),attendanceCyclesDeleted:Number(result?.attendance_cycles_deleted||0),message:"Attendance records and cycle ledger were deleted. The deletion audit record was retained."});
   }
 
    if(parts[0]==="employees"&&parts.length===3&&parts[2]==="permanent"&&method==="DELETE"){
@@ -1032,12 +1034,13 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     if(confirmation!==employee.employee_code)throw new ApiError(400,"Type the exact employee ID to confirm permanent deletion.");
     if(reason.length<12)throw new ApiError(400,"Enter a reason of at least 12 characters for the deletion audit.");
 
-    const [account,documents,requests,days,events,templates,faceSamples,challenges,qrCredentials,operatorGrants]=await Promise.all([
+    const [account,documents,requests,days,events,cycles,templates,faceSamples,challenges,qrCredentials,operatorGrants]=await Promise.all([
      db.prepare("SELECT id FROM users WHERE employee_id=? LIMIT 1").bind(id).first(),
      db.prepare("SELECT storage_key FROM employee_documents WHERE employee_id=?").bind(id).all(),
      db.prepare("SELECT evidence_key FROM absence_requests WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
      db.prepare("SELECT check_in_evidence_key,check_out_evidence_key FROM attendance_days WHERE employee_id=?").bind(id).all(),
      db.prepare("SELECT evidence_key FROM attendance_events WHERE employee_id=? AND evidence_key IS NOT NULL").bind(id).all(),
+     db.prepare("SELECT COUNT(*) count FROM attendance_cycles WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM employee_face_templates WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM employee_face_samples WHERE employee_id=?").bind(id).first(),
      db.prepare("SELECT COUNT(*) count FROM face_scan_challenges WHERE employee_id=?").bind(id).first(),
@@ -1062,7 +1065,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     }
 
     const accountId=account?.id||null;
-    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
+    const relatedRecordsDeleted=1+(documents.results||[]).length+(requests.results||[]).length+(days.results||[]).length+(events.results||[]).length+Number(cycles?.count||0)+Number(templates?.count||0)+Number(faceSamples?.count||0)+Number(challenges?.count||0)+Number(qrCredentials?.count||0)+Number(operatorGrants?.count||0);
     const statements=[
      db.prepare("DELETE FROM face_scan_challenges WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_face_samples WHERE employee_id=?").bind(id),
@@ -1070,6 +1073,7 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
      db.prepare("DELETE FROM employee_qr_credentials WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM employee_documents WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM absence_requests WHERE employee_id=?").bind(id),
+     db.prepare("DELETE FROM attendance_cycles WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_days WHERE employee_id=?").bind(id),
      db.prepare("DELETE FROM attendance_events WHERE employee_id=?").bind(id)
     ];
