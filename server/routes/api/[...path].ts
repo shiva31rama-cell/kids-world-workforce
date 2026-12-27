@@ -1179,10 +1179,9 @@ const lr=user.role==="admin"?await db.prepare("SELECT employee_id,request_type,s
     // D1 and R2 cannot share a transaction. The durable cleanup jobs are committed
     // with the employee purge first; R2 deletion runs afterward and stays retryable.
     const mediaCleanupPending=await processMediaCleanupJobs(db,env.MEDIA,branchId,25);
-    const mediaDeletedRow=await db.prepare("SELECT COUNT(*) AS count FROM media_cleanup_jobs WHERE employee_id=? AND branch_id=? AND completed_at IS NOT NULL").bind(id,branchId).first();
     return json({
-      ok:true,permanentlyDeleted:true,relatedRecordsDeleted,
-      mediaObjectsQueued:mediaKeys.size,mediaObjectsDeleted:Number(mediaDeletedRow?.count||0),
+      ok:true,permanentlyDeleted:true,
+      mediaObjectsQueued:mediaKeys.size,
       mediaCleanupPending,accountAnonymised:Boolean(accountId),
       message:mediaCleanupPending
         ? "Employee and linked database records were permanently removed. Some private media deletion jobs remain queued for automatic retry."
