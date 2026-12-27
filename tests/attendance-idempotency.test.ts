@@ -37,8 +37,7 @@ function attendanceDb(): DatabaseSync {
       used_at TEXT
     );
     CREATE TABLE attendance_events (
-      id TEXT PRIMARY KEY,
-      face_challenge_id TEXT
+      id TEXT PRIMARY KEY
     );
     INSERT INTO employees(id,branch_id,status,deleted_at)
       VALUES('employee-1','branch-1','active',NULL);
