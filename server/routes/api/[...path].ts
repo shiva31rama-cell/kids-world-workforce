@@ -279,7 +279,7 @@ export default defineHandler(async(event:any)=>{
   const mfaEnrollmentRoute=path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout";
   if((user.role==="admin"||user.role==="attendance_operator")&&!Number(user.totp_enabled||0)&&!mfaEnrollmentRoute)throw new ApiError(428,"Authenticator setup is mandatory for this account. Complete authenticator enrollment before continuing.");
   if(user.role==="attendance_operator"){
-   const allowed=path==="operator/face-match"||path==="operator/face-confirm"||path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout"||path==="files"||(method==="GET"&&path.startsWith("attendance/receipt/"));
+   const allowed=path==="operator/face-match"||path==="operator/face-confirm"||path==="auth/totp/setup"||path==="auth/totp/confirm"||path==="auth/change-password"||path==="auth/logout"||(method==="GET"&&path==="files")||(method==="GET"&&path.startsWith("attendance/receipt/"));
    if(!allowed)throw new ApiError(403,"Attendance Operator accounts have scanner-only access.");
   }
   if(user.must_change_password&&path!=="auth/change-password")throw new ApiError(428,"Change your initial password before using the application.");
@@ -851,15 +851,22 @@ export default defineHandler(async(event:any)=>{
    return json({ok:true,key,purpose,sizeBytes:file.size},201);
   }
   if(method==="GET"&&path==="files"){
-   if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");const key=url.searchParams.get("key")||"";if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
-   const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");const m=object.customMetadata||{};
-   if(m.employeeId===undefined||m.employeeId===null)throw new ApiError(403,"This file has no valid employee owner.");
-    if(user.role!=="admin"&&m.employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
-   const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(m.employeeId).first();
-   if(!canAccessEmployeeFile(user.role,user.employee_id,m.employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
+   if(!env.MEDIA)throw new ApiError(503,"R2 storage is not configured.");
+   const key=url.searchParams.get("key")||"";
+   if(!key||key.includes("..")||key.startsWith("/"))throw new ApiError(400,"Invalid image key.");
+   const object=await env.MEDIA.get(key);if(!object)throw new ApiError(404,"Image was not found.");
+   const metadata=object.customMetadata||{},employeeId=String(metadata.employeeId||"");
+   if(!employeeId)throw new ApiError(403,"This file has no valid employee owner.");
+   const mediaEmployee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(employeeId).first();
+   if(user.role==="attendance_operator"){
+    const grant=await db.prepare("SELECT 1 allowed FROM attendance_operator_accounts WHERE user_id=? AND revoked_at IS NULL AND ((?='branch-1' AND branch_1_access=1) OR (?='branch-2' AND branch_2_access=1))").bind(user.id,branchId,branchId).first();
+    if(!grant||!mediaEmployee?.branch_id||mediaEmployee.branch_id!==branchId)throw new ApiError(403,"The operator can only view reference photos for employees in the selected authorized branch.");
+   }else{
+    if(user.role!=="admin"&&employeeId!==user.employee_id)throw new ApiError(403,"You cannot access another employee file.");
+    if(!canAccessEmployeeFile(user.role,user.employee_id,employeeId,mediaEmployee?.branch_id,branchId))throw new ApiError(403,"This file belongs to a different branch, an unassigned employee, or another employee account.");
+   }
    return new Response(object.body,{headers:{"Content-Type":object.httpMetadata?.contentType||"application/octet-stream","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
   }
-  
   if(method==="POST"&&path==="workflow-requests"){
    if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only employees can submit workplace requests.");
    const b=await readJson<any>(req),requestType=text(b.requestType,40),reason=text(b.reason,500),evidenceKey=text(b.evidenceKey,500)||null;
