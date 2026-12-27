@@ -357,7 +357,7 @@ export default defineHandler(async(event:any)=>{
   if(method==="GET"&&path==="employees"){
    requireAdmin(user);
    const [r,unassigned]=await Promise.all([
-    db.prepare("SELECT e.id,e.employee_code,e.full_name,CASE WHEN e.email LIKE '%@accounts.kidsworld.invalid' THEN NULL ELSE e.email END email,e.phone,e.address,e.designation,e.joined_on,e.status,e.branch_id,b.name branch_name,e.profile_image_key,e.daily_wage_paise,e.staff_category,e.staff_subcategory,e.employment_type,e.shift_start_override,e.shift_end_override,e.late_deduction_override_paise,e.created_at,u.is_active account_active,CASE WHEN EXISTS(SELECT 1 FROM attendance_operator_access oa JOIN users ou ON ou.id=oa.user_id WHERE ou.employee_id=e.id AND oa.branch_id=e.branch_id AND oa.revoked_at IS NULL AND ou.is_active=1) THEN 1 ELSE 0 END can_operate_attendance,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id LEFT JOIN branches b ON b.id=e.branch_id WHERE e.branch_id=? AND e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION,branchId).all(),
+    db.prepare("SELECT e.id,e.employee_code,e.full_name,CASE WHEN e.email LIKE '%@accounts.kidsworld.invalid' THEN NULL ELSE e.email END email,e.phone,e.address,e.designation,e.joined_on,e.status,e.branch_id,b.name branch_name,e.profile_image_key,e.daily_wage_paise,e.staff_category,e.staff_subcategory,e.employment_type,e.shift_start_override,e.shift_end_override,e.late_deduction_override_paise,e.created_at,u.is_active account_active,0 can_operate_attendance,CASE WHEN ft.employee_id IS NOT NULL AND ft.model_version=? AND (SELECT COUNT(DISTINCT fs.view_type) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=? AND fs.view_type IN ('left','right'))=2 THEN 1 ELSE 0 END face_enrolled,(CASE WHEN e.profile_image_key IS NOT NULL THEN 1 ELSE 0 END)+(SELECT COUNT(*) FROM employee_face_samples fs WHERE fs.employee_id=e.id AND fs.model_version=?) face_sample_count,(SELECT COUNT(*) FROM employee_documents d WHERE d.employee_id=e.id) document_count FROM employees e LEFT JOIN users u ON u.employee_id=e.id LEFT JOIN employee_face_templates ft ON ft.employee_id=e.id LEFT JOIN branches b ON b.id=e.branch_id WHERE e.branch_id=? AND e.deleted_at IS NULL ORDER BY e.created_at DESC").bind(FACE_MODEL_VERSION,FACE_MODEL_VERSION,FACE_MODEL_VERSION,branchId).all(),
     db.prepare("SELECT id,employee_code,full_name,designation,status,joined_on FROM employees WHERE branch_id IS NULL AND deleted_at IS NULL ORDER BY full_name LIMIT 200").all()
    ]);
    return json({branchId,employees:r.results||[],unassignedEmployees:unassigned.results||[]});
@@ -481,25 +481,6 @@ export default defineHandler(async(event:any)=>{
   if(parts[0]==="employees"&&parts.length===3&&parts[2]==="operator"&&(method==="PUT"||method==="DELETE")){
    requireAdmin(user);
    throw new ApiError(410,"Employee-based operator grants are retired. Create the dedicated operator account in Admin Settings.");
-   const employeeId=parts[1],employee=await db.prepare("SELECT id,branch_id,status,deleted_at FROM employees WHERE id=? AND branch_id=?").bind(employeeId,branchId).first();
-   if(!employee||employee.deleted_at||employee.status!=="active")throw new ApiError(404,"Only an active employee in this branch can be the attendance operator.");
-   const account=await db.prepare("SELECT id FROM users WHERE employee_id=? AND is_active=1").bind(employeeId).first();
-   if(!account)throw new ApiError(409,"This employee needs an active login before operator access can be granted.");
-   const now=new Date().toISOString();
-   if(method==="PUT"){
-    try{
-     await db.prepare("INSERT INTO attendance_operator_access(user_id,granted_by,granted_at,revoked_at,branch_id) VALUES(?,?,?,NULL,?) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL,branch_id=excluded.branch_id").bind(account.id,user.id,now,branchId).run();
-    }catch(error){
-     if(String(error).includes("idx_single_active_attendance_operator_per_branch")||String(error).includes("UNIQUE constraint failed: attendance_operator_access.branch_id"))throw new ApiError(409,"This branch already has an active attendance operator. Revoke that operator first.");
-     throw error;
-    }
-    await audit(db,user,"Attendance operator access granted","attendance_operator",String(account.id),{employeeId,branchId});
-    return json({ok:true,granted:true,branchId,employeeId});
-   }
-   const revoked=await db.prepare("UPDATE attendance_operator_access SET revoked_at=? WHERE user_id=? AND branch_id=? AND revoked_at IS NULL").bind(now,account.id,branchId).run();
-   if(revoked.meta?.changes!==1)throw new ApiError(404,"This employee does not have active attendance operator access in this branch.");
-   await audit(db,user,"Attendance operator access revoked","attendance_operator",String(account.id),{employeeId,branchId});
-   return json({ok:true,revoked:true,branchId,employeeId});
   }
   if(parts[0]==="employees"&&parts.length===2&&method==="PATCH"){
    requireAdmin(user);
