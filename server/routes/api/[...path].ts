@@ -116,36 +116,6 @@ async function location(db:any,b:any,branchId?:string){
  }
  return {s,lat,lng,accuracy,distance};
 }
-async function markAttendance(db:any,env:any,user:any,b:any,kind:"check_in"|"check_out"){
- if(user.role!=="employee"||!user.employee_id)throw new ApiError(403,"Only an employee can mark personal attendance.");
- const employee=await db.prepare("SELECT branch_id FROM employees WHERE id=? AND deleted_at IS NULL").bind(user.employee_id).first();
- if(!employee?.branch_id)throw new ApiError(409,"Your employee profile is not assigned to a branch.");
- const branchId=String(employee.branch_id),loc=await location(db,b,branchId),evidence=text(b.evidenceKey,500);
- await verifyEvidence(env,evidence,user.employee_id,"attendance");
- const now=new Date(),timestamp=now.toISOString(),day=todayInZone(loc.s.timezone||"Asia/Kolkata",now),eventId=randomId();
- if(kind==="check_in"){
-  const state=statusForTime(now,loc.s.shift_start,Number(loc.s.late_grace_minutes),loc.s.timezone||"Asia/Kolkata");
-  try{
-   await db.batch([
-     db.prepare("INSERT INTO attendance_days(id,employee_id,branch_id,work_date,state,check_in_at,check_in_latitude,check_in_longitude,check_in_accuracy,check_in_distance_meters,check_in_evidence_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(randomId(),user.employee_id,branchId,day,state,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,timestamp,timestamp),
-     db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_in',?,?,?,?,?,?,?,?)").bind(eventId,user.employee_id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,user.id,JSON.stringify({state,radiusMeters:loc.s.radius_meters})),
-     db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee checked in','attendance',?,?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({date:day,state,distanceMeters:Math.round(loc.distance)}),timestamp,branchId)
-   ]);
-  }catch{throw new ApiError(409,"A check-in already exists for today. Contact the administrator if it needs correction.");}
-  return {ok:true,event:kind,date:day,timestamp,state,distanceMeters:Math.round(loc.distance)};
- }
-  const existing=await db.prepare("SELECT id,check_in_at,check_out_at FROM attendance_days WHERE employee_id=? AND work_date=? AND branch_id=?").bind(user.employee_id,day,branchId).first();
- if(!existing?.check_in_at)throw new ApiError(409,"You must check in before checking out.");
- if(existing.check_out_at)throw new ApiError(409,"You have already checked out today.");
-  const updated=await db.prepare("UPDATE attendance_days SET check_out_at=?,check_out_latitude=?,check_out_longitude=?,check_out_accuracy=?,check_out_distance_meters=?,check_out_evidence_key=?,check_out_method='face',check_out_manual_reason=NULL,updated_at=? WHERE id=? AND branch_id=? AND check_out_at IS NULL").bind(timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,timestamp,existing.id,branchId).run();
- if(updated.meta?.changes!==1)throw new ApiError(409,"Attendance was updated by another request. Refresh and try again.");
- await db.batch([
-   db.prepare("INSERT INTO attendance_events(id,employee_id,branch_id,work_date,event_type,occurred_at,latitude,longitude,accuracy_meters,distance_meters,evidence_key,actor_user_id,metadata_json) VALUES(?,?,?,?,'check_out',?,?,?,?,?,?,?,?)").bind(eventId,user.employee_id,branchId,day,timestamp,loc.lat,loc.lng,loc.accuracy,loc.distance,evidence,user.id,JSON.stringify({radiusMeters:loc.s.radius_meters})),
-   db.prepare("INSERT INTO audit_events(id,actor_user_id,actor_name,action,entity_type,entity_id,details_json,created_at,branch_id) VALUES(?,?,?,'Employee checked out','attendance',?,?,?,?)").bind(randomId(),user.id,user.full_name,eventId,JSON.stringify({date:day,distanceMeters:Math.round(loc.distance)}),timestamp,branchId)
- ]);
- return {ok:true,event:kind,date:day,timestamp,distanceMeters:Math.round(loc.distance)};
-}
-
 export default defineHandler(async(event:any)=>{
  const req=event.req as Request,url=new URL(req.url),method=req.method.toUpperCase(),path=url.pathname.replace(/^\/api\/?/,"").replace(/\/+$/,""),parts=path?path.split("/").map(decodeURIComponent):[];
  try{
