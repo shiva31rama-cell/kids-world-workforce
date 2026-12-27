@@ -324,7 +324,7 @@ export default function Index() {
     if(!window.confirm("Final confirmation: permanently delete "+employee.full_name+" ("+employee.employee_code+") and all linked records? This cannot be undone."))return;
     try{
       const result=await api<any>("employees/"+employee.id+"/permanent",{method:"DELETE",body:jsonBody({confirmation:typedCode,reason:reason.trim()})});
-      showNotice("Employee permanently deleted. "+result.relatedRecordsDeleted+" linked database record(s) and "+result.mediaObjectsDeleted+" private file(s) were removed. The deletion audit was retained.");
+      showNotice(result.mediaCleanupPending?"Employee permanently deleted. "+result.mediaObjectsQueued+" private media cleanup job(s) were queued; some still need retry. The deletion audit was retained.":"Employee permanently deleted. "+result.mediaObjectsQueued+" private media object(s) were queued for cleanup, and no pending cleanup jobs remain. The deletion audit was retained.");
       refresh();
     }catch(e){setPageError(e instanceof Error?e.message:"Employee could not be permanently deleted.");}
   };
