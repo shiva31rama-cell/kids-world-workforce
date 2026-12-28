@@ -246,12 +246,22 @@ export default defineHandler(async(event:any)=>{
    if(user.role!=="admin"&&user.role!=="attendance_operator")throw new ApiError(403,"Authenticator enrollment is required only for Admin and Attendance Operator accounts.");
    if(!env.AUTH_TOTP_ENCRYPTION_KEY)throw new ApiError(503,"Set AUTH_TOTP_ENCRYPTION_KEY in Cloudflare before enrolling an authenticator.");
    if(Number(user.totp_enabled||0)===1)throw new ApiError(409,"An authenticator is already enabled. Use the documented account recovery process before replacing it.");
-   const secret=generateTotpSecret(),encrypted=await encryptTotpSecret(secret,env.AUTH_TOTP_ENCRYPTION_KEY,user.id),now=new Date().toISOString();
-   await db.prepare("UPDATE users SET totp_secret_ciphertext=?,totp_secret_iv=?,totp_enabled=0,totp_verified_at=NULL,updated_at=? WHERE id=?").bind(encrypted.ciphertext,encrypted.iv,now,user.id).run();
+   // Enrollment is idempotent until confirmed. Reopening the page must not rotate
+   // the pending secret, otherwise an authenticator already added by the owner
+   // becomes invalid after a browser refresh or accidental navigation.
+   const pending=await db.prepare("SELECT totp_secret_ciphertext,totp_secret_iv FROM users WHERE id=?").bind(user.id).first();
+   let secret="";
+   if(pending?.totp_secret_ciphertext&&pending?.totp_secret_iv){
+    secret=await decryptTotpSecret(String(pending.totp_secret_ciphertext),String(pending.totp_secret_iv),env.AUTH_TOTP_ENCRYPTION_KEY,user.id);
+   }else{
+    secret=generateTotpSecret();
+    const encrypted=await encryptTotpSecret(secret,env.AUTH_TOTP_ENCRYPTION_KEY,user.id),now=new Date().toISOString();
+    await db.prepare("UPDATE users SET totp_secret_ciphertext=?,totp_secret_iv=?,totp_enabled=0,totp_verified_at=NULL,updated_at=? WHERE id=?").bind(encrypted.ciphertext,encrypted.iv,now,user.id).run();
+    await audit(db,user,"Authenticator enrollment started","account_security",user.id);
+   }
    const label=encodeURIComponent("Kids World Workforce:"+String(user.login_id||user.email));
    const issuer=encodeURIComponent("Kids World Workforce");
    const otpauthUri="otpauth://totp/"+label+"?secret="+secret+"&issuer="+issuer+"&algorithm=SHA1&digits=6&period=30";
-   await audit(db,user,"Authenticator enrollment started","account_security",user.id);
    return json({ok:true,secret,otpauthUri,issuer:"Kids World Workforce",account:String(user.login_id||user.email),periodSeconds:30,digits:6});
   }
   if(method==="POST"&&path==="auth/totp/confirm"){assertSameOrigin(req);
