@@ -7,10 +7,10 @@ export function isFatalLocationError(code: number): boolean {
 }
 
 export function locationErrorMessage(code: number | null): string {
-  if (code === 1) return "Location permission was denied. Allow location access for this website in your browser settings.";
-  if (code === 3) return "The device could not get a GPS fix before timeout. Turn on Location/GPS, allow browser access, and retry outdoors.";
-  if (code === 2) return "Your device location is temporarily unavailable. Check that Location/GPS is on and retry in an open area.";
-  return "Your device did not return a location. Turn on Location/GPS, allow browser location access, and retry.";
+  if (code === 1) return "Location permission was denied. Allow Location for this website in Chrome/Edge site settings, and check Windows Settings → Privacy & security → Location.";
+  if (code === 3) return "Location timed out before a fresh fix arrived. On Windows, turn on Location services and Let desktop apps access your location; allow this site in the browser, then retry. A laptop without GPS may only return an approximate Wi-Fi location.";
+  if (code === 2) return "Windows or the browser could not determine the device location. Check Windows Location services and desktop-app access, browser site permission and Wi-Fi. Many laptops have no GPS receiver and cannot meet a tight geofence accuracy requirement.";
+  return "Your device did not return a location. Turn on Windows Location services, allow browser location access, and retry.";
 }
 
 /** Collect successive GPS fixes and retain the most accurate reading. */
