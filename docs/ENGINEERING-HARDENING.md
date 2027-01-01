@@ -1,0 +1,33 @@
+# Engineering hardening and reference patterns
+
+**Scope:** Kids World Workforce, branch `feature/workforce-requirements-implementation`. This is an engineering hardening record, not a production-security certification.
+
+## External reference patterns
+
+- **Frappe HRMS** is a useful workflow reference for employee lifecycle, onboarding, leave, attendance, shifts, advances and payroll. We use workflow concepts, not its framework or database model. See [Frappe HR documentation](https://docs.frappe.io/hr/introduction).
+- **OpenCRVS** is a useful high-assurance workflow reference: auditable history, controlled correction requests and authorization, and privacy controls. Attendance corrections should include a reason, actor identity, before/after state and durable audit entry. See [OpenCRVS features](https://www.opencrvs.org/product/features) and [security architecture](https://www.opencrvs.org/product/technology).
+- **MOSIP** is a useful architecture reference for modular boundaries, open standards, data privacy and secure-by-default design. Our Cloudflare Worker/D1 deployment remains a small monolith; do not introduce distributed services without a measured need. See [MOSIP principles](https://www.mosip.io/mosip_project) and [MOSIP architecture](https://docs.mosip.io/1.2.0/readme/technology/architecture).
+- **CompreFace** is a self-hostable face-recognition REST service released under Apache-2.0. It is a candidate for a separately hosted evaluation, not an automatic replacement for the current browser model. Test model artifacts, performance, data handling and commercial suitability before integration. See [CompreFace source and licence](https://github.com/exadel-inc/CompreFace).
+- **NIST FRTE** shows why face thresholds must be measured on representative data: false matches and false non-matches vary with image quality and demographic conditions. A similarity value is not an accuracy percentage or proof of liveness. See [NIST FRTE demographic differentials](https://pages.nist.gov/frvt/html/frvt11.html).
+
+## Hardening in this implementation track
+
+- Private file authorization is branch-scoped for Admins and additionally owner-scoped for employee accounts.
+- Employee profile edits and transfers now persist account/access changes, branch history, wage history, legacy branch assignment and audit updates in one D1 batch.
+- Effective wage calculations are selected by both work date and the branch that owned that date, with transfer timestamps interpreted in the branch's local business timezone.
+- Missing branch settings rows are initialized with safe defaults and NULL GPS coordinates; attendance remains blocked until the Admin saves the real workplace pin.
+- Continuous biometric auto-punch is disabled in the scanner UI until the model is calibrated; every current single-scan event requires operator confirmation.
+- Branch history and private-file authorization use shared, unit-tested helpers.
+
+## Security boundaries
+
+- A browser-generated face descriptor can be modified or replayed by a hostile client. Browser-side blink and anti-spoof checks are defence-in-depth, not trusted camera attestation. High-assurance identity proof requires trusted capture hardware or a managed native app and a separately evaluated biometric service.
+- Face similarity thresholds are provisional until false-accept and false-reject rates are measured on consented, representative staff/device samples. Continuous auto-punch is therefore disabled in the scanner; use the single-scan flow, visually review the matched employee and explicitly confirm each attendance event until the pilot gate is passed.
+- GPS coordinates come from the client device. Server timestamp, accuracy and geofence checks help, but a browser client can potentially spoof location. GPS alone is not tamper-proof proof of presence.
+- D1 and R2 cannot participate in one atomic transaction. Permanent deletion still needs a durable cleanup/outbox design and tested retries before it can be described as crash-proof.
+- Basic wage statements are not statutory payroll, payslip settlement or a complete accounting ledger.
+- Static CI checks and local migration application do not certify production Worker, D1/R2 data, biometric accuracy, GPS accuracy or real Android devices.
+
+## Release gates
+
+Before handover: apply migrations to a backed-up staging database; run schema and API tests; verify branch isolation with two Admin workspaces and employee accounts; verify request approval/correction audit; exercise attendance idempotency and recovery; test face false-accept/false-reject behaviour on target phones; test GPS indoors and outdoors; and prove D1 plus R2 restore from backup. Do not promote a feature merely because it compiles.

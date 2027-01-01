@@ -20,14 +20,7 @@
 			"database_name": "kids-world-workforce",
 			"database_id": "93af2bf3-1035-4bc4-b529-87194d3e1f1b",
 			"migrations_dir": "migrations"
-		},
-		{
-			"binding": "kids_world_workforce",
-			"database_name": "kids-world-workforce",
-			"database_id": "93af2bf3-1035-4bc4-b529-87194d3e1f1b",
-			"remote": true
-		}
-	],
+		}	],
 	"r2_buckets": [
 		{
 			"binding": "MEDIA",

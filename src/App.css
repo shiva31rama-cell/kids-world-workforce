@@ -1,1 +1,121 @@
 /* Application-specific visual system is defined after Tailwind in globals.css. */
+
+/* Global mobile safety: prevent flex/grid children and native controls from widening the page. */
+html,
+body,
+#root {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+main,
+main > div,
+section,
+article,
+form {
+  min-width: 0;
+}
+
+img,
+video,
+canvas,
+svg {
+  max-width: 100%;
+}
+
+input,
+select,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+input[type="file"] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kw-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kw-field,
+.kw-search-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kw-notice {
+  overflow-wrap: anywhere;
+}
+
+.kw-status {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+/* Wide data tables stay inside a touch-scroll viewport instead of cutting off the page. */
+.overflow-x-auto {
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.data-table {
+  min-width: 620px;
+}
+
+@media (max-width: 767px) {
+  .kw-panel {
+    padding: 14px;
+    border-radius: 12px;
+  }
+
+  .kw-button,
+  .kw-button-secondary {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+    line-height: 1.25;
+    text-align: center;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 10px 11px;
+  }
+
+  /* Keep mobile form labels and long content readable without horizontal scrolling. */
+  label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .kw-sidebar {
+    max-height: 100dvh;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+  }
+}
+
+@media (max-width: 380px) {
+  .kw-panel {
+    padding: 12px;
+  }
+
+  .kw-auth-form-wrap {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+}

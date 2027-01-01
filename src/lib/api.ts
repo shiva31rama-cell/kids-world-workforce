@@ -11,6 +11,10 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   if (!(options.body instanceof FormData) && options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
+  if (typeof window !== "undefined") {
+    const branchId = window.localStorage.getItem("kw.activeBranchId");
+    if (branchId) headers.set("X-Branch-Id", branchId);
+  }
   const normalizedPath = path.split("/").filter(Boolean).join("/");
   const response = await fetch("/api/" + normalizedPath, {
     ...options,

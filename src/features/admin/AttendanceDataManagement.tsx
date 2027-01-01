@@ -89,8 +89,8 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
       <div className="flex items-start gap-3">
         <span className="grid h-11 w-11 flex-none place-items-center rounded-xl bg-rose-50 text-rose-700"><Database size={21}/></span>
         <div>
-          <h2 className="font-bold text-slate-900">Attendance data management</h2>
-          <p className="mt-1 text-sm leading-6 text-slate-500">Review and remove completed attendance data by day, month or a custom date range. Only the owner/admin can access this module.</p>
+          <h2 className="font-bold text-slate-900">Attendance cleanup</h2>
+          <p className="mt-1 text-sm leading-6 text-slate-500">Remove selected completed attendance dates.</p>
         </div>
       </div>
       <div className="mt-5 flex flex-wrap gap-2">
@@ -126,7 +126,7 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
         <div className="rounded-xl bg-slate-50 p-4"><p className="text-xs text-slate-500">Employees affected</p><p className="mt-1 text-2xl font-extrabold">{preview.employeesAffected}</p></div>
       </div>
       <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">
-        This permanently removes only database attendance-day rows and attendance-event rows in the selected period. Employee profiles, employee profile photos, supporting documents, biometric templates, QR credentials, leave requests, holidays and the audit/deletion history are not removed. Existing R2 attendance-evidence files are not purged by this first version; implement and test linked-object cleanup before using this action on production legacy evidence.
+        This removes attendance-day and attendance-event rows from the live D1 database. Cloudflare Time Travel snapshots may still restore recent data. Employee profiles, photos, supporting documents, face templates, leave requests, holidays and audit history are not removed. Linked legacy R2 evidence files are not deleted by this action.
       </div>
       <div className="mt-5 grid gap-3">
         <label className="text-xs font-semibold text-slate-600">Reason for deletion (required for audit)<textarea className={field+" mt-1 min-h-24"} value={reason} maxLength={500} onChange={e=>setReason(e.target.value)} placeholder="Example: Duplicate test attendance records from the training period."/></label>
@@ -141,8 +141,21 @@ export function AttendanceDataManagement({onNotice}:{onNotice:(message:string)=>
     </section>}
 
     <section className={card}>
-      <div className="flex items-center justify-between gap-3"><div><h3 className="font-bold text-slate-900">Deletion audit history</h3><p className="mt-1 text-xs text-slate-500">The audit trail remains even after attendance records are deleted.</p></div><button type="button" className={outline} onClick={loadHistory}><RefreshCw size={14}/> Refresh</button></div>
-      <div className="mt-4 overflow-x-auto">
+      <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="font-bold text-slate-900">Deletion audit history</h3><p className="mt-1 text-xs text-slate-500">Deletion records are retained for accountability.</p></div><button type="button" className={outline} onClick={loadHistory}><RefreshCw size={14}/> Refresh</button></div>
+      <div className="mt-4 space-y-3 md:hidden">
+        {history.map(item=><article key={item.id} className="rounded-xl border border-slate-200 p-3 text-xs">
+          <p className="font-bold text-slate-900">{labelDate(item.start_date)} – {labelDate(item.end_date)}</p>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <div><p className="text-slate-400">Daily rows</p><p className="mt-1 font-semibold text-slate-800">{item.attendance_days_deleted}</p></div>
+            <div><p className="text-slate-400">Events</p><p className="mt-1 font-semibold text-slate-800">{item.attendance_events_deleted}</p></div>
+            <div className="min-w-0"><p className="text-slate-400">Administrator</p><p className="mt-1 break-words font-semibold text-slate-800">{item.actor_name}</p></div>
+            <div><p className="text-slate-400">Deleted at</p><p className="mt-1 font-semibold text-slate-800">{labelDate(item.deleted_at.slice(0,10))} {labelTime(item.deleted_at)}</p></div>
+          </div>
+          <p className="mt-3 border-t border-slate-100 pt-3 leading-5 text-slate-600"><span className="font-semibold">Reason:</span> {item.reason}</p>
+        </article>)}
+        {!history.length&&<p className="py-8 text-center text-sm text-slate-400">No attendance-data deletion records.</p>}
+      </div>
+      <div className="mt-4 hidden overflow-x-auto md:block">
         <table className="data-table"><thead><tr><th>Period</th><th>Daily rows</th><th>Events</th><th>Administrator</th><th>Deleted at</th><th>Reason</th></tr></thead>
           <tbody>{history.map(item=><tr key={item.id}><td>{labelDate(item.start_date)} – {labelDate(item.end_date)}</td><td>{item.attendance_days_deleted}</td><td>{item.attendance_events_deleted}</td><td>{item.actor_name}</td><td>{labelDate(item.deleted_at.slice(0,10))} {labelTime(item.deleted_at)}</td><td>{item.reason}</td></tr>)}</tbody>
         </table>
