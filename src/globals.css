@@ -168,11 +168,10 @@ button { cursor: pointer; }
 .data-table td { padding:14px; border-bottom:1px solid #efeee9; color:#536066; vertical-align:middle; }
 .data-table tbody tr:last-child td { border-bottom:0; }
 .data-table tbody tr:hover { background:#fbfbf8; }
-.bg-blue-700 { background-color:var(--kw-ink)!important; }
-.bg-blue-800 { background-color:var(--kw-ink-strong)!important; }
-.text-blue-700, .text-blue-800 { color:var(--kw-ink)!important; }
-.bg-blue-50 { background-color:#edf2ef!important; }
-.border-blue-200 { border-color:#d7e2dc!important; }
+/* Keep the shared brand treatment inside navigation only. Preserve semantic
+   Tailwind colors for dashboard metrics, status cards and feature widgets. */
+.kw-sidebar .bg-blue-700 { background-color:var(--kw-accent)!important; }
+.kw-sidebar .bg-blue-800 { background-color:var(--kw-accent-dark)!important; }
 @media (max-width: 900px) {
   .kw-auth-page { padding:16px; }
   .kw-auth-layout { min-height:calc(100vh - 32px); grid-template-columns:1fr; }

@@ -11,6 +11,57 @@ import { FACE_IDENTITY_MODEL_VERSION, FACE_ANTI_SPOOF_MODEL_VERSION } from "@/li
 import { Notice, button, card, outline } from "@/components/workforce/primitives";
 
 type ScanEvent = "check_in" | "check_out";
+
+function describeCameraError(error: unknown): string {
+  const name = error && typeof error === "object" && "name" in error
+    ? String((error as { name?: unknown }).name || "")
+    : "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    return "Camera access was blocked. In Chrome, select the lock/site-controls icon beside the address, set Camera to Allow, check Windows Settings → Privacy & security → Camera, then reload this page.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No camera was found. Connect or enable a webcam, close other camera applications, and try again.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "The camera is already in use or Windows could not start it. Close Camera, Teams, Zoom and other browser tabs using the webcam, then retry.";
+  }
+  if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
+    return "The webcam does not support the requested video mode. Retry with the browser's default camera settings.";
+  }
+  if (name === "AbortError") return "Camera startup was interrupted. Close the camera preview and try again.";
+  if (name === "TypeError") return "Camera access is unavailable in this browser context. Open the HTTPS staging URL directly in current Chrome or Edge.";
+  return error instanceof Error ? error.message : "The camera could not start. Check browser and Windows camera permissions, then retry.";
+}
+
+async function requestCameraStream(facing: "user" | "environment"): Promise<MediaStream> {
+  if (!window.isSecureContext) {
+    throw new Error("Camera access requires HTTPS. Open the Cloudflare staging URL directly; do not use an HTTP LAN address.");
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("This browser does not expose camera access. Use a current Chrome or Edge browser over HTTPS.");
+  }
+  const attempts: MediaStreamConstraints[] = [
+    { video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } }, audio: false },
+    { video: { facingMode: { ideal: facing } }, audio: false },
+    { video: true, audio: false },
+  ];
+  let lastError: unknown;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (error) {
+      lastError = error;
+      const name = error && typeof error === "object" && "name" in error
+        ? String((error as { name?: unknown }).name || "")
+        : "";
+      // Permission denial and missing hardware cannot be fixed by relaxing resolution.
+      if (["NotAllowedError", "PermissionDeniedError", "SecurityError", "NotFoundError", "DevicesNotFoundError"].includes(name)) {
+        break;
+      }
+    }
+  }
+  throw new Error(describeCameraError(lastError));
+}
 type Stage = "ready" | "camera" | "liveness" | "location" | "matching" | "review" | "saving" | "success";
 type EmployeeMatch = {
   id: string;
@@ -624,17 +675,8 @@ export function AttendanceScanner({
     setFaceProgress(initialFaceProgress);
     setStage("camera");
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access is unavailable in this browser. Open the application in a supported mobile browser over HTTPS.");
       stream.current?.getTracks().forEach((track) => track.stop());
-      const media = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facing },
-          width: { ideal: 1280, max: 1280 },
-          height: { ideal: 720, max: 720 },
-          frameRate: { ideal: 24, max: 30 },
-        },
-        audio: false,
-      });
+      const media = await requestCameraStream(facing);
       stream.current = media;
       const videoTrack = media.getVideoTracks()[0];
       // Ask the device camera to continuously refocus and auto-expose where supported.
@@ -662,7 +704,7 @@ export function AttendanceScanner({
       setOpen(true);
     } catch (cause) {
       setStage("ready");
-      setError(cause instanceof Error ? cause.message : "Camera permission was denied.");
+      setError(describeCameraError(cause));
     }
   };
 
