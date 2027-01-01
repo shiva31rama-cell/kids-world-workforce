@@ -443,55 +443,59 @@ export default function Index() {
         {page==="Team Directory"&&admin&&payload&&<section className="space-y-4">
           <div className={card}>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="font-bold text-slate-900">Team directory</h2><p className="mt-1 text-xs text-slate-500">Tap an employee photo to see their details and take attendance.</p></div>
+              <div><h2 className="font-bold text-slate-900">Team directory</h2><p className="mt-1 text-xs text-slate-500">Select a profile to view employee details.</p></div>
               <span className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-bold text-blue-800">{(payload.employees||[]).filter((e:Row)=>e.status==="active").length} active</span>
             </div>
             <div className="mt-4 max-w-sm"><label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className="kw-search-input" value={employeeSearch} onChange={e=>setEmployeeSearch(e.target.value)} placeholder="Search name, ID or email" aria-label="Search team directory"/></label></div>
-            <div className="mt-4 grid grid-cols-2 gap-3 min-[480px]:grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
+            <div className="mt-4 grid grid-cols-1 min-[420px]:grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
               {(payload.employees||[]).filter((e:Row)=>e.status==="active"&&(employeeCategoryFilter==="all"||e.staff_category===employeeCategoryFilter)&&[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase()))).map((e:Row)=>
-                <button type="button" key={e.id} onClick={()=>setSelectedEmployee(e)} className="group flex min-w-0 flex-col items-center rounded-2xl border border-slate-200 bg-white px-2 py-3 text-center transition hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md">
-                  {e.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(e.profile_image_key)} alt={e.full_name+" profile"} loading="lazy" className="h-16 w-16 rounded-full border-2 border-white object-cover shadow-sm"/>:<span className="grid h-16 w-16 place-items-center rounded-full bg-blue-50 text-lg font-bold text-blue-800">{String(e.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}
-                  <span className="mt-2 block w-full truncate text-xs font-bold text-slate-900">{e.full_name}</span>
-                  <span className="mt-0.5 block truncate text-[11px] text-slate-500">{e.employee_code}</span>
-                  <span className="mt-0.5 block w-full truncate text-[10px] text-blue-700">{e.designation||"Employee"}</span>
-                  <span className="mt-1 block w-full truncate text-[10px] font-semibold capitalize text-violet-700">{String(e.staff_category||"service").replace("_"," ")}{e.staff_subcategory?" · "+e.staff_subcategory:""}</span>
-                  <span className="mt-0.5 block w-full truncate text-[10px] text-slate-500">{e.employment_type==="part_time"?"Part-time":"Full-time"}</span>
-                  <span className="mt-0.5 block w-full truncate text-[10px] text-slate-500">{e.branch_name||"Unassigned"}</span>
-                  <span className={"mt-2 rounded-full px-2 py-0.5 text-[10px] font-bold "+(e.face_enrolled?"bg-emerald-50 text-emerald-700":"bg-amber-50 text-amber-700")}>{e.face_enrolled?"Face ready":"Face setup needed"}</span>
+                <button type="button" key={e.id} onClick={()=>setSelectedEmployee(e)} className="group flex min-w-0 items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md">
+                  {e.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(e.profile_image_key)} alt={e.full_name+" profile"} loading="lazy" className="h-12 w-12 flex-none rounded-xl object-cover"/>:<span className="grid h-12 w-12 flex-none place-items-center rounded-xl bg-blue-50 text-sm font-bold text-blue-800">{String(e.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}
+                  <span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{e.full_name}</span><span className="mt-0.5 block truncate text-xs text-slate-500">{e.employee_code}</span><span className="mt-0.5 block truncate text-[11px] text-blue-700">{e.designation||"Employee"}</span></span>
                 </button>
               )}
             </div>
-            {!(payload.employees||[]).some((e:Row)=>e.status==="active"&&[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase())))&&<p className="py-10 text-center text-sm text-slate-400">{employeeSearch?"No matching active employees.":"No active employees registered yet."}</p>}
+            {!(payload.employees||[]).some((e:Row)=>e.status==="active"&&[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase())))&&<p className="py-10 text-center text-sm text-slate-400">{employeeSearch?"No matching employees.":"No employees registered yet."}</p>}
           </div>
         </section>}
-        {page==="Employees"&&admin&&payload&&<section className="space-y-4">
+                {page==="Employees"&&admin&&payload&&<section className="space-y-4">
           {!!payload.unassignedEmployees?.length&&<div className={card+" border-amber-200 bg-amber-50/70"}><div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="font-bold text-amber-950">Employees awaiting branch assignment</h2><p className="mt-1 text-xs text-amber-800">These existing records have no branch yet. Their unassigned historical attendance will be linked to the branch you choose; later transfers will not move that history.</p></div><span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">{payload.unassignedEmployees.length} unassigned</span></div><div className="mt-3 grid gap-2 sm:grid-cols-2">{payload.unassignedEmployees.map((employee:Row)=><div key={employee.id} className="flex items-center justify-between gap-3 rounded-xl border border-amber-100 bg-white p-3"><div className="min-w-0"><p className="truncate text-sm font-bold text-slate-900">{employee.full_name}</p><p className="text-xs text-slate-500">{employee.employee_code} · {employee.designation||"Employee"}</p></div><button type="button" className={outline+" shrink-0"} onClick={async()=>{try{await api("employees/"+employee.id,{method:"PATCH",body:jsonBody({branchId:activeBranchId})});showNotice(employee.full_name+" assigned to "+(branches.find((item:Row)=>item.id===activeBranchId)?.name||"this branch")+".");refresh();}catch(error){setPageError(error instanceof Error?error.message:"Branch assignment failed.");}}}>Assign here</button></div>)}</div></div>}
           <div className={card}>
-            <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Employee registry</h2><p className="mt-1 text-xs text-slate-500">Manage employee records or open the central scanner to identify anyone from the camera.</p></div><div className="flex flex-wrap gap-2"><button type="button" className={outline} onClick={()=>{setAttendanceTarget(null);navigateTo("Scanner");}}><ScanLine size={15}/> Start attendance</button><button className={button} onClick={()=>startEdit()}><Plus size={16}/> Add employee</button></div></div>
-            <div className="mt-4 grid gap-2 sm:max-w-2xl sm:grid-cols-[minmax(0,1fr)_220px]">
-              <label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className="kw-search-input" value={employeeSearch} onChange={e=>setEmployeeSearch(e.target.value)} placeholder="Search name, ID or email" aria-label="Search employees"/></label>
-              <label className="text-xs font-semibold text-slate-500">Category<select className={field+" mt-1"} value={employeeCategoryFilter} onChange={e=>setEmployeeCategoryFilter(e.target.value)}><option value="all">All categories</option><option value="girls">Girls</option><option value="supervisor">Supervisors</option><option value="manager">Managers</option><option value="service">Service</option></select></label>
+            <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">Employees</h2><p className="mt-1 text-xs text-slate-500">Register and manage employee accounts.</p></div><button className={button} onClick={()=>startEdit()}><Plus size={16}/> Add employee</button></div>
+            <div className="mt-4 max-w-sm"><label className="relative block"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/><input className="kw-search-input" value={employeeSearch} onChange={e=>setEmployeeSearch(e.target.value)} placeholder="Search name, ID or email" aria-label="Search employees"/></label></div>
+            <div className="mt-3 max-w-xs">
+              <label className="text-xs font-semibold text-slate-500">Category
+                <select className={field+" mt-1"} value={employeeCategoryFilter} onChange={e=>setEmployeeCategoryFilter(e.target.value)}>
+                  <option value="all">All categories</option><option value="girls">Girls</option><option value="supervisor">Supervisors</option><option value="manager">Managers</option><option value="service">Service</option>
+                </select>
+              </label>
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-3 min-[480px]:grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 2xl:grid-cols-6">
-              {(payload.employees||[]).filter((e:Row)=>[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase()))).map((e:Row)=>
-                <button type="button" key={e.id} onClick={()=>setSelectedEmployee(e)} className="group flex min-w-0 flex-col items-center rounded-2xl border border-slate-200 bg-white px-2 py-3 text-center transition hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md">
-                  {e.profile_image_key?<img src={"/api/files?key="+encodeURIComponent(e.profile_image_key)} alt={e.full_name+" profile"} loading="lazy" className="h-16 w-16 rounded-full border-2 border-white object-cover shadow-sm"/>:<span className="grid h-16 w-16 place-items-center rounded-full bg-blue-50 text-lg font-bold text-blue-800">{String(e.full_name||"?").split(" ").map((x:string)=>x[0]).slice(0,2).join("")}</span>}
-                  <span className="mt-2 block w-full truncate text-xs font-bold text-slate-900">{e.full_name}</span>
-                  <span className="mt-0.5 block truncate text-[11px] text-slate-500">{e.employee_code}</span>
-                  <span className="mt-0.5 block w-full truncate text-[10px] text-blue-700">{e.designation||"Employee"}</span>
-                  <span className="mt-1 block w-full truncate text-[10px] font-semibold capitalize text-violet-700">{String(e.staff_category||"service").replace("_"," ")}{e.staff_subcategory?" · "+e.staff_subcategory:""}</span>
-                  <span className="mt-0.5 block w-full truncate text-[10px] text-slate-500">{e.employment_type==="part_time"?"Part-time":"Full-time"}</span>
-                  <span className={"mt-2 rounded-full px-2 py-0.5 text-[10px] font-bold "+(e.status==="active"?"bg-emerald-50 text-emerald-700":"bg-slate-100 text-slate-600")}>{e.status==="active"?"Active":"Inactive"}</span>
-                  <span className={"mt-1 text-[10px] font-semibold "+(e.face_enrolled?"text-emerald-700":"text-amber-700")}>{e.face_enrolled?"Face enrolled":"Face not enrolled"}</span>
-                  <span className="mt-2 text-[10px] font-bold text-blue-700">View / Edit →</span>
-                </button>
+            <div className="mt-4 space-y-3 md:hidden">
+              {(payload.employees||[]).filter((e:Row)=>(employeeCategoryFilter==="all"||e.staff_category===employeeCategoryFilter)&&[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase()))).map((e:Row)=>
+                <article key={e.id} className="min-w-0 rounded-xl border border-slate-200 bg-white p-3">
+                  <div className="flex min-w-0 items-start justify-between gap-3">
+                    <div className="min-w-0"><p className="break-words text-sm font-bold text-slate-900">{e.full_name}</p><p className="mt-1 break-words text-xs text-slate-500">{e.employee_code} · {e.designation||"Employee"}</p><p className="mt-1 break-words text-[11px] text-slate-400">{e.branch_name||"Branch not assigned"} · {String(e.staff_category||"service").replace("_"," ")} · {e.employment_type==="part_time"?"Part-time":"Full-time"}</p></div>
+                    <button type="button" className="min-h-9 flex-none rounded-lg border border-slate-200 px-3 text-xs font-bold text-blue-700" onClick={()=>startEdit(e)}>Edit</button>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3 border-t border-slate-100 pt-3 text-xs">
+                    <div className="min-w-0"><p className="text-slate-400">Contact</p><p className="mt-1 break-all font-medium text-slate-700">{e.email}</p><p className="mt-1 break-words text-slate-500">{e.phone||"No phone"}</p></div>
+                    <div><p className="text-slate-400">Fixed / day</p><p className="mt-1 font-semibold text-slate-800">{Number(e.daily_wage_paise||0)>0?"₹"+(Number(e.daily_wage_paise)/100).toFixed(2):"—"}</p></div>
+                    <div><p className="text-slate-400">Face reference</p><p className="mt-1">{e.face_enrolled?<span className="kw-status kw-status-good">Enrolled</span>:<span className="font-semibold text-rose-600">Not enrolled</span>}</p></div>
+                    <div><p className="text-slate-400">Account status</p><div className="mt-1"><StatusPill value={e.status}/></div></div>
+                  </div>
+                </article>
               )}
+              {!(payload.employees||[]).length&&<p className="py-8 text-center text-sm text-slate-400">No employees yet. Add the first employee.</p>}
+              {!!payload.employees?.length&&!(payload.employees||[]).some((e:Row)=>[e.full_name,e.employee_code,e.email,e.designation].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase())))&&<p className="py-8 text-center text-sm text-slate-400">No employees match this search.</p>}
             </div>
-            {!(payload.employees||[]).length&&<p className="py-10 text-center text-sm text-slate-400">No employees yet. Add the first employee.</p>}
-            {!!payload.employees?.length&&!(payload.employees||[]).some((e:Row)=>[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase())))&&<p className="py-10 text-center text-sm text-slate-400">No employees match this search.</p>}
+            <div className="mt-4 hidden overflow-x-auto md:block"><table className="data-table"><thead><tr><th>Employee</th><th>Contact</th><th>Fixed / day</th><th>Face</th><th>Status</th><th>Action</th></tr></thead><tbody>
+              {(payload.employees||[]).filter((e:Row)=>(employeeCategoryFilter==="all"||e.staff_category===employeeCategoryFilter)&&[e.full_name,e.employee_code,e.email,e.designation,e.phone].some(v=>String(v||"").toLowerCase().includes(employeeSearch.toLowerCase()))).map((e:Row)=>
+                <tr key={e.id}><td><div className="font-semibold">{e.full_name}</div><div className="text-xs text-slate-400">{e.employee_code} · {e.designation||"Employee"}</div><div className="text-[11px] text-slate-400">{e.branch_name||"Branch not assigned"} · {String(e.staff_category||"service").replace("_"," ")} · {e.employment_type==="part_time"?"Part-time":"Full-time"}</div></td><td>{e.email}<div className="text-xs text-slate-400">{e.phone||"—"}</div></td><td className="whitespace-nowrap font-semibold">{Number(e.daily_wage_paise||0)>0?"₹"+(Number(e.daily_wage_paise)/100).toFixed(2):"—"}</td><td>{e.face_enrolled?<span className="kw-status kw-status-good">Enrolled</span>:<span className="text-xs text-rose-600">Not enrolled</span>}</td><td><StatusPill value={e.status}/></td><td><button type="button" className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={()=>startEdit(e)}>Edit</button></td></tr>
+              )}
+            </tbody></table>{!payload.employees?.length&&<p className="py-10 text-center text-sm text-slate-400">No employees yet. Add the first employee.</p>}</div>
           </div>
         </section>}
-        {(page==="Attendance"||page==="My Attendance")&&<section className="space-y-5">
+                {(page==="Attendance"||page==="My Attendance")&&<section className="space-y-5">
           {!admin&&<div className={card}><p className="text-sm font-semibold text-slate-800">My attendance</p><p className="mt-1 text-xs text-slate-500">Your daily attendance record and status.</p></div>}
           {!admin&&payload?.employeeSummary&&<div className={card+" border-blue-100 bg-gradient-to-br from-blue-50 via-white to-violet-50"}>
             <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="text-xs font-bold uppercase tracking-wide text-blue-700">My earnings snapshot</p><h3 className="mt-1 text-lg font-extrabold text-slate-900">{labelDate((payload.reportMonth||month)+"-01").slice(3)}</h3><p className="mt-1 text-xs text-slate-500">Attendance-linked estimate · not a payslip or final payroll settlement.</p></div><button type="button" className={outline+" min-h-9"} onClick={()=>navigateTo("Monthly Report")}>Full report →</button></div>
